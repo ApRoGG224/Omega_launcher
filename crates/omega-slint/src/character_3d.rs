@@ -1,6 +1,9 @@
-use image::RgbaImage;
+// High-performance CPU Z-Buffer 3D Stage, Roaming Physics, Articulated Limbs, Cape & Monarch Crown.
 
-#[derive(Clone, Copy)]
+use image::{Rgba, RgbaImage};
+use std::collections::HashSet;
+
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Vec3 {
     pub x: f32,
     pub y: f32,
@@ -8,485 +11,1641 @@ pub struct Vec3 {
 }
 
 impl Vec3 {
+    #[inline]
     pub const fn new(x: f32, y: f32, z: f32) -> Self {
         Self { x, y, z }
     }
 
-    pub fn dot(self, other: Self) -> f32 {
-        self.x * other.x + self.y * other.y + self.z * other.z
+    #[inline]
+    pub fn add(self, o: Self) -> Self {
+        Self::new(self.x + o.x, self.y + o.y, self.z + o.z)
     }
 
-    pub fn cross(self, other: Self) -> Self {
-        Self {
-            x: self.y * other.z - self.z * other.y,
-            y: self.z * other.x - self.x * other.z,
-            z: self.x * other.y - self.y * other.x,
-        }
+    #[inline]
+    pub fn sub(self, o: Self) -> Self {
+        Self::new(self.x - o.x, self.y - o.y, self.z - o.z)
     }
 
+    #[inline]
+    pub fn scale(self, s: f32) -> Self {
+        Self::new(self.x * s, self.y * s, self.z * s)
+    }
+
+    #[inline]
+    pub fn dot(self, o: Self) -> f32 {
+        self.x * o.x + self.y * o.y + self.z * o.z
+    }
+
+    #[inline]
+    pub fn cross(self, o: Self) -> Self {
+        Self::new(
+            self.y * o.z - self.z * o.y,
+            self.z * o.x - self.x * o.z,
+            self.x * o.y - self.y * o.x,
+        )
+    }
+
+    #[inline]
+    pub fn len(self) -> f32 {
+        self.dot(self).sqrt()
+    }
+
+    #[inline]
     pub fn normalize(self) -> Self {
-        let len = (self.x * self.x + self.y * self.y + self.z * self.z).sqrt();
-        if len > 0.0001 {
-            Self {
-                x: self.x / len,
-                y: self.y / len,
-                z: self.z / len,
-            }
+        let l = self.len();
+        if l > 1e-6 {
+            self.scale(1.0 / l)
         } else {
             self
         }
     }
+
+    #[inline]
+    pub fn lerp(self, o: Self, t: f32) -> Self {
+        Self::new(
+            self.x + (o.x - self.x) * t,
+            self.y + (o.y - self.y) * t,
+            self.z + (o.z - self.z) * t,
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Mat4 {
+    pub m: [f32; 16], // column-major
+}
+
+impl Mat4 {
+    pub fn identity() -> Self {
+        let mut m = [0.0; 16];
+        m[0] = 1.0;
+        m[5] = 1.0;
+        m[10] = 1.0;
+        m[15] = 1.0;
+        Self { m }
+    }
+
+    pub fn translation(x: f32, y: f32, z: f32) -> Self {
+        let mut r = Self::identity();
+        r.m[12] = x;
+        r.m[13] = y;
+        r.m[14] = z;
+        r
+    }
+
+    pub fn rot_x(a: f32) -> Self {
+        let (s, c) = a.sin_cos();
+        let mut r = Self::identity();
+        r.m[5] = c;
+        r.m[6] = s;
+        r.m[9] = -s;
+        r.m[10] = c;
+        r
+    }
+
+    pub fn rot_y(a: f32) -> Self {
+        let (s, c) = a.sin_cos();
+        let mut r = Self::identity();
+        r.m[0] = c;
+        r.m[2] = -s;
+        r.m[8] = s;
+        r.m[10] = c;
+        r
+    }
+
+    pub fn rot_z(a: f32) -> Self {
+        let (s, c) = a.sin_cos();
+        let mut r = Self::identity();
+        r.m[0] = c;
+        r.m[1] = s;
+        r.m[4] = -s;
+        r.m[5] = c;
+        r
+    }
+
+    pub fn mul(self, rhs: Self) -> Self {
+        let mut out = [0.0; 16];
+        for col in 0..4 {
+            for row in 0..4 {
+                out[col * 4 + row] = self.m[row] * rhs.m[col * 4]
+                    + self.m[4 + row] * rhs.m[col * 4 + 1]
+                    + self.m[8 + row] * rhs.m[col * 4 + 2]
+                    + self.m[12 + row] * rhs.m[col * 4 + 3];
+            }
+        }
+        Self { m: out }
+    }
+
+    #[inline]
+    pub fn transform_point(self, v: Vec3) -> Vec3 {
+        Vec3::new(
+            self.m[0] * v.x + self.m[4] * v.y + self.m[8] * v.z + self.m[12],
+            self.m[1] * v.x + self.m[5] * v.y + self.m[9] * v.z + self.m[13],
+            self.m[2] * v.x + self.m[6] * v.y + self.m[10] * v.z + self.m[14],
+        )
+    }
 }
 
 #[derive(Clone, Copy)]
-struct Vertex {
-    pos: Vec3,
-    u: f32,
-    v: f32,
-}
-
-#[derive(Clone, Copy)]
-struct ScreenVertex {
-    x: f32,
-    y: f32,
-    z: f32,
-    u: f32,
-    v: f32,
-}
-
-struct Quad {
-    v0: Vertex,
-    v1: Vertex,
-    v2: Vertex,
-    v3: Vertex,
-}
-
-impl Quad {
-    fn new(
-        p0: Vec3,
-        p1: Vec3,
-        p2: Vec3,
-        p3: Vec3,
+enum FaceFill<'a> {
+    Texture {
+        img: &'a RgbaImage,
         u0: f32,
         v0: f32,
         u1: f32,
         v1: f32,
-    ) -> Self {
+        flip_x: bool,
+    },
+    Solid([u8; 4]),
+}
+
+/// Reusable software rasterizer buffers avoiding heap allocations per animation tick.
+pub struct SoftRasterizer {
+    pub width: u32,
+    pub height: u32,
+    pub color: Vec<u8>,
+    pub zbuf: Vec<f32>,
+    pub fov_tan: f32,
+    pub tint: [f32; 3],
+}
+
+impl SoftRasterizer {
+    pub fn new(width: u32, height: u32, fov_deg: f32) -> Self {
+        let len = (width as usize) * (height as usize);
         Self {
-            v0: Vertex { pos: p0, u: u0, v: v0 },
-            v1: Vertex { pos: p1, u: u1, v: v0 },
-            v2: Vertex { pos: p2, u: u1, v: v1 },
-            v3: Vertex { pos: p3, u: u0, v: v1 },
+            width,
+            height,
+            color: vec![0u8; len * 4],
+            zbuf: vec![f32::INFINITY; len],
+            fov_tan: (fov_deg.to_radians() * 0.5).tan(),
+            tint: [1.0, 1.0, 1.0],
+        }
+    }
+
+    pub fn resize_clear(&mut self, width: u32, height: u32) {
+        self.width = width;
+        self.height = height;
+        let len = (width as usize) * (height as usize);
+        if self.zbuf.len() != len {
+            self.color.resize(len * 4, 0);
+            self.zbuf.resize(len, f32::INFINITY);
+        }
+        self.color.fill(0);
+        self.zbuf.fill(f32::INFINITY);
+    }
+
+    #[inline]
+    fn project(
+        &self,
+        cam_p: Vec3,
+    ) -> (f32, f32, f32) {
+        let depth = (-cam_p.z).max(0.2);
+        let aspect = self.width as f32 / (self.height.max(1) as f32);
+        let ndc_x = cam_p.x / (depth * self.fov_tan * aspect);
+        let ndc_y = cam_p.y / (depth * self.fov_tan);
+        let sx = (ndc_x * 0.5 + 0.5) * self.width as f32;
+        let sy = (0.5 - ndc_y * 0.5) * self.height as f32;
+        (sx, sy, depth)
+    }
+
+    fn draw_quad_camera(
+        &mut self,
+        p0: Vec3,
+        p1: Vec3,
+        p2: Vec3,
+        p3: Vec3,
+        fill: FaceFill<'_>,
+        double_sided: bool,
+    ) {
+        let e1 = p1.sub(p0);
+        let e2 = p3.sub(p0);
+        let norm = e1.cross(e2).normalize();
+
+        // Backface culling in camera space (camera looks toward -Z from origin)
+        let to_cam = Vec3::new(-p0.x, -p0.y, -p0.z);
+        let facing = norm.dot(to_cam);
+        if !double_sided && facing <= 0.0 {
+            return;
+        }
+        let eff_norm = if facing < 0.0 { norm.scale(-1.0) } else { norm };
+
+        // Crisp matte Minecraft 3-point directional lighting
+        let light_dir = Vec3::new(0.42, 0.72, 0.55).normalize();
+        let diff = eff_norm.dot(light_dir).max(0.0);
+        let shade = (0.64 + diff * 0.42).min(1.06);
+
+        let (x0, y0, z0) = self.project(p0);
+        let (x1, y1, z1) = self.project(p1);
+        let (x2, y2, z2) = self.project(p2);
+        let (x3, y3, z3) = self.project(p3);
+
+        self.raster_tri(
+            (x0, y0, z0, 0.0, 0.0),
+            (x1, y1, z1, 1.0, 0.0),
+            (x2, y2, z2, 1.0, 1.0),
+            shade,
+            fill,
+        );
+        self.raster_tri(
+            (x0, y0, z0, 0.0, 0.0),
+            (x2, y2, z2, 1.0, 1.0),
+            (x3, y3, z3, 0.0, 1.0),
+            shade,
+            fill,
+        );
+    }
+
+    fn raster_tri(
+        &mut self,
+        a: (f32, f32, f32, f32, f32),
+        b: (f32, f32, f32, f32, f32),
+        c: (f32, f32, f32, f32, f32),
+        shade: f32,
+        fill: FaceFill<'_>,
+    ) {
+        let min_x = a.0.min(b.0).min(c.0).floor().max(0.0) as i32;
+        let max_x = a.0.max(b.0).max(c.0).ceil().min((self.width as f32) - 1.0) as i32;
+        let min_y = a.1.min(b.1).min(c.1).floor().max(0.0) as i32;
+        let max_y = a.1.max(b.1).max(c.1).ceil().min((self.height as f32) - 1.0) as i32;
+        if min_x > max_x || min_y > max_y {
+            return;
+        }
+
+        let area = (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0);
+        if area.abs() < 1e-4 {
+            return;
+        }
+        let inv_area = 1.0 / area;
+        let w = self.width as i32;
+
+        let inv_z0 = 1.0 / a.2;
+        let inv_z1 = 1.0 / b.2;
+        let inv_z2 = 1.0 / c.2;
+
+        for py in min_y..=max_y {
+            let cy = py as f32 + 0.5;
+            for px in min_x..=max_x {
+                let cx = px as f32 + 0.5;
+                let w0 = ((b.0 - cx) * (c.1 - cy) - (b.1 - cy) * (c.0 - cx)) * inv_area;
+                let w1 = ((c.0 - cx) * (a.1 - cy) - (c.1 - cy) * (a.0 - cx)) * inv_area;
+                let w2 = 1.0 - w0 - w1;
+                if w0 < -0.001 || w1 < -0.001 || w2 < -0.001 {
+                    continue;
+                }
+
+                let inv_z = w0 * inv_z0 + w1 * inv_z1 + w2 * inv_z2;
+                if inv_z <= 0.0 {
+                    continue;
+                }
+                let depth = 1.0 / inv_z;
+                let idx = (py * w + px) as usize;
+                if depth >= self.zbuf[idx] {
+                    continue;
+                }
+
+                let rgba: Rgba<u8> = match fill {
+                    FaceFill::Solid(c) => Rgba(c),
+                    FaceFill::Texture {
+                        img,
+                        u0,
+                        v0,
+                        u1,
+                        v1,
+                        flip_x,
+                    } => {
+                        let s = (w0 * a.3 * inv_z0 + w1 * b.3 * inv_z1 + w2 * c.3 * inv_z2) * depth;
+                        let t = (w0 * a.4 * inv_z0 + w1 * b.4 * inv_z1 + w2 * c.4 * inv_z2) * depth;
+                        let u_lerp = if flip_x {
+                            u1 + (u0 - u1) * s.clamp(0.0, 0.999)
+                        } else {
+                            u0 + (u1 - u0) * s.clamp(0.0, 0.999)
+                        };
+                        let v_lerp = v0 + (v1 - v0) * t.clamp(0.0, 0.999);
+                        let tx = (u_lerp.floor() as i32).clamp(0, img.width() as i32 - 1) as u32;
+                        let ty = (v_lerp.floor() as i32).clamp(0, img.height() as i32 - 1) as u32;
+                        *img.get_pixel(tx, ty)
+                    }
+                };
+
+                if rgba[3] < 24 {
+                    continue;
+                }
+
+                self.zbuf[idx] = depth;
+                let p = idx * 4;
+                self.color[p] = ((rgba[0] as f32) * shade * self.tint[0]).clamp(0.0, 255.0) as u8;
+                self.color[p + 1] =
+                    ((rgba[1] as f32) * shade * self.tint[1]).clamp(0.0, 255.0) as u8;
+                self.color[p + 2] =
+                    ((rgba[2] as f32) * shade * self.tint[2]).clamp(0.0, 255.0) as u8;
+                self.color[p + 3] = rgba[3];
+            }
+        }
+    }
+
+    fn draw_solid_box(
+        &mut self,
+        view_xf: Mat4,
+        cx: f32,
+        cy: f32,
+        cz: f32,
+        sx: f32,
+        sy: f32,
+        sz: f32,
+        color: [u8; 4],
+    ) {
+        let hx = sx * 0.5;
+        let hy = sy * 0.5;
+        let hz = sz * 0.5;
+        let verts = [
+            view_xf.transform_point(Vec3::new(cx - hx, cy - hy, cz + hz)), // 0 flb
+            view_xf.transform_point(Vec3::new(cx + hx, cy - hy, cz + hz)), // 1 frb
+            view_xf.transform_point(Vec3::new(cx + hx, cy + hy, cz + hz)), // 2 frt
+            view_xf.transform_point(Vec3::new(cx - hx, cy + hy, cz + hz)), // 3 flt
+            view_xf.transform_point(Vec3::new(cx - hx, cy - hy, cz - hz)), // 4 blb
+            view_xf.transform_point(Vec3::new(cx + hx, cy - hy, cz - hz)), // 5 brb
+            view_xf.transform_point(Vec3::new(cx + hx, cy + hy, cz - hz)), // 6 brt
+            view_xf.transform_point(Vec3::new(cx - hx, cy + hy, cz - hz)), // 7 blt
+        ];
+        let fill = FaceFill::Solid(color);
+        let faces = [
+            (3, 2, 1, 0), // front
+            (6, 7, 4, 5), // back
+            (7, 3, 0, 4), // left
+            (2, 6, 5, 1), // right
+            (7, 6, 2, 3), // top
+            (0, 1, 5, 4), // bottom
+        ];
+        for (a, b, c, d) in faces {
+            self.draw_quad_camera(verts[a], verts[b], verts[c], verts[d], fill, false);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_mc_box(
+        &mut self,
+        view_xf: Mat4,
+        img: &RgbaImage,
+        cx: f32,
+        cy: f32,
+        cz: f32,
+        sx: f32,
+        sy: f32,
+        sz: f32,
+        u: f32,
+        v: f32,
+        uw: f32,
+        uh: f32,
+        ud: f32,
+        double_sided: bool,
+    ) {
+        self.draw_mc_box_part(
+            view_xf,
+            img,
+            cx,
+            cy,
+            cz,
+            sx,
+            sy,
+            sz,
+            u,
+            v,
+            uw,
+            uh,
+            ud,
+            0.0,
+            uh,
+            true,
+            true,
+            double_sided,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_mc_box_part(
+        &mut self,
+        view_xf: Mat4,
+        img: &RgbaImage,
+        cx: f32,
+        cy: f32,
+        cz: f32,
+        sx: f32,
+        sy: f32,
+        sz: f32,
+        u: f32,
+        v: f32,
+        uw: f32,
+        _uh: f32,
+        ud: f32,
+        v_sub_top: f32,
+        v_sub_bot: f32,
+        draw_top: bool,
+        draw_bot: bool,
+        double_sided: bool,
+    ) {
+        let hx = sx * 0.5;
+        let hy = sy * 0.5;
+        let hz = sz * 0.5;
+        let verts = [
+            view_xf.transform_point(Vec3::new(cx - hx, cy - hy, cz + hz)),
+            view_xf.transform_point(Vec3::new(cx + hx, cy - hy, cz + hz)),
+            view_xf.transform_point(Vec3::new(cx + hx, cy + hy, cz + hz)),
+            view_xf.transform_point(Vec3::new(cx - hx, cy + hy, cz + hz)),
+            view_xf.transform_point(Vec3::new(cx - hx, cy - hy, cz - hz)),
+            view_xf.transform_point(Vec3::new(cx + hx, cy - hy, cz - hz)),
+            view_xf.transform_point(Vec3::new(cx + hx, cy + hy, cz - hz)),
+            view_xf.transform_point(Vec3::new(cx - hx, cy + hy, cz - hz)),
+        ];
+
+        let st = v + ud + v_sub_top;
+        let sb = v + ud + v_sub_bot;
+
+        // Front (+Z)
+        self.draw_quad_camera(
+            verts[3],
+            verts[2],
+            verts[1],
+            verts[0],
+            FaceFill::Texture {
+                img,
+                u0: u + ud,
+                v0: st,
+                u1: u + ud + uw,
+                v1: sb,
+                flip_x: false,
+            },
+            double_sided,
+        );
+        // Back (-Z)
+        self.draw_quad_camera(
+            verts[6],
+            verts[7],
+            verts[4],
+            verts[5],
+            FaceFill::Texture {
+                img,
+                u0: u + ud + uw + ud,
+                v0: st,
+                u1: u + ud + uw + ud + uw,
+                v1: sb,
+                flip_x: false,
+            },
+            double_sided,
+        );
+        // Left (-X)
+        self.draw_quad_camera(
+            verts[7],
+            verts[3],
+            verts[0],
+            verts[4],
+            FaceFill::Texture {
+                img,
+                u0: u,
+                v0: st,
+                u1: u + ud,
+                v1: sb,
+                flip_x: false,
+            },
+            double_sided,
+        );
+        // Right (+X)
+        self.draw_quad_camera(
+            verts[2],
+            verts[6],
+            verts[5],
+            verts[1],
+            FaceFill::Texture {
+                img,
+                u0: u + ud + uw,
+                v0: st,
+                u1: u + ud + uw + ud,
+                v1: sb,
+                flip_x: false,
+            },
+            double_sided,
+        );
+        if draw_top {
+            self.draw_quad_camera(
+                verts[7],
+                verts[6],
+                verts[2],
+                verts[3],
+                FaceFill::Texture {
+                    img,
+                    u0: u + ud,
+                    v0: v,
+                    u1: u + ud + uw,
+                    v1: v + ud,
+                    flip_x: false,
+                },
+                double_sided,
+            );
+        }
+        if draw_bot {
+            self.draw_quad_camera(
+                verts[0],
+                verts[1],
+                verts[5],
+                verts[4],
+                FaceFill::Texture {
+                    img,
+                    u0: u + ud + uw,
+                    v0: v,
+                    u1: u + ud + uw * 2.0,
+                    v1: v + ud,
+                    flip_x: false,
+                },
+                double_sided,
+            );
         }
     }
 }
 
-pub struct Character3D {
+/// Draw the 16-voxel 3D Monarch Crown attached cleanly in Head-pivot local space (neck = y:0, top = y:8).
+fn render_monarch_crown(r: &mut SoftRasterizer, head_view: Mat4) {
+    const GOLD: [u8; 4] = [245, 184, 27, 255];
+    const RUBY: [u8; 4] = [223, 22, 56, 255];
+
+    // Exact voxel coordinates from master cosmetics3D.ts (neck at y=0, crown sits cleanly on top edge)
+    r.draw_solid_box(head_view, 0.0, 7.6, 4.5, 9.4, 1.3, 0.4, GOLD);
+    r.draw_solid_box(head_view, 0.0, 7.6, -4.5, 9.4, 1.3, 0.4, GOLD);
+    r.draw_solid_box(head_view, -4.5, 7.6, 0.0, 0.4, 1.3, 8.6, GOLD);
+    r.draw_solid_box(head_view, 4.5, 7.6, 0.0, 0.4, 1.3, 8.6, GOLD);
+
+    for (cx, cz) in [(-4.5, -4.5), (4.5, -4.5), (-4.5, 4.5), (4.5, 4.5)] {
+        r.draw_solid_box(head_view, cx, 8.6, cz, 0.8, 1.2, 0.8, GOLD);
+    }
+
+    r.draw_solid_box(head_view, 0.0, 8.9, 4.5, 1.6, 1.9, 0.5, GOLD);
+    r.draw_solid_box(head_view, 0.0, 8.8, -4.5, 1.6, 1.7, 0.5, GOLD);
+    r.draw_solid_box(head_view, -4.5, 8.8, 0.0, 0.5, 1.7, 1.6, GOLD);
+    r.draw_solid_box(head_view, 4.5, 8.8, 0.0, 0.5, 1.7, 1.6, GOLD);
+
+    r.draw_solid_box(head_view, 0.0, 8.65, 4.6, 0.65, 0.65, 0.65, RUBY);
+    r.draw_solid_box(head_view, 0.0, 8.65, -4.6, 0.65, 0.65, 0.65, RUBY);
+    r.draw_solid_box(head_view, -4.6, 8.65, 0.0, 0.65, 0.65, 0.65, RUBY);
+    r.draw_solid_box(head_view, 4.6, 8.65, 0.0, 0.65, 0.65, 0.65, RUBY);
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct CharacterPose {
+    pub rot_y: f32,
+    pub rot_z: f32,
+    pub body_rot_x: f32,
+    pub head_rot_x: f32,
+    pub head_rot_y: f32,
+    pub head_rot_z: f32,
+    pub l_arm_x: f32,
+    pub l_arm_z: f32,
+    pub r_arm_x: f32,
+    pub r_arm_z: f32,
+    pub l_elbow: f32,
+    pub r_elbow: f32,
+    pub l_leg_x: f32,
+    pub l_leg_z: f32,
+    pub r_leg_x: f32,
+    pub r_leg_z: f32,
+    pub l_knee: f32,
+    pub r_knee: f32,
+    pub cape_rot_x: f32,
+    pub crown_equipped: bool,
+    pub dizzy_phase: Option<f32>,
+    pub damage_flash: bool,
+}
+
+/// Renders the full articulated player (skin + outer layer + articulated elbows/knees + cape + crown).
+#[allow(clippy::too_many_arguments)]
+pub fn render_player_into(
+    r: &mut SoftRasterizer,
+    view_matrix: Mat4,
+    skin: &RgbaImage,
+    is_alex: bool,
+    cape: Option<&RgbaImage>,
+    pose: &CharacterPose,
+) {
+    r.tint = if pose.damage_flash {
+        [1.0, 0.34, 0.34]
+    } else {
+        [1.0, 1.0, 1.0]
+    };
+
+    let modern = skin.height() >= 64;
+    let arm_w = if is_alex { 3.0 } else { 4.0 };
+    let arm_cx = 4.0 + arm_w * 0.5;
+
+    // Root origin sits at character feet (y=0..32 upward). Hip is y=12, Neck/Shoulder is y=24.
+    let root_xf = view_matrix
+        .mul(Mat4::translation(0.0, 16.0, 0.0))
+        .mul(Mat4::rot_y(pose.rot_y))
+        .mul(Mat4::rot_z(pose.rot_z))
+        .mul(Mat4::translation(0.0, -16.0, 0.0));
+
+    let body_xf = root_xf
+        .mul(Mat4::translation(0.0, 12.0, 0.0))
+        .mul(Mat4::rot_x(pose.body_rot_x));
+
+    // Torso (0..12 above hip)
+    r.draw_mc_box(body_xf, skin, 0.0, 6.0, 0.0, 8.0, 12.0, 4.0, 16.0, 16.0, 8.0, 12.0, 4.0, false);
+    if modern {
+        r.draw_mc_box(body_xf, skin, 0.0, 6.0, 0.0, 8.5, 12.5, 4.5, 16.0, 32.0, 8.0, 12.0, 4.0, true);
+    }
+
+    // Head (neck at y=12 above hip)
+    let head_xf = body_xf
+        .mul(Mat4::translation(0.0, 12.0, 0.0))
+        .mul(Mat4::rot_y(pose.head_rot_y))
+        .mul(Mat4::rot_x(pose.head_rot_x))
+        .mul(Mat4::rot_z(pose.head_rot_z));
+    r.draw_mc_box(head_xf, skin, 0.0, 4.0, 0.0, 8.0, 8.0, 8.0, 0.0, 0.0, 8.0, 8.0, 8.0, false);
+    r.draw_mc_box(head_xf, skin, 0.0, 4.0, 0.0, 8.8, 8.8, 8.8, 32.0, 0.0, 8.0, 8.0, 8.0, true);
+
+    if pose.crown_equipped {
+        render_monarch_crown(r, head_xf);
+    }
+
+    if let Some(phase) = pose.dizzy_phase {
+        const STAR_YELLOW: [u8; 4] = [255, 234, 49, 255];
+        for i in 0..3 {
+            let a = phase + (i as f32) * std::f32::consts::TAU / 3.0;
+            r.draw_solid_box(head_xf, a.cos() * 4.0, 9.2, a.sin() * 4.0, 0.78, 0.78, 0.78, STAR_YELLOW);
+        }
+    }
+
+    // Articulated Left Arm (viewer right, shoulder at +arm_cx, +12 above hip)
+    let l_arm_u = if modern { 32.0 } else { 40.0 };
+    let l_arm_v = if modern { 48.0 } else { 16.0 };
+    let l_arm_root = body_xf
+        .mul(Mat4::translation(arm_cx, 11.0, 0.0))
+        .mul(Mat4::rot_z(pose.l_arm_z))
+        .mul(Mat4::rot_x(pose.l_arm_x))
+        .mul(Mat4::translation(0.0, 1.0, 0.0));
+    r.draw_mc_box_part(
+        l_arm_root, skin, 0.0, -3.0, 0.0, arm_w, 6.0, 4.0, l_arm_u, l_arm_v, arm_w, 12.0, 4.0, 0.0, 6.0, true, false, false,
+    );
+    if modern {
+        r.draw_mc_box_part(
+            l_arm_root, skin, 0.0, -3.0, 0.0, arm_w + 0.5, 6.2, 4.5, 48.0, 48.0, arm_w, 12.0, 4.0, 0.0, 6.0, true, false, true,
+        );
+    }
+    let l_forearm = l_arm_root
+        .mul(Mat4::translation(0.0, -6.0, 0.0))
+        .mul(Mat4::rot_x(-pose.l_elbow.abs()));
+    r.draw_mc_box_part(
+        l_forearm, skin, 0.0, -3.0, 0.0, arm_w, 6.0, 4.0, l_arm_u, l_arm_v, arm_w, 12.0, 4.0, 6.0, 12.0, false, true, false,
+    );
+    if modern {
+        r.draw_mc_box_part(
+            l_forearm, skin, 0.0, -3.0, 0.0, arm_w + 0.5, 6.2, 4.5, 48.0, 48.0, arm_w, 12.0, 4.0, 6.0, 12.0, false, true, true,
+        );
+    }
+
+    // Articulated Right Arm
+    let r_arm_root = body_xf
+        .mul(Mat4::translation(-arm_cx, 11.0, 0.0))
+        .mul(Mat4::rot_z(pose.r_arm_z))
+        .mul(Mat4::rot_x(pose.r_arm_x))
+        .mul(Mat4::translation(0.0, 1.0, 0.0));
+    r.draw_mc_box_part(
+        r_arm_root, skin, 0.0, -3.0, 0.0, arm_w, 6.0, 4.0, 40.0, 16.0, arm_w, 12.0, 4.0, 0.0, 6.0, true, false, false,
+    );
+    if modern {
+        r.draw_mc_box_part(
+            r_arm_root, skin, 0.0, -3.0, 0.0, arm_w + 0.5, 6.2, 4.5, 40.0, 32.0, arm_w, 12.0, 4.0, 0.0, 6.0, true, false, true,
+        );
+    }
+    let r_forearm = r_arm_root
+        .mul(Mat4::translation(0.0, -6.0, 0.0))
+        .mul(Mat4::rot_x(-pose.r_elbow.abs()));
+    r.draw_mc_box_part(
+        r_forearm, skin, 0.0, -3.0, 0.0, arm_w, 6.0, 4.0, 40.0, 16.0, arm_w, 12.0, 4.0, 6.0, 12.0, false, true, false,
+    );
+    if modern {
+        r.draw_mc_box_part(
+            r_forearm, skin, 0.0, -3.0, 0.0, arm_w + 0.5, 6.2, 4.5, 40.0, 32.0, arm_w, 12.0, 4.0, 6.0, 12.0, false, true, true,
+        );
+    }
+
+    // Articulated Left Leg (hip pivot at y=12 from ground)
+    let l_leg_u = if modern { 16.0 } else { 0.0 };
+    let l_leg_v = if modern { 48.0 } else { 16.0 };
+    let l_leg_root = root_xf
+        .mul(Mat4::translation(2.0, 12.0, 0.0))
+        .mul(Mat4::rot_z(pose.l_leg_z))
+        .mul(Mat4::rot_x(pose.l_leg_x));
+    r.draw_mc_box_part(
+        l_leg_root, skin, 0.0, -3.0, 0.0, 4.0, 6.0, 4.0, l_leg_u, l_leg_v, 4.0, 12.0, 4.0, 0.0, 6.0, true, false, false,
+    );
+    if modern {
+        r.draw_mc_box_part(
+            l_leg_root, skin, 0.0, -3.0, 0.0, 4.4, 6.2, 4.4, 0.0, 48.0, 4.0, 12.0, 4.0, 0.0, 6.0, true, false, true,
+        );
+    }
+    let l_shin = l_leg_root
+        .mul(Mat4::translation(0.0, -6.0, 0.0))
+        .mul(Mat4::rot_x(pose.l_knee.abs()));
+    r.draw_mc_box_part(
+        l_shin, skin, 0.0, -3.0, 0.0, 4.0, 6.0, 4.0, l_leg_u, l_leg_v, 4.0, 12.0, 4.0, 6.0, 12.0, false, true, false,
+    );
+    if modern {
+        r.draw_mc_box_part(
+            l_shin, skin, 0.0, -3.0, 0.0, 4.4, 6.2, 4.4, 0.0, 48.0, 4.0, 12.0, 4.0, 6.0, 12.0, false, true, true,
+        );
+    }
+
+    // Articulated Right Leg
+    let r_leg_root = root_xf
+        .mul(Mat4::translation(-2.0, 12.0, 0.0))
+        .mul(Mat4::rot_z(pose.r_leg_z))
+        .mul(Mat4::rot_x(pose.r_leg_x));
+    r.draw_mc_box_part(
+        r_leg_root, skin, 0.0, -3.0, 0.0, 4.0, 6.0, 4.0, 0.0, 16.0, 4.0, 12.0, 4.0, 0.0, 6.0, true, false, false,
+    );
+    if modern {
+        r.draw_mc_box_part(
+            r_leg_root, skin, 0.0, -3.0, 0.0, 4.4, 6.2, 4.4, 0.0, 32.0, 4.0, 12.0, 4.0, 0.0, 6.0, true, false, true,
+        );
+    }
+    let r_shin = r_leg_root
+        .mul(Mat4::translation(0.0, -6.0, 0.0))
+        .mul(Mat4::rot_x(pose.r_knee.abs()));
+    r.draw_mc_box_part(
+        r_shin, skin, 0.0, -3.0, 0.0, 4.0, 6.0, 4.0, 0.0, 16.0, 4.0, 12.0, 4.0, 6.0, 12.0, false, true, false,
+    );
+    if modern {
+        r.draw_mc_box_part(
+            r_shin, skin, 0.0, -3.0, 0.0, 4.4, 6.2, 4.4, 0.0, 32.0, 4.0, 12.0, 4.0, 6.0, 12.0, false, true, true,
+        );
+    }
+
+    // Optional Cape (10x16x1 attached at back shoulders)
+    if let Some(cape_img) = cape {
+        let cape_xf = body_xf
+            .mul(Mat4::translation(0.0, 11.8, -2.2))
+            .mul(Mat4::rot_x(-pose.cape_rot_x));
+        r.draw_mc_box(
+            cape_xf, cape_img, 0.0, -8.0, -0.5, 10.0, 16.0, 1.0, 0.0, 0.0, 10.0, 16.0, 1.0, true,
+        );
+    }
+
+    r.tint = [1.0, 1.0, 1.0];
+}
+
+// =========================================================================
+// Roaming Physics Controller (1-to-1 port of master/src/utils/roamingCharacter.ts)
+// =========================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoamState {
+    Idle,
+    Walking,
+    Waving,
+    Dragged,
+    Falling,
+    Unconscious,
+    WakingUp,
+    Rising,
+}
+
+#[derive(Debug, Clone)]
+pub struct WorldPlatform {
+    pub min_x: f32,
+    pub max_x: f32,
+    pub top_y: f32,
+    pub is_ground_reaching: bool,
+}
+
+const CHAR_HALF_W: f32 = 4.2;
+const GRAVITY: f32 = 78.0;
+
+#[inline]
+fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t.clamp(0.0, 1.0)
+}
+
+#[inline]
+fn wrap_angle_diff(target: f32, current: f32) -> f32 {
+    let mut d = target - current;
+    while d < -std::f32::consts::PI {
+        d += std::f32::consts::TAU;
+    }
+    while d > std::f32::consts::PI {
+        d -= std::f32::consts::TAU;
+    }
+    d
+}
+
+pub struct StageCharacter {
     pub skin: RgbaImage,
     pub is_alex: bool,
+    pub cape: Option<RgbaImage>,
+    pub pose: CharacterPose,
+    pub ras: SoftRasterizer,
+
+    // World coordinates: x=0 is horizontal center; y is FEET Y (+Y is up).
+    pub cur_x: f32,
+    pub cur_y: f32,
+    pub target_x: f32,
+    pub vel_x: f32,
+    pub vel_y: f32,
+    pub target_rot_y: f32,
+
+    pub min_x: f32,
+    pub max_x: f32,
+    pub floor_y: f32,
+    pub platforms: Vec<WorldPlatform>,
+    pub on_dock: bool,
+
+    pub state: RoamState,
+    state_timer: f32,
+    walk_cycle: f32,
+    wave_cycle: f32,
+    drag_cycle: f32,
+    fall_cycle: f32,
+    unconscious_timer: f32,
+    wake_timer: f32,
+    landing_timer: f32,
+    landing_duration: f32,
+    landing_impact: f32,
+
+    pub is_punched: bool,
+    pub has_hit_wall: bool,
+    flash_timer: f32,
+
+    pub is_dragging: bool,
+    target_drag_x: f32,
+    target_drag_y: f32,
+    drag_vel_x: f32,
+    drag_vel_y: f32,
+
+    rising_start_x: f32,
+    rising_start_y: f32,
+    rising_target_x: f32,
+    rising_target_y: f32,
+    rising_timer: f32,
+
+    pub cursor_world_x: Option<f32>,
+    pub cursor_world_y: Option<f32>,
+    pub surface_y: f32,
+    rng_seed: u64,
+    accum: f32,
 }
 
-impl Character3D {
-    pub fn new(skin: RgbaImage, is_alex: bool) -> Self {
-        Self { skin, is_alex }
+impl StageCharacter {
+    pub const SPRITE_W: u32 = 240;
+    pub const SPRITE_H: u32 = 310;
+    pub const FEET_OFFSET_FROM_BOTTOM_PX: f32 = 24.0;
+
+    pub fn new(skin: RgbaImage, is_alex: bool, cape: Option<RgbaImage>, crown_equipped: bool) -> Self {
+        let mut s = Self {
+            skin,
+            is_alex,
+            cape,
+            pose: CharacterPose {
+                crown_equipped,
+                l_elbow: 0.14,
+                r_elbow: 0.14,
+                l_knee: 0.04,
+                r_knee: 0.04,
+                cape_rot_x: 0.18,
+                ..Default::default()
+            },
+            ras: SoftRasterizer::new(Self::SPRITE_W, Self::SPRITE_H, 38.0),
+            cur_x: 0.0,
+            cur_y: -16.0,
+            target_x: 0.0,
+            vel_x: 0.0,
+            vel_y: 0.0,
+            target_rot_y: 0.0,
+            min_x: -54.0,
+            max_x: 54.0,
+            floor_y: -36.0,
+            platforms: Vec::new(),
+            on_dock: true,
+            state: RoamState::Idle,
+            state_timer: 2.2,
+            walk_cycle: 0.0,
+            wave_cycle: 0.0,
+            drag_cycle: 0.0,
+            fall_cycle: 0.0,
+            unconscious_timer: 0.0,
+            wake_timer: 0.0,
+            landing_timer: 0.0,
+            landing_duration: 0.35,
+            landing_impact: 0.0,
+            is_punched: false,
+            has_hit_wall: false,
+            flash_timer: 0.0,
+            is_dragging: false,
+            target_drag_x: 0.0,
+            target_drag_y: 0.0,
+            drag_vel_x: 0.0,
+            drag_vel_y: 0.0,
+            rising_start_x: 0.0,
+            rising_start_y: 0.0,
+            rising_target_x: 0.0,
+            rising_target_y: 0.0,
+            rising_timer: 0.0,
+            cursor_world_x: None,
+            cursor_world_y: None,
+            surface_y: -26.0,
+            rng_seed: 0x9E37_79B9_7F4A_7C15,
+            accum: 0.0,
+        };
+        s.update_window_bounds(1140.0, 730.0, "center");
+        if let Some(dock) = s.platforms.first() {
+            s.cur_x = (dock.min_x + dock.max_x) * 0.5;
+            s.cur_y = dock.top_y;
+            s.surface_y = dock.top_y;
+        }
+        s
     }
 
-    pub fn render(&self, width: u32, height: u32, time_secs: f32) -> Vec<u8> {
-        let mut pixels = vec![0u8; (width * height * 4) as usize];
-        let mut z_buffer = vec![f32::NEG_INFINITY; (width * height) as usize];
+    fn rand01(&mut self) -> f32 {
+        self.rng_seed = self
+            .rng_seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ((self.rng_seed >> 40) as f32) / 16_777_216.0
+    }
 
-        // Screen transform
-        let scale = 7.6f32;
-        let center_x = (width as f32) * 0.5;
-        let feet_y = (height as f32) * 0.86;
-        let center_y = feet_y;
+    /// Computes exact px-per-world-unit scale from launcher window size.
+    #[inline]
+    pub fn px_per_unit(win_h: f32) -> f32 {
+        (win_h.max(400.0) / 730.0).clamp(0.75, 1.65) * 8.6
+    }
 
-        // Draw soft contact shadow on floor under character
-        let floor_center_x = center_x;
-        let floor_center_y = feet_y + 4.0;
-        let shadow_rx = 46.0f32;
-        let shadow_ry = 12.0f32;
+    #[inline]
+    pub fn screen_to_world(&self, sx: f32, sy: f32, win_w: f32, win_h: f32) -> (f32, f32) {
+        let ppu = Self::px_per_unit(win_h);
+        ((sx - win_w * 0.5) / ppu, (win_h * 0.5 - sy) / ppu)
+    }
 
-        for sy in (floor_center_y - shadow_ry) as i32..=(floor_center_y + shadow_ry) as i32 {
-            for sx in (floor_center_x - shadow_rx) as i32..=(floor_center_x + shadow_rx) as i32 {
-                if sx >= 0 && sx < width as i32 && sy >= 0 && sy < height as i32 {
-                    let dx = (sx as f32 - floor_center_x) / shadow_rx;
-                    let dy = (sy as f32 - floor_center_y) / shadow_ry;
-                    let dist_sq = dx * dx + dy * dy;
-                    if dist_sq <= 1.0 {
-                        let alpha = ((1.0 - dist_sq).sqrt() * 110.0) as u8;
-                        let idx = ((sy as u32 * width + sx as u32) * 4) as usize;
-                        pixels[idx] = 0;
-                        pixels[idx + 1] = 0;
-                        pixels[idx + 2] = 0;
-                        pixels[idx + 3] = alpha;
+    #[inline]
+    pub fn world_to_screen(&self, wx: f32, wy: f32, win_w: f32, win_h: f32) -> (f32, f32) {
+        let ppu = Self::px_per_unit(win_h);
+        (win_w * 0.5 + wx * ppu, win_h * 0.5 - wy * ppu)
+    }
+
+    pub fn update_window_bounds(&mut self, win_w: f32, win_h: f32, dock_align: &str) {
+        let ppu = Self::px_per_unit(win_h);
+        let half_w = (win_w * 0.5) / ppu;
+        self.min_x = -half_w + 5.5;
+        self.max_x = half_w - 5.5;
+        self.floor_y = (win_h * 0.5 - (win_h - 14.0)) / ppu;
+
+        let dock_w = if dock_align == "space-between" {
+            760.0_f32.min(win_w - 56.0)
+        } else {
+            560.0_f32.min(win_w - 56.0)
+        };
+        let dock_left_px = match dock_align {
+            "left" => 28.0,
+            "right" => win_w - dock_w - 28.0,
+            _ => (win_w - dock_w) * 0.5,
+        };
+        let dock_top_px = win_h - 104.0;
+        let d_min_x = (dock_left_px - win_w * 0.5) / ppu;
+        let d_max_x = (dock_left_px + dock_w - win_w * 0.5) / ppu;
+        let d_top_y = (win_h * 0.5 - dock_top_px) / ppu;
+
+        self.platforms = vec![WorldPlatform {
+            min_x: d_min_x - 1.0,
+            max_x: d_max_x + 1.0,
+            top_y: d_top_y,
+            is_ground_reaching: true,
+        }];
+
+        if !self.is_dragging && self.state != RoamState::Rising {
+            self.surface_y = self.find_surface_under(self.cur_x, self.cur_y);
+            if (self.cur_y - self.surface_y).abs() < 3.0 && matches!(self.state, RoamState::Idle | RoamState::Walking) {
+                self.cur_y = self.surface_y;
+            }
+        }
+    }
+
+    fn find_surface_under(&self, x: f32, y: f32) -> f32 {
+        let mut best = self.floor_y;
+        for p in &self.platforms {
+            if x >= p.min_x - 1.0 && x <= p.max_x + 1.0 && (p.is_ground_reaching || y >= p.top_y - 2.5) {
+                best = best.max(p.top_y);
+            }
+        }
+        best
+    }
+
+    pub fn is_pointer_over(&self, wx: f32, wy: f32) -> bool {
+        (wx - self.cur_x).abs() <= 6.2 && wy >= self.cur_y - 1.5 && wy <= self.cur_y + 33.5
+    }
+
+    pub fn start_drag(&mut self, wx: f32, wy: f32) {
+        self.is_dragging = true;
+        self.state = RoamState::Dragged;
+        self.vel_x = 0.0;
+        self.vel_y = 0.0;
+        self.is_punched = false;
+        self.has_hit_wall = false;
+        self.target_drag_x = wx;
+        self.target_drag_y = wy;
+        self.drag_vel_x = 0.0;
+        self.drag_vel_y = 0.0;
+        self.drag_cycle = 0.0;
+        self.pose.dizzy_phase = None;
+    }
+
+    pub fn update_drag(&mut self, wx: f32, wy: f32) {
+        if !self.is_dragging {
+            return;
+        }
+        self.target_drag_x = wx.clamp(self.min_x - 3.0, self.max_x + 3.0);
+        self.target_drag_y = wy.clamp(self.floor_y, 12.0);
+    }
+
+    pub fn end_drag(&mut self) {
+        if !self.is_dragging {
+            return;
+        }
+        self.is_dragging = false;
+        if let Some(dock) = self.platforms.first().cloned() {
+            if self.cur_x >= dock.min_x && self.cur_x <= dock.max_x && self.cur_y < dock.top_y - 0.5 {
+                self.state = RoamState::Rising;
+                self.rising_start_x = self.cur_x;
+                self.rising_start_y = self.cur_y;
+                self.rising_target_x = self.cur_x.clamp(dock.min_x + 3.0, dock.max_x - 3.0);
+                self.rising_target_y = dock.top_y;
+                self.rising_timer = 0.0;
+                return;
+            }
+        }
+        self.vel_x = (self.drag_vel_x * 0.75).clamp(-45.0, 45.0);
+        self.vel_y = (self.drag_vel_y * 0.75).clamp(-40.0, 40.0);
+        self.state = RoamState::Falling;
+        self.fall_cycle = 0.0;
+    }
+
+    pub fn punch(&mut self, from_wx: f32) {
+        self.is_dragging = false;
+        self.flash_timer = 0.22;
+        self.pose.damage_flash = true;
+        let dx = self.cur_x - from_wx;
+        let dir = if dx.abs() > 0.4 {
+            dx.signum()
+        } else if self.rand01() > 0.5 {
+            1.0
+        } else {
+            -1.0
+        };
+        let rx = self.rand01();
+        let ry = self.rand01();
+        self.vel_x = dir * (38.0 + rx * 12.0);
+        self.vel_y = 24.0 + ry * 8.0;
+        self.target_rot_y = if dir > 0.0 { -1.1 } else { 1.1 };
+        self.is_punched = true;
+        self.has_hit_wall = false;
+        self.state = RoamState::Falling;
+        self.fall_cycle = 0.0;
+    }
+
+    pub fn update(&mut self, dt_raw: f32) {
+        let clamped_dt = dt_raw.clamp(0.0, 0.1);
+        self.accum += clamped_dt;
+        const FIXED: f32 = 1.0 / 60.0;
+        let mut steps = 0;
+        while self.accum >= FIXED && steps < 4 {
+            self.step(FIXED);
+            self.accum -= FIXED;
+            steps += 1;
+        }
+    }
+
+    fn step(&mut self, dt: f32) {
+        if self.flash_timer > 0.0 {
+            self.flash_timer -= dt;
+            if self.flash_timer <= 0.0 {
+                self.pose.damage_flash = false;
+            }
+        }
+
+        match self.state {
+            RoamState::Idle => self.step_idle(dt),
+            RoamState::Walking => self.step_walking(dt),
+            RoamState::Waving => self.step_waving(dt),
+            RoamState::Dragged => self.step_dragged(dt),
+            RoamState::Falling => self.step_falling(dt),
+            RoamState::Unconscious => self.step_unconscious(dt),
+            RoamState::WakingUp => self.step_waking_up(dt),
+            RoamState::Rising => self.step_rising(dt),
+        }
+
+        self.surface_y = self.find_surface_under(self.cur_x, self.cur_y);
+    }
+
+    fn step_idle(&mut self, dt: f32) {
+        self.state_timer -= dt;
+        self.walk_cycle += dt * 2.0;
+
+        let surf = self.find_surface_under(self.cur_x, self.cur_y);
+        if self.cur_y > surf + 1.5 && self.landing_timer <= 0.0 {
+            self.state = RoamState::Falling;
+            return;
+        }
+
+        let mut squash = 0.0;
+        let mut target_knees = 0.04;
+        if self.landing_timer > 0.0 {
+            self.landing_timer -= dt;
+            let p = 1.0 - (self.landing_timer / self.landing_duration).max(0.0);
+            let sq = (p * std::f32::consts::PI).sin() * (0.35 * self.landing_impact);
+            target_knees = 0.04 + sq;
+            squash = -sq * 1.4;
+        }
+
+        self.cur_y = surf + squash * 0.5;
+        let blend = (dt * 10.0).min(1.0);
+        self.pose.rot_y += wrap_angle_diff(0.0, self.pose.rot_y) * (dt * 4.0).min(1.0);
+        self.pose.rot_z = lerp(self.pose.rot_z, 0.0, (dt * 8.0).min(1.0));
+        self.pose.body_rot_x = lerp(self.pose.body_rot_x, 0.0, blend);
+
+        let breath = self.walk_cycle.sin() * 0.035;
+        self.pose.l_arm_x = lerp(self.pose.l_arm_x, breath, blend);
+        self.pose.l_arm_z = lerp(self.pose.l_arm_z, 0.08 + breath * 0.3, blend);
+        self.pose.r_arm_x = lerp(self.pose.r_arm_x, -breath, blend);
+        self.pose.r_arm_z = lerp(self.pose.r_arm_z, -0.08 - breath * 0.3, blend);
+        self.pose.l_elbow = lerp(self.pose.l_elbow, 0.14, blend);
+        self.pose.r_elbow = lerp(self.pose.r_elbow, 0.14, blend);
+
+        let sway = (self.walk_cycle * 0.7).sin() * 0.008;
+        self.pose.l_leg_x = lerp(self.pose.l_leg_x, 0.02 + sway, blend);
+        self.pose.r_leg_x = lerp(self.pose.r_leg_x, -0.02 - sway, blend);
+        self.pose.l_leg_z = lerp(self.pose.l_leg_z, 0.018, blend);
+        self.pose.r_leg_z = lerp(self.pose.r_leg_z, -0.018, blend);
+        self.pose.l_knee = lerp(self.pose.l_knee, target_knees, blend);
+        self.pose.r_knee = lerp(self.pose.r_knee, target_knees, blend);
+        self.pose.cape_rot_x = lerp(self.pose.cape_rot_x, 0.16 + breath * 0.4, blend);
+
+        // Subtle head look toward user pointer
+        let (hy, hx) = if let (Some(cx), Some(cy)) = (self.cursor_world_x, self.cursor_world_y) {
+            let dy = (cy - (self.cur_y + 26.0)) * 0.018;
+            let dx = (cx - self.cur_x) * 0.022;
+            (dx.clamp(-0.55, 0.55), dy.clamp(-0.32, 0.32))
+        } else {
+            (0.0, 0.0)
+        };
+        self.pose.head_rot_y = lerp(self.pose.head_rot_y, hy, blend);
+        self.pose.head_rot_x = lerp(self.pose.head_rot_x, hx, blend);
+        self.pose.head_rot_z = lerp(self.pose.head_rot_z, 0.0, blend);
+
+        if self.state_timer <= 0.0 {
+            if let Some(dock) = self.platforms.first().cloned() {
+                let on_dock_now = (self.cur_y - dock.top_y).abs() < 1.5
+                    && self.cur_x >= dock.min_x
+                    && self.cur_x <= dock.max_x;
+                if !on_dock_now {
+                    let dl = (self.cur_x - (dock.min_x - CHAR_HALF_W)).abs();
+                    let dr = (self.cur_x - (dock.max_x + CHAR_HALF_W)).abs();
+                    if (dl < 14.0 || dr < 14.0) && self.rand01() < 0.32 {
+                        let from_left = self.cur_x < (dock.min_x + dock.max_x) * 0.5;
+                        self.state = RoamState::Falling;
+                        self.vel_y = 46.0;
+                        self.vel_x = if from_left { 16.0 } else { -16.0 };
+                        self.pose.rot_y = if from_left {
+                            std::f32::consts::FRAC_PI_2
+                        } else {
+                            -std::f32::consts::FRAC_PI_2
+                        };
+                        return;
                     }
+                }
+            }
+            if self.rand01() < 0.22 {
+                self.state = RoamState::Waving;
+                self.wave_cycle = 0.0;
+                self.state_timer = 2.2;
+            } else {
+                self.pick_random_target();
+            }
+        }
+    }
+
+    fn pick_random_target(&mut self) {
+        let r = self.rand01();
+        if let Some(dock) = self.platforms.first().cloned() {
+            let on_dock_now = (self.cur_y - dock.top_y).abs() < 1.5
+                && self.cur_x >= dock.min_x
+                && self.cur_x <= dock.max_x;
+            if on_dock_now && r < 0.72 {
+                let t = dock.min_x + 4.0 + self.rand01() * ((dock.max_x - dock.min_x - 8.0).max(4.0));
+                self.target_x = t;
+            } else if on_dock_now {
+                // Walk off dock edge gracefully
+                self.target_x = if self.rand01() < 0.5 {
+                    dock.min_x - 6.0
+                } else {
+                    dock.max_x + 6.0
+                };
+            } else {
+                self.target_x = self.min_x + r * (self.max_x - self.min_x);
+            }
+        } else {
+            self.target_x = self.min_x + r * (self.max_x - self.min_x);
+        }
+        self.state = RoamState::Walking;
+        self.state_timer = 3.0 + self.rand01() * 3.5;
+    }
+
+    fn step_walking(&mut self, dt: f32) {
+        let surf = self.find_surface_under(self.cur_x, self.cur_y);
+        if self.cur_y > surf + 1.5 {
+            self.state = RoamState::Falling;
+            self.vel_y = -2.0;
+            self.vel_x = if self.target_x > self.cur_x { 6.0 } else { -6.0 };
+            return;
+        }
+        self.cur_y = surf;
+
+        let dx = self.target_x - self.cur_x;
+        if dx.abs() < 0.8 {
+            self.state = RoamState::Idle;
+            self.state_timer = 2.0 + self.rand01() * 3.0;
+            return;
+        }
+
+        let dir = dx.signum();
+        self.target_rot_y = if dir > 0.0 { 1.15 } else { -1.15 };
+        self.pose.rot_y += wrap_angle_diff(self.target_rot_y, self.pose.rot_y) * (dt * 8.0).min(1.0);
+
+        let step_dx = dir * 14.0 * dt;
+        let mut next_x = (self.cur_x + step_dx).clamp(self.min_x, self.max_x);
+        let mut hit = false;
+
+        for p in &self.platforms {
+            if self.cur_y < p.top_y - 0.5 {
+                let lb = p.min_x - CHAR_HALF_W;
+                let rb = p.max_x + CHAR_HALF_W;
+                if step_dx > 0.0 && self.cur_x <= lb + 0.2 && next_x > lb {
+                    next_x = lb;
+                    hit = true;
+                } else if step_dx < 0.0 && self.cur_x >= rb - 0.2 && next_x < rb {
+                    next_x = rb;
+                    hit = true;
+                }
+            }
+        }
+        self.cur_x = next_x;
+        if hit {
+            self.state = RoamState::Idle;
+            self.state_timer = 1.4 + self.rand01() * 1.6;
+            return;
+        }
+
+        self.walk_cycle += dt * 8.0;
+        let swing = self.walk_cycle.sin() * 0.58;
+        let cos_s = self.walk_cycle.cos();
+        self.pose.l_arm_x = -swing * 0.85;
+        self.pose.r_arm_x = swing * 0.85;
+        self.pose.l_arm_z = 0.08;
+        self.pose.r_arm_z = -0.08;
+        self.pose.l_elbow = 0.14 + ((-swing).max(0.0)) * 0.25;
+        self.pose.r_elbow = 0.14 + (swing.max(0.0)) * 0.25;
+        self.pose.l_leg_x = swing * 0.9;
+        self.pose.r_leg_x = -swing * 0.9;
+        self.pose.l_knee = 0.04 + cos_s.max(0.0) * 0.4;
+        self.pose.r_knee = 0.04 + (-cos_s).max(0.0) * 0.4;
+        self.pose.body_rot_x = 0.05;
+        self.pose.head_rot_y = lerp(self.pose.head_rot_y, 0.0, dt * 8.0);
+        self.pose.head_rot_x = lerp(self.pose.head_rot_x, 0.0, dt * 8.0);
+        self.pose.cape_rot_x = lerp(self.pose.cape_rot_x, 0.44 + cos_s.abs() * 0.12, dt * 8.0);
+    }
+
+    fn step_waving(&mut self, dt: f32) {
+        self.state_timer -= dt;
+        self.wave_cycle += dt * 7.5;
+        let blend = (dt * 12.0).min(1.0);
+        self.pose.rot_y += wrap_angle_diff(0.0, self.pose.rot_y) * (dt * 6.0).min(1.0);
+        self.pose.r_arm_z = lerp(self.pose.r_arm_z, -2.55 + self.wave_cycle.sin() * 0.45, blend);
+        self.pose.r_arm_x = lerp(self.pose.r_arm_x, 0.0, blend);
+        self.pose.r_elbow = lerp(self.pose.r_elbow, 0.35, blend);
+        self.pose.l_arm_z = lerp(self.pose.l_arm_z, 0.12, blend);
+        self.pose.head_rot_z = lerp(self.pose.head_rot_z, -0.08, blend);
+
+        if self.state_timer <= 0.0 {
+            self.state = RoamState::Idle;
+            self.state_timer = 2.0 + self.rand01() * 2.5;
+        }
+    }
+
+    fn step_dragged(&mut self, dt: f32) {
+        self.drag_cycle += dt * 4.5;
+        let follow = (dt * 22.0).min(1.0);
+        let nx = self.cur_x + (self.target_drag_x - self.cur_x) * follow;
+        let ny = self.cur_y + (self.target_drag_y - self.cur_y) * follow;
+        let vx = (nx - self.cur_x) / dt.max(0.001);
+        let vy = (ny - self.cur_y) / dt.max(0.001);
+        self.cur_x = nx;
+        self.cur_y = ny;
+
+        let vf = (dt * 10.0).min(1.0);
+        self.drag_vel_x = lerp(self.drag_vel_x, vx, vf);
+        self.drag_vel_y = lerp(self.drag_vel_y, vy, vf);
+
+        let cvx = self.drag_vel_x.clamp(-30.0, 30.0);
+        let cvy = self.drag_vel_y.clamp(-30.0, 30.0);
+        let blend = (dt * 14.0).min(1.0);
+        self.pose.rot_z = lerp(self.pose.rot_z, (-cvx * 0.008).clamp(-0.22, 0.22), blend);
+        self.pose.rot_y += wrap_angle_diff(0.0, self.pose.rot_y) * (dt * 10.0).min(1.0);
+
+        let sway = self.drag_cycle.sin() * 0.12;
+        self.pose.l_arm_x = lerp(self.pose.l_arm_x, -cvy * 0.012 + sway, blend);
+        self.pose.r_arm_x = lerp(self.pose.r_arm_x, -cvy * 0.012 - sway, blend);
+        self.pose.l_arm_z = lerp(self.pose.l_arm_z, 0.24 + cvx.abs() * 0.005, blend);
+        self.pose.r_arm_z = lerp(self.pose.r_arm_z, -0.24 - cvx.abs() * 0.005, blend);
+        self.pose.l_leg_x = lerp(self.pose.l_leg_x, -cvy * 0.01 + sway * 0.8, blend);
+        self.pose.r_leg_x = lerp(self.pose.r_leg_x, -cvy * 0.01 - sway * 0.8, blend);
+        self.pose.l_elbow = lerp(self.pose.l_elbow, 0.2 + cvy.abs() * 0.004, blend);
+        self.pose.r_elbow = lerp(self.pose.r_elbow, 0.2 + cvy.abs() * 0.004, blend);
+        self.pose.l_knee = lerp(self.pose.l_knee, 0.16 + cvy.abs() * 0.004, blend);
+        self.pose.r_knee = lerp(self.pose.r_knee, 0.16 + cvy.abs() * 0.004, blend);
+        self.pose.cape_rot_x = lerp(self.pose.cape_rot_x, 0.35 - cvy * 0.01, blend);
+    }
+
+    fn step_falling(&mut self, dt: f32) {
+        self.fall_cycle += dt * 3.5;
+        self.vel_y -= GRAVITY * dt;
+        self.cur_y += self.vel_y * dt;
+        let prev_x = self.cur_x;
+        self.cur_x += self.vel_x * dt;
+        self.vel_x *= 0.94_f32.powf(dt * 60.0);
+
+        if self.cur_x <= self.min_x {
+            self.cur_x = self.min_x;
+            if self.is_punched || self.vel_x.abs() > 13.0 {
+                self.flash_timer = 0.22;
+                self.pose.damage_flash = true;
+                self.has_hit_wall = true;
+                self.vel_x = 7.0;
+            } else {
+                self.vel_x = 0.0;
+            }
+        } else if self.cur_x >= self.max_x {
+            self.cur_x = self.max_x;
+            if self.is_punched || self.vel_x.abs() > 13.0 {
+                self.flash_timer = 0.22;
+                self.pose.damage_flash = true;
+                self.has_hit_wall = true;
+                self.vel_x = -7.0;
+            } else {
+                self.vel_x = 0.0;
+            }
+        }
+
+        for p in &self.platforms {
+            if self.cur_y < p.top_y - 0.5 {
+                let lb = p.min_x - CHAR_HALF_W;
+                let rb = p.max_x + CHAR_HALF_W;
+                if prev_x <= lb + 0.2 && self.cur_x > lb {
+                    self.cur_x = lb;
+                    if self.vel_x.abs() > 10.0 {
+                        self.flash_timer = 0.22;
+                        self.pose.damage_flash = true;
+                        self.has_hit_wall = true;
+                    }
+                    self.vel_x = -self.vel_x.abs() * 0.35;
+                } else if prev_x >= rb - 0.2 && self.cur_x < rb {
+                    self.cur_x = rb;
+                    if self.vel_x.abs() > 10.0 {
+                        self.flash_timer = 0.22;
+                        self.pose.damage_flash = true;
+                        self.has_hit_wall = true;
+                    }
+                    self.vel_x = self.vel_x.abs() * 0.35;
                 }
             }
         }
 
-        // Camera / View angles: Direct front-facing towards camera like in target photo
-        let yaw = 0.0f32;
-        let pitch = 0.02f32;
-
-        // Authentic Minecraft walk cycle kinematics
-        let walk_speed = 3.2f32;
-        let walk_phase = time_secs * walk_speed;
-        let leg_swing = walk_phase.sin() * 0.48; // ~28 degrees stride
-        let r_leg_rot_x = leg_swing;
-        let l_leg_rot_x = -leg_swing;
-
-        // Arms swing opposite to legs
-        let arm_w = if self.is_alex { 3.0 } else { 4.0 };
-        let r_arm_rot_x = -leg_swing * 0.70;
-        let l_arm_rot_x = leg_swing * 0.70;
-
-        // Subtle torso bounce / bobbing during walk stride
-        let bounce = (walk_phase * 2.0).cos().abs() * 0.35;
-        let torso_y_off = bounce;
-
-        // Gentle head sway
-        let head_rot_x = (time_secs * 1.5).sin() * 0.02;
-        let head_rot_y = (time_secs * 0.8).sin() * 0.025;
-
-        let mut quads = Vec::with_capacity(72);
-
-        // ==================== LAYER 1: BASE BODY ====================
-        // 1. Torso: 8x12x4, Waist at (0, 12, 0)
-        let torso_pivot = Vec3::new(0.0, 12.0 + torso_y_off, 0.0);
-        add_cuboid(
-            &mut quads,
-            torso_pivot,
-            Vec3::new(0.0, 0.0, 0.0),
-            -4.0, 4.0, 0.0, 12.0, -2.0, 2.0,
-            20.0, 16.0, 8.0, 12.0, 4.0,
-        );
-
-        // 2. Head: 8x8x8, Neck at (0, 24, 0)
-        let head_pivot = Vec3::new(0.0, 24.0 + torso_y_off, 0.0);
-        add_cuboid(
-            &mut quads,
-            head_pivot,
-            Vec3::new(head_rot_x, head_rot_y, 0.0),
-            -4.0, 4.0, 0.0, 8.0, -4.0, 4.0,
-            0.0, 0.0, 8.0, 8.0, 8.0,
-        );
-
-        // 3. Right Arm: arm_w x 12 x 4
-        let r_arm_pivot = Vec3::new(-4.0 - arm_w * 0.5, 22.0 + torso_y_off, 0.0);
-        add_cuboid(
-            &mut quads,
-            r_arm_pivot,
-            Vec3::new(r_arm_rot_x, 0.0, -0.02),
-            -arm_w * 0.5, arm_w * 0.5, -10.0, 2.0, -2.0, 2.0,
-            40.0, 16.0, arm_w, 12.0, 4.0,
-        );
-
-        // 4. Left Arm: arm_w x 12 x 4
-        let l_arm_pivot = Vec3::new(4.0 + arm_w * 0.5, 22.0 + torso_y_off, 0.0);
-        add_cuboid(
-            &mut quads,
-            l_arm_pivot,
-            Vec3::new(l_arm_rot_x, 0.0, 0.02),
-            -arm_w * 0.5, arm_w * 0.5, -10.0, 2.0, -2.0, 2.0,
-            32.0, 48.0, arm_w, 12.0, 4.0,
-        );
-
-        // 5. Right Leg: 4x12x4
-        let r_leg_pivot = Vec3::new(-2.0, 12.0 + torso_y_off, 0.0);
-        add_cuboid(
-            &mut quads,
-            r_leg_pivot,
-            Vec3::new(r_leg_rot_x, 0.0, 0.0),
-            -2.0, 2.0, -12.0, 0.0, -2.0, 2.0,
-            0.0, 16.0, 4.0, 12.0, 4.0,
-        );
-
-        // 6. Left Leg: 4x12x4
-        let l_leg_pivot = Vec3::new(2.0, 12.0 + torso_y_off, 0.0);
-        add_cuboid(
-            &mut quads,
-            l_leg_pivot,
-            Vec3::new(l_leg_rot_x, 0.0, 0.0),
-            -2.0, 2.0, -12.0, 0.0, -2.0, 2.0,
-            16.0, 48.0, 4.0, 12.0, 4.0,
-        );
-
-        // ==================== LAYER 2: OUTER 3D LAYER ====================
-        // 7. Head Hat / Hair / Ears: 8x8x8 expanded by 0.35
-        add_cuboid(
-            &mut quads,
-            head_pivot,
-            Vec3::new(head_rot_x, head_rot_y, 0.0),
-            -4.35, 4.35, -0.35, 8.35, -4.35, 4.35,
-            32.0, 0.0, 8.0, 8.0, 8.0,
-        );
-
-        // 8. Torso Jacket: 8x12x4 expanded by 0.25
-        add_cuboid(
-            &mut quads,
-            torso_pivot,
-            Vec3::new(0.0, 0.0, 0.0),
-            -4.25, 4.25, -0.25, 12.25, -2.25, 2.25,
-            16.0, 32.0, 8.0, 12.0, 4.0,
-        );
-
-        // 9. Right Arm Sleeve: expanded by 0.25
-        add_cuboid(
-            &mut quads,
-            r_arm_pivot,
-            Vec3::new(r_arm_rot_x, 0.0, -0.02),
-            -arm_w * 0.5 - 0.25, arm_w * 0.5 + 0.25, -10.25, 2.25, -2.25, 2.25,
-            40.0, 32.0, arm_w, 12.0, 4.0,
-        );
-
-        // 10. Left Arm Sleeve: expanded by 0.25
-        add_cuboid(
-            &mut quads,
-            l_arm_pivot,
-            Vec3::new(l_arm_rot_x, 0.0, 0.02),
-            -arm_w * 0.5 - 0.25, arm_w * 0.5 + 0.25, -10.25, 2.25, -2.25, 2.25,
-            48.0, 48.0, arm_w, 12.0, 4.0,
-        );
-
-        // 11. Right Leg Pant: expanded by 0.25
-        add_cuboid(
-            &mut quads,
-            r_leg_pivot,
-            Vec3::new(r_leg_rot_x, 0.0, 0.0),
-            -2.25, 2.25, -12.25, 0.25, -2.25, 2.25,
-            0.0, 32.0, 4.0, 12.0, 4.0,
-        );
-
-        // 12. Left Leg Pant: expanded by 0.25
-        add_cuboid(
-            &mut quads,
-            l_leg_pivot,
-            Vec3::new(l_leg_rot_x, 0.0, 0.0),
-            -2.25, 2.25, -12.25, 0.25, -2.25, 2.25,
-            0.0, 48.0, 4.0, 12.0, 4.0,
-        );
-
-        // Light direction (front-top-right)
-        let light_dir = Vec3::new(0.25, 0.85, 0.45).normalize();
-
-        for quad in quads {
-            // Apply camera pitch and yaw
-            let v0 = transform_view(quad.v0.pos, yaw, pitch);
-            let v1 = transform_view(quad.v1.pos, yaw, pitch);
-            let v2 = transform_view(quad.v2.pos, yaw, pitch);
-            let v3 = transform_view(quad.v3.pos, yaw, pitch);
-
-            // Outward face normal in view space
-            // e1 = TR - TL (along +X), e2 = BL - TL (along -Y)
-            // e2 x e1 produces +Z (outward normal pointing towards camera)
-            let e1 = Vec3::new(v1.x - v0.x, v1.y - v0.y, v1.z - v0.z);
-            let e2 = Vec3::new(v3.x - v0.x, v3.y - v0.y, v3.z - v0.z);
-            let normal = e2.cross(e1).normalize();
-
-            // Backface culling: cull faces pointing away from the camera
-            if normal.z <= 0.0 {
-                continue;
+        let surf = self.find_surface_under(self.cur_x, self.cur_y);
+        if self.cur_y <= surf {
+            let impact = self.vel_y.abs();
+            self.cur_y = surf;
+            self.vel_y = 0.0;
+            self.vel_x = 0.0;
+            if self.has_hit_wall || (self.is_punched && impact > 20.0) {
+                self.is_punched = false;
+                self.has_hit_wall = false;
+                self.state = RoamState::Unconscious;
+                self.unconscious_timer = 3.2;
+                self.pose.dizzy_phase = Some(0.0);
+                return;
             }
-
-            // Authentic Minecraft soft diffuse shading
-            let diff = (normal.dot(light_dir)).max(0.0);
-            let shade = (0.75 + diff * 0.25).clamp(0.68, 1.0);
-
-            let sv0 = ScreenVertex {
-                x: center_x + v0.x * scale,
-                y: center_y - v0.y * scale,
-                z: v0.z,
-                u: quad.v0.u,
-                v: quad.v0.v,
-            };
-            let sv1 = ScreenVertex {
-                x: center_x + v1.x * scale,
-                y: center_y - v1.y * scale,
-                z: v1.z,
-                u: quad.v1.u,
-                v: quad.v1.v,
-            };
-            let sv2 = ScreenVertex {
-                x: center_x + v2.x * scale,
-                y: center_y - v2.y * scale,
-                z: v2.z,
-                u: quad.v2.u,
-                v: quad.v2.v,
-            };
-            let sv3 = ScreenVertex {
-                x: center_x + v3.x * scale,
-                y: center_y - v3.y * scale,
-                z: v3.z,
-                u: quad.v3.u,
-                v: quad.v3.v,
-            };
-
-            rasterize_triangle(&sv0, &sv1, &sv2, &self.skin, shade, width, height, &mut pixels, &mut z_buffer);
-            rasterize_triangle(&sv0, &sv2, &sv3, &self.skin, shade, width, height, &mut pixels, &mut z_buffer);
+            self.is_punched = false;
+            self.state = RoamState::Idle;
+            self.state_timer = 2.0 + self.rand01() * 2.5;
+            if impact > 12.0 {
+                self.landing_impact = (impact / 55.0).min(1.0);
+                self.landing_duration = 0.35;
+                self.landing_timer = 0.35;
+            }
+            return;
         }
 
-        pixels
+        let blend = (dt * 10.0).min(1.0);
+        let speed_norm = (self.vel_y.abs() / 40.0).min(1.0);
+        let fl = self.fall_cycle.sin() * 0.14;
+        self.pose.l_arm_z = lerp(self.pose.l_arm_z, 0.36 + speed_norm * 0.3, blend);
+        self.pose.r_arm_z = lerp(self.pose.r_arm_z, -0.36 - speed_norm * 0.3, blend);
+        self.pose.l_arm_x = lerp(self.pose.l_arm_x, fl, blend);
+        self.pose.r_arm_x = lerp(self.pose.r_arm_x, -fl, blend);
+        self.pose.l_leg_x = lerp(self.pose.l_leg_x, speed_norm * 0.2 + fl, blend);
+        self.pose.r_leg_x = lerp(self.pose.r_leg_x, speed_norm * 0.2 - fl, blend);
+        self.pose.l_elbow = lerp(self.pose.l_elbow, 0.22 + speed_norm * 0.3, blend);
+        self.pose.r_elbow = lerp(self.pose.r_elbow, 0.22 + speed_norm * 0.3, blend);
+        self.pose.l_knee = lerp(self.pose.l_knee, 0.18 + speed_norm * 0.2, blend);
+        self.pose.r_knee = lerp(self.pose.r_knee, 0.18 + speed_norm * 0.2, blend);
+        self.pose.rot_z = lerp(self.pose.rot_z, (-self.vel_x * 0.006).clamp(-0.2, 0.2), blend);
+        self.pose.cape_rot_x = lerp(self.pose.cape_rot_x, 0.85 + speed_norm * 0.4, blend);
+    }
+
+    fn step_unconscious(&mut self, dt: f32) {
+        self.unconscious_timer -= dt;
+        let surf = self.find_surface_under(self.cur_x, self.cur_y);
+        self.cur_y = surf - 8.5;
+        self.pose.rot_z = 0.0;
+        self.pose.rot_y += wrap_angle_diff(0.0, self.pose.rot_y) * (dt * 6.0).min(1.0);
+        self.pose.l_leg_x = -std::f32::consts::FRAC_PI_2;
+        self.pose.r_leg_x = -std::f32::consts::FRAC_PI_2;
+        self.pose.l_leg_z = 0.08;
+        self.pose.r_leg_z = -0.08;
+        self.pose.l_knee = 0.2;
+        self.pose.r_knee = 0.2;
+        self.pose.body_rot_x = 0.25;
+        self.pose.head_rot_x = -0.45;
+        self.pose.head_rot_z = 0.12;
+        self.pose.l_arm_z = 0.35;
+        self.pose.r_arm_z = -0.35;
+
+        let p = self.pose.dizzy_phase.unwrap_or(0.0) + dt * 4.5;
+        self.pose.dizzy_phase = Some(p);
+
+        if self.unconscious_timer <= 0.0 {
+            self.pose.dizzy_phase = None;
+            self.state = RoamState::WakingUp;
+            self.wake_timer = 0.45;
+        }
+    }
+
+    fn step_waking_up(&mut self, dt: f32) {
+        self.wake_timer -= dt;
+        let surf = self.find_surface_under(self.cur_x, self.cur_y);
+        let prog = 1.0 - (self.wake_timer / 0.45).clamp(0.0, 1.0);
+        self.cur_y = lerp(surf - 8.5, surf, prog);
+        self.pose.body_rot_x = lerp(0.25, 0.0, prog);
+        self.pose.l_leg_x = lerp(-std::f32::consts::FRAC_PI_2, 0.0, prog);
+        self.pose.r_leg_x = lerp(-std::f32::consts::FRAC_PI_2, 0.0, prog);
+        self.pose.head_rot_x = lerp(-0.45, 0.0, prog);
+        self.pose.head_rot_z = lerp(0.12, 0.0, prog);
+        if self.wake_timer <= 0.0 {
+            self.cur_y = surf;
+            self.state = RoamState::Idle;
+            self.state_timer = 2.0 + self.rand01() * 2.0;
+        }
+    }
+
+    fn step_rising(&mut self, dt: f32) {
+        self.rising_timer += dt;
+        let prog = (self.rising_timer / 0.55).min(1.0);
+        let ease = 0.5 * (1.0 - (prog * std::f32::consts::PI).cos());
+        self.cur_x = lerp(self.rising_start_x, self.rising_target_x, ease);
+        self.cur_y = lerp(self.rising_start_y, self.rising_target_y, ease);
+        self.pose.rot_y += wrap_angle_diff(0.0, self.pose.rot_y) * (dt * 6.0).min(1.0);
+        self.pose.rot_z = lerp(self.pose.rot_z, 0.0, (dt * 8.0).min(1.0));
+        if prog >= 1.0 {
+            self.cur_x = self.rising_target_x;
+            self.cur_y = self.rising_target_y;
+            self.state = RoamState::Idle;
+            self.state_timer = 2.2;
+            self.landing_timer = 0.25;
+            self.landing_duration = 0.25;
+            self.landing_impact = 0.35;
+        }
+    }
+
+    pub fn target_fps(&self) -> u64 {
+        if self.is_dragging || matches!(self.state, RoamState::Dragged | RoamState::Falling) {
+            50
+        } else if matches!(self.state, RoamState::Idle | RoamState::Unconscious) {
+            34
+        } else {
+            42
+        }
+    }
+
+    /// Renders tight sprite buffer anchored to character feet.
+    pub fn render_sprite(&mut self) -> &[u8] {
+        self.ras.resize_clear(Self::SPRITE_W, Self::SPRITE_H);
+        // Place character feet (y=0) near bottom center of sprite so full 32u height + crown + arms fit cleanly
+        let cam_xf = Mat4::translation(0.0, -14.8, -56.0);
+        render_player_into(
+            &mut self.ras,
+            cam_xf,
+            &self.skin,
+            self.is_alex,
+            self.cape.as_ref(),
+            &self.pose,
+        );
+        &self.ras.color
     }
 }
 
-fn add_cuboid(
-    quads: &mut Vec<Quad>,
-    pivot: Vec3,
-    rot: Vec3,
-    x0: f32, x1: f32,
-    y0: f32, y1: f32,
-    z0: f32, z1: f32,
-    u_origin: f32, v_origin: f32,
-    w: f32, h: f32, d: f32,
-) {
-    // 8 local corners
-    // 0: ---, 1: +--, 2: ++-, 3: -+-, 4: --+, 5: +-+, 6: +++, 7: -++
-    let corners = [
-        Vec3::new(x0, y0, z0),
-        Vec3::new(x1, y0, z0),
-        Vec3::new(x1, y1, z0),
-        Vec3::new(x0, y1, z0),
-        Vec3::new(x0, y0, z1),
-        Vec3::new(x1, y0, z1),
-        Vec3::new(x1, y1, z1),
-        Vec3::new(x0, y1, z1),
-    ];
+// =========================================================================
+// Store 3D Previews (Cape Snapshot, Rotating Crown, Static Wardrobe Viewer)
+// =========================================================================
 
-    let mut tr = [Vec3::new(0.0, 0.0, 0.0); 8];
-    for (i, c) in corners.iter().enumerate() {
-        let r = rotate_xyz(*c, rot.x, rot.y, rot.z);
-        tr[i] = Vec3::new(r.x + pivot.x, r.y + pivot.y, r.z + pivot.z);
+/// Detects whether a cape PNG has Bedrock artwork on Face 1 `(1,1,10,16)` vs Java on Face 2 `(12,1,10,16)`.
+pub fn detect_cape_is_bedrock(cape: &RgbaImage) -> bool {
+    let mut f1 = HashSet::new();
+    let mut f2 = HashSet::new();
+    let (w, h) = cape.dimensions();
+    for y in 1..17.min(h) {
+        for x in 1..11.min(w) {
+            let p = cape.get_pixel(x, y);
+            if p[3] > 10 {
+                f1.insert((p[0], p[1], p[2]));
+            }
+        }
+        for x in 12..22.min(w) {
+            let p = cape.get_pixel(x, y);
+            if p[3] > 10 {
+                f2.insert((p[0], p[1], p[2]));
+            }
+        }
     }
-
-    // Standard Minecraft Skin UV layout with TL, TR, BR, BL vertices:
-    // Front Face (Z+): TL=7, TR=6, BR=5, BL=4
-    quads.push(Quad::new(
-        tr[7], tr[6], tr[5], tr[4],
-        (u_origin + d) / 64.0, (v_origin + d) / 64.0,
-        (u_origin + d + w) / 64.0, (v_origin + d + h) / 64.0,
-    ));
-
-    // Back Face (Z-): TL=2, TR=3, BR=0, BL=1
-    quads.push(Quad::new(
-        tr[2], tr[3], tr[0], tr[1],
-        (u_origin + d + w + d) / 64.0, (v_origin + d) / 64.0,
-        (u_origin + d + w + d + w) / 64.0, (v_origin + d + h) / 64.0,
-    ));
-
-    // Right Face (-X): TL=3, TR=7, BR=4, BL=0
-    quads.push(Quad::new(
-        tr[3], tr[7], tr[4], tr[0],
-        u_origin / 64.0, (v_origin + d) / 64.0,
-        (u_origin + d) / 64.0, (v_origin + d + h) / 64.0,
-    ));
-
-    // Left Face (+X): TL=6, TR=2, BR=1, BL=5
-    quads.push(Quad::new(
-        tr[6], tr[2], tr[1], tr[5],
-        (u_origin + d + w) / 64.0, (v_origin + d) / 64.0,
-        (u_origin + d + w + d) / 64.0, (v_origin + d + h) / 64.0,
-    ));
-
-    // Top Face (+Y): TL=3, TR=2, BR=6, BL=7
-    quads.push(Quad::new(
-        tr[3], tr[2], tr[6], tr[7],
-        (u_origin + d) / 64.0, v_origin / 64.0,
-        (u_origin + d + w) / 64.0, (v_origin + d) / 64.0,
-    ));
-
-    // Bottom Face (-Y): TL=4, TR=5, BR=1, BL=0
-    quads.push(Quad::new(
-        tr[4], tr[5], tr[1], tr[0],
-        (u_origin + d + w) / 64.0, v_origin / 64.0,
-        (u_origin + d + w + w) / 64.0, (v_origin + d) / 64.0,
-    ));
+    f1.len() > f2.len()
 }
 
-fn rotate_xyz(v: Vec3, rx: f32, ry: f32, rz: f32) -> Vec3 {
-    let y1 = v.y * rx.cos() - v.z * rx.sin();
-    let z1 = v.y * rx.sin() + v.z * rx.cos();
-    let x1 = v.x;
-
-    let x2 = x1 * ry.cos() + z1 * ry.sin();
-    let z2 = -x1 * ry.sin() + z1 * ry.cos();
-    let y2 = y1;
-
-    let x3 = x2 * rz.cos() - y2 * rz.sin();
-    let y3 = x2 * rz.sin() + y2 * rz.cos();
-    let z3 = z2;
-
-    Vec3::new(x3, y3, z3)
+pub fn render_cape_3d_preview(
+    cape: &RgbaImage,
+    w: u32,
+    h: u32,
+    rot_y_offset: f32,
+    rot_x_offset: f32,
+) -> RgbaImage {
+    let mut ras = SoftRasterizer::new(w, h, 30.0);
+    let base_y = if detect_cape_is_bedrock(cape) {
+        -0.38
+    } else {
+        std::f32::consts::PI - 0.38
+    };
+    let view_xf = Mat4::translation(0.0, 0.0, -33.0)
+        .mul(Mat4::rot_x(0.12 + rot_x_offset))
+        .mul(Mat4::rot_y(base_y + rot_y_offset));
+    ras.draw_mc_box(
+        view_xf, cape, 0.0, 0.0, 0.0, 10.0, 16.0, 1.0, 0.0, 0.0, 10.0, 16.0, 1.0, true,
+    );
+    RgbaImage::from_raw(w, h, ras.color).unwrap_or_else(|| RgbaImage::new(w, h))
 }
 
-fn transform_view(v: Vec3, yaw: f32, pitch: f32) -> Vec3 {
-    let x1 = v.x * yaw.cos() + v.z * yaw.sin();
-    let z1 = -v.x * yaw.sin() + v.z * yaw.cos();
-    let y1 = v.y;
-
-    let y2 = y1 * pitch.cos() - z1 * pitch.sin();
-    let z2 = y1 * pitch.sin() + z1 * pitch.cos();
-    let x2 = x1;
-
-    Vec3::new(x2, y2, z2)
+pub fn render_crown_3d_preview(
+    time_secs: f32,
+    w: u32,
+    h: u32,
+    yaw_offset: f32,
+    pitch_offset: f32,
+) -> RgbaImage {
+    let mut ras = SoftRasterizer::new(w, h, 32.0);
+    let bob_y = (time_secs * 2.0).sin() * 0.4;
+    let view_xf = Mat4::translation(0.0, -7.8 + bob_y, -24.0)
+        .mul(Mat4::rot_x(0.38 + pitch_offset))
+        .mul(Mat4::rot_y(time_secs * 0.9 + yaw_offset));
+    render_monarch_crown(&mut ras, view_xf);
+    RgbaImage::from_raw(w, h, ras.color).unwrap_or_else(|| RgbaImage::new(w, h))
 }
 
-fn rasterize_triangle(
-    v0: &ScreenVertex,
-    v1: &ScreenVertex,
-    v2: &ScreenVertex,
+pub fn render_wardrobe_3d_preview(
+    ras: &mut SoftRasterizer,
     skin: &RgbaImage,
-    shade: f32,
-    width: u32,
-    height: u32,
-    pixels: &mut [u8],
-    z_buffer: &mut [f32],
-) {
-    let min_x = (v0.x.min(v1.x).min(v2.x).floor() as i32).max(0);
-    let max_x = (v0.x.max(v1.x).max(v2.x).ceil() as i32).min((width - 1) as i32);
-    let min_y = (v0.y.min(v1.y).min(v2.y).floor() as i32).max(0);
-    let max_y = (v0.y.max(v1.y).max(v2.y).ceil() as i32).min((height - 1) as i32);
-
-    let area = (v1.x - v0.x) * (v2.y - v0.y) - (v1.y - v0.y) * (v2.x - v0.x);
-    if area.abs() < 0.001 {
-        return;
-    }
-    let inv_area = 1.0 / area;
-
-    let (skin_w, skin_h) = (skin.width() as f32, skin.height() as f32);
-
-    for y in min_y..=max_y {
-        for x in min_x..=max_x {
-            let px = x as f32 + 0.5;
-            let py = y as f32 + 0.5;
-
-            let w0 = ((v1.x - px) * (v2.y - py) - (v1.y - py) * (v2.x - px)) * inv_area;
-            let w1 = ((v2.x - px) * (v0.y - py) - (v2.y - py) * (v0.x - px)) * inv_area;
-            let w2 = 1.0 - w0 - w1;
-
-            if w0 >= -0.001 && w1 >= -0.001 && w2 >= -0.001 {
-                let z = w0 * v0.z + w1 * v1.z + w2 * v2.z;
-                let pixel_idx = (y as u32 * width + x as u32) as usize;
-
-                if z > z_buffer[pixel_idx] {
-                    let u = (w0 * v0.u + w1 * v1.u + w2 * v2.u).clamp(0.0, 1.0);
-                    let v = (w0 * v0.v + w1 * v1.v + w2 * v2.v).clamp(0.0, 1.0);
-
-                    let tx = ((u * skin_w) as u32).min(skin.width() - 1);
-                    let ty = ((v * skin_h) as u32).min(skin.height() - 1);
-
-                    let skin_pixel = skin.get_pixel(tx, ty);
-                    if skin_pixel[3] > 20 {
-                        z_buffer[pixel_idx] = z;
-
-                        let base = pixel_idx * 4;
-                        pixels[base] = ((skin_pixel[0] as f32) * shade).min(255.0) as u8;
-                        pixels[base + 1] = ((skin_pixel[1] as f32) * shade).min(255.0) as u8;
-                        pixels[base + 2] = ((skin_pixel[2] as f32) * shade).min(255.0) as u8;
-                        pixels[base + 3] = skin_pixel[3];
-                    }
-                }
-            }
-        }
-    }
+    is_alex: bool,
+    cape: Option<&RgbaImage>,
+    crown_equipped: bool,
+    focus_zone: &str,
+) -> RgbaImage {
+    let (w, h) = (ras.width, ras.height);
+    ras.resize_clear(w, h);
+    let (cam_y, cam_z, extra_rot_y) = match focus_zone {
+        "head" => (-27.0, -28.0, 0.15),
+        "back" => (-15.5, -48.0, std::f32::consts::PI + 0.22),
+        _ => (-15.8, -50.0, 0.22),
+    };
+    let pose = CharacterPose {
+        rot_y: extra_rot_y,
+        r_arm_x: 0.04,
+        l_arm_x: -0.04,
+        l_elbow: 0.12,
+        r_elbow: 0.12,
+        l_knee: 0.04,
+        r_knee: 0.04,
+        cape_rot_x: 0.14,
+        crown_equipped,
+        ..Default::default()
+    };
+    let view_xf = Mat4::translation(0.0, cam_y, cam_z);
+    render_player_into(ras, view_xf, skin, is_alex, cape, &pose);
+    RgbaImage::from_raw(w, h, ras.color.clone()).unwrap_or_else(|| RgbaImage::new(w, h))
 }

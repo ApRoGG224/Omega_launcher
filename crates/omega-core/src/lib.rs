@@ -1,10 +1,21 @@
-// Omega Core - Headless Minecraft Launcher Engine
+// Omega Core - Headless Native Minecraft Launcher Engine
 pub mod auth;
+pub mod cache;
+pub mod catalog;
+pub mod customization;
 pub mod db;
+pub mod download;
+pub mod i18n;
+pub mod imports;
 pub mod installer;
+pub mod instances_edit;
 pub mod java;
 pub mod launch;
 pub mod modrinth;
 pub mod network;
+pub mod servers;
+pub mod skins;
+pub mod supabase;
 pub mod util;
 pub mod validate;
+pub mod versions;

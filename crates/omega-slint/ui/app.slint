@@ -5,107 +5,183 @@
 // Layer 3: Dock Layer (PlayDock)
 // Layer 4: Screens Layer (Store, Instances, Modrinth, Accounts, Servers, Friends, Console, Settings)
 
-import { TopBar, GitHubButton, SoundButton } from "topbar.slint";
+import { Theme, I18n, HudState, HudActions, AccountEntry, DockShortcutEntry } from "globals.slint";
+import { TopBar, GitHubButton, SoundButton, TopBarAccountDropdown } from "topbar.slint";
 import { PlayDock } from "dock.slint";
 import {
-    InstanceItem,
-    ModItem,
-    CapeItem,
-    ServerItem,
-    FriendItem,
-    AccountItem,
-    HomeScreenView,
-    InstancesScreenView,
-    ModrinthScreenView,
-    StoreScreenView,
-    AccountsScreenView,
-    ServersScreenView,
-    FriendsScreenView,
-    ConsoleScreenView,
-    SettingsScreenView
-} from "screens.slint";
+    StoreScreenView, StoreState, StoreActions,
+    InsideSkinEntry, RecentSkinEntry, MicrosoftCapeEntry
+} from "screens/store.slint";
+import {
+    InstancesScreenView, InstancesState, InstancesActions,
+    InstanceEntry, FolderEntry, VersionCatalogEntry,
+    EditorModRow, EditorWorldRow, EditorScreenshotRow
+} from "screens/instances.slint";
+import {
+    ModrinthScreenView, CatalogState, CatalogActions,
+    CatalogCardEntry, CartItemEntry
+} from "screens/modrinth.slint";
+import { AccountsScreenView, AccountsActions } from "screens/accounts.slint";
+import {
+    ModalState, ModalActions,
+    CreateInstanceModal, ImportArchiveModal, InstanceEditorModal,
+    CartQueueModal, OmegaLoginModal, DeviceCodeModal
+} from "screens/modals.slint";
 
+import {
+    ServersScreenView, ServersState, ServersActions,
+    ServerEntry, MotdSpanEntry
+} from "screens/servers.slint";
+import {
+    FriendsScreenView, FriendsState, FriendsActions,
+    FriendRow, FriendRequestRow, SearchUserRow, ChatMessageRow
+} from "screens/friends.slint";
+import {
+    ConsoleScreenView, ConsoleState, ConsoleActions,
+    ConsoleLogLine
+} from "screens/console.slint";
+import {
+    SettingsScreenView, SettingsState, SettingsActions,
+    MenuCustomizerModal, JavaEntry, BackgroundEntry, LayoutItemRow
+} from "screens/settings.slint";
+
+export {
+    Theme, I18n, HudState, HudActions, AccountEntry, DockShortcutEntry,
+    StoreState, StoreActions, InsideSkinEntry, RecentSkinEntry, MicrosoftCapeEntry,
+    InstancesState, InstancesActions, InstanceEntry, FolderEntry, VersionCatalogEntry,
+    EditorModRow, EditorWorldRow, EditorScreenshotRow,
+    CatalogState, CatalogActions, CatalogCardEntry, CartItemEntry,
+    AccountsActions, ModalState, ModalActions,
+    ServersState, ServersActions, ServerEntry, MotdSpanEntry,
+    FriendsState, FriendsActions, FriendRow, FriendRequestRow, SearchUserRow, ChatMessageRow,
+    ConsoleState, ConsoleActions, ConsoleLogLine,
+    SettingsState, SettingsActions, JavaEntry, BackgroundEntry, LayoutItemRow
+}
 export component MainWindow inherits Window {
     title: "Omega Launcher (Native Rust + Slint)";
     min-width: 1040px;
     min-height: 680px;
     preferred-width: 1140px;
     preferred-height: 730px;
-    background: #06080d;
+    background: #06090f;
+    default-font-family: Theme.font-ui;
 
-    in-out property <image> character-preview;
-    in-out property <string> player-name: "Гость";
-    in-out property <string> account-type: "offline";
     in-out property <string> active-screen: "home";
-    in-out property <string> active-instance-id: "inst_1";
-    in-out property <string> active-instance-name: "test1";
-    in-out property <string> active-version: "1.21.4";
-    in-out property <string> active-loader: "Fabric";
-    in-out property <string> active-playtime: "0 мин";
     in-out property <bool> is-game-running: false;
-    in-out property <string> launch-state: "idle"; // "idle" | "launching" | "running"
-    in-out property <bool> is-sound-muted: false;
-    in-out property <bool> is-profile-open: false;
-    in-out property <string> log-content: "[launcher/INFO] Omega Launcher Native Slint Engine initialized.\n[launcher/INFO] SQLite database loaded from omega.db.\n[launcher/INFO] Ready to launch.";
-    in-out property <int> ram-mb: 4096;
-    in-out property <string> gc-type: "G1GC";
-    in-out property <string> java-path: "/usr/bin/java (Java 21)";
 
-    in-out property <[InstanceItem]> instances: [];
-    in-out property <[ModItem]> catalog-mods: [];
-    in-out property <[CapeItem]> capes: [
-        { id: "migrator", name: "Migrator Cape", desc: "Официальный плащ за миграцию с Mojang на Microsoft", equipped: true },
-        { id: "anniversary", name: "15th Anniversary", desc: "Юбилейный плащ в честь 15-летия Minecraft", equipped: false },
-        { id: "vanilla", name: "Vanilla Cape", desc: "Эксклюзивный плащ для владельцев Java и Bedrock", equipped: false },
-        { id: "cherry", name: "Cherry Blossom", desc: "Праздничный плащ цветущей вишни", equipped: false }
-    ];
-    in-out property <[ServerItem]> servers: [];
-    in-out property <[FriendItem]> friends: [
-        { name: "Alex_Gamer", online: true, status-text: "Играет на Omega Network" },
-        { name: "Notch", online: false, status-text: "Был 2 часа назад" },
-        { name: "Technoblade", online: false, status-text: "Легенда серверов" }
-    ];
-    in-out property <[AccountItem]> accounts: [];
-
-    callback play-clicked();
-    callback select-instance(string, string, string, string, string);
-    callback create-instance();
-    callback submit-create-instance(string, string, string, int);
-    callback delete-instance(string);
-    callback change-ram(int);
-    callback change-gc(string);
-    callback install-mod(string);
-    callback search-query(string);
-    callback switch-category(string);
-    callback equip-cape(string);
-    callback switch-skin(string);
-    callback login-microsoft();
-    callback login-ely();
-    callback add-offline(string);
-    callback delete-account(string);
-    callback switch-account(string);
-    callback clear-logs();
-    callback direct-connect(string);
-    callback refresh-servers();
-    callback add-server(string, string);
-    callback delete-server(string);
-    callback select-shortcut(string);
-    callback open-github();
-
-    // Layer 0: Atmosphere Background (Bright & Sunny as in target Photo 1)
+    // Layer 0: Atmosphere Background (Sharp Wallpaper + Pre-Blurred Screen Backdrop + Matte Scrim)
     Image {
         width: 100%;
         height: 100%;
-        source: @image-url("../assets/backgrounds/landscape_shader_mountains.png");
+        source: HudState.bg-image;
         image-fit: cover;
-        opacity: 0.95;
     }
 
-    // Subtle dark scrim when in menu tabs (Instances, Settings, etc.)
-    if root.active-screen != "home": Rectangle {
+    // Matte edge framing gradients matching layer0-atmosphere.css
+    Rectangle {
+        width: 100%;
+        height: 220px;
+        y: 0px;
+        background: @linear-gradient(180deg, #06090fd9 0%, #06090f8c 35%, #06090f26 70%, transparent 100%);
+    }
+
+    Rectangle {
+        width: 100%;
+        height: 250px;
+        y: parent.height - self.height;
+        background: @linear-gradient(0deg, #04060bef 0%, #04060ba6 40%, #04060b33 72%, transparent 100%);
+    }
+
+    // Custom background color tint (MenuCustomizerModal)
+    if HudState.bg-tint-alpha > 0.01 : Rectangle {
         width: 100%;
         height: 100%;
-        background: rgba(9, 12, 17, 0.80);
+        background: HudState.bg-tint-color;
+        opacity: HudState.bg-tint-alpha;
+    }
+
+    // Pre-blurred dark backdrop smoothly fading in on non-home sub-screens
+    Image {
+        width: 100%;
+        height: 100%;
+        source: HudState.bg-blurred-image;
+        image-fit: cover;
+        opacity: root.active-screen == "home" ? 0.0 : 0.94;
+        animate opacity { duration: 180ms; }
+    }
+
+    if root.active-screen != "home" : Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #080b1170;
+    }
+
+    // Layer 1: Interactive 3D Stage (Tight-Sprite Character + Ground Contact Shadow + Grab/Punch TouchArea)
+    if root.active-screen == "home" : Rectangle {
+        width: 100%;
+        height: 100%;
+        background: transparent;
+
+        stage-touch := TouchArea {
+            mouse-cursor: HudState.stage-cursor-grabbing ? grabbing
+                        : (HudState.stage-cursor-hover ? grab : default);
+            moved => {
+                HudActions.stage-pointer-move(
+                    self.mouse-x / 1px,
+                    self.mouse-y / 1px,
+                    root.width / 1px,
+                    root.height / 1px
+                );
+            }
+            pointer-event(ev) => {
+                if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                    HudActions.stage-pointer-down(
+                        self.mouse-x / 1px,
+                        self.mouse-y / 1px,
+                        root.width / 1px,
+                        root.height / 1px
+                    );
+                } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                    HudActions.stage-pointer-up(
+                        self.mouse-x / 1px,
+                        self.mouse-y / 1px,
+                        root.width / 1px,
+                        root.height / 1px
+                    );
+                }
+            }
+        }
+
+        // Soft layered contact shadow directly beneath character feet on floor / PlayDock
+        if HudState.stage-shadow-opacity > 0.02 : Rectangle {
+            x: HudState.stage-shadow-x;
+            y: HudState.stage-shadow-y;
+            width: HudState.stage-shadow-w;
+            height: Math.max(10px, HudState.stage-shadow-w * 0.22);
+            border-radius: self.height / 2;
+            background: #000000;
+            opacity: HudState.stage-shadow-opacity * 0.45;
+
+            Rectangle {
+                x: parent.width * 0.18;
+                y: parent.height * 0.18;
+                width: parent.width * 0.64;
+                height: parent.height * 0.64;
+                border-radius: self.height / 2;
+                background: #000000;
+                opacity: 0.72;
+            }
+        }
+
+        // Tight-bounding-box 3D Minecraft character sprite positioned dynamically by RoamingCharacter
+        Image {
+            x: HudState.stage-char-x;
+            y: HudState.stage-char-y;
+            width: HudState.stage-char-w;
+            height: HudState.stage-char-h;
+            source: HudState.stage-char-image;
+            image-fit: contain;
+        }
     }
 
     // Main Viewport Layout
@@ -125,133 +201,114 @@ export component MainWindow inherits Window {
         Rectangle {
             vertical-stretch: 1;
 
-            if root.active-screen == "home": HomeScreenView {
-                character-preview: root.character-preview;
-                open-store => { root.active-screen = "store"; }
-                open-friends => { root.active-screen = "servers"; }
-            }
+            if root.active-screen == "instances": InstancesScreenView {}
 
-            if root.active-screen == "instances": InstancesScreenView {
-                instances: root.instances;
-                active-instance-id: root.active-instance-id;
-                select-instance(id, name, ver, loader, pt) => {
-                    root.select-instance(id, name, ver, loader, pt);
-                }
-                create-instance => {
-                    root.create-instance();
-                }
-                submit-create-instance(name, ver, loader, ram) => {
-                    root.submit-create-instance(name, ver, loader, ram);
-                }
-                delete-instance(id) => {
-                    root.delete-instance(id);
-                }
-            }
+            if root.active-screen == "modrinth": ModrinthScreenView {}
 
-            if root.active-screen == "modrinth": ModrinthScreenView {
-                mods: root.catalog-mods;
-                install-mod(id) => { root.install-mod(id); }
-                search-query(q) => { root.search-query(q); }
-                switch-category(cat) => { root.switch-category(cat); }
-            }
+            if root.active-screen == "store": StoreScreenView {}
 
-            if root.active-screen == "store": StoreScreenView {
-                capes: root.capes;
-                equip-cape(id) => { root.equip-cape(id); }
-                switch-skin(skin) => { root.switch-skin(skin); }
-            }
+            if root.active-screen == "accounts": AccountsScreenView {}
 
-            if root.active-screen == "accounts": AccountsScreenView {
-                active-account-name: root.player-name;
-                account-type: root.account-type;
-                accounts: root.accounts;
-                login-microsoft => { root.login-microsoft(); }
-                login-ely => { root.login-ely(); }
-                add-offline(name) => { root.add-offline(name); }
-                delete-account(name) => { root.delete-account(name); }
-                switch-account(name) => { root.switch-account(name); }
-            }
+            if root.active-screen == "servers": ServersScreenView {}
 
-            if root.active-screen == "servers": ServersScreenView {
-                servers: root.servers;
-                direct-connect(host) => { root.direct-connect(host); }
-                refresh-servers => { root.refresh-servers(); }
-                add-server(name, host) => { root.add-server(name, host); }
-                delete-server(host) => { root.delete-server(host); }
-            }
+            if root.active-screen == "friends": FriendsScreenView {}
 
-            if root.active-screen == "friends": FriendsScreenView {
-                friends: root.friends;
-            }
+            if root.active-screen == "console": ConsoleScreenView {}
 
-            if root.active-screen == "console": ConsoleScreenView {
-                log-content: root.log-content;
-                clear-logs => { root.clear-logs(); }
-            }
-
-            if root.active-screen == "settings": SettingsScreenView {
-                ram-mb: root.ram-mb;
-                java-path: root.java-path;
-                gc-type: root.gc-type;
-                change-ram(ram) => { root.change-ram(ram); }
-                change-gc(gc) => { root.change-gc(gc); }
-            }
+            if root.active-screen == "settings": SettingsScreenView {}
         }
 
-        // Bottom Launch Dock (Layer 3: Dock)
-        PlayDock {
-            instance-name: root.active-instance-name;
-            version-tag: root.active-version;
-            loader-tag: root.active-loader;
-            playtime-text: root.active-playtime;
-            is-running: root.is-game-running;
-            launch-state: root.launch-state;
+        // Bottom Launch Dock (Layer 3: Dock) — only visible on Home screen, dynamic alignment
+        if root.active-screen == "home" : Rectangle {
+            height: 88px;
+            background: transparent;
 
-            play-clicked => {
-                root.play-clicked();
-            }
-            version-clicked => {
-                root.active-screen = "instances";
+            dock_card := PlayDock {
+                width: HudState.bottombar-alignment == "space-between"
+                    ? Math.min(760px, parent.width - 16px)
+                    : Math.min(560px, parent.width - 16px);
+                x: HudState.bottombar-alignment == "left" ? 8px
+                 : (HudState.bottombar-alignment == "right" ? parent.width - self.width - 8px
+                 : (parent.width - self.width) / 2);
+                y: 0px;
             }
         }
     }
 
-    // Center Floating HUD Capsule (Compact dock in center, NOT stretched across the launcher)
+    // Center Floating HUD Capsule (Layer 2: HUD)
     top_bar := TopBar {
         x: (root.width - self.width) / 2;
         y: 14px;
-        username: root.player-name;
-        active-tab: root.active-screen;
-        is-dropdown-open: root.is-profile-open;
-
-        tab-selected(tab) => {
-            root.active-screen = tab;
-            if tab == "servers" { root.refresh-servers(); }
-        }
-        toggle-profile-dropdown() => {
-            root.active-screen = "accounts";
-        }
-        select-shortcut(sc) => {
-            root.select-shortcut(sc);
-        }
     }
 
-    // Left Flank: Separate GitHub Icon (No border, transparent background, exactly matching screenshot)
+    // Left Flank: GitHub Button
     GitHubButton {
         x: 24px;
         y: 19px;
-        clicked => {
-            root.open-github();
-        }
     }
 
-    // Right Flank: Separate Sound Button (With frame, Dark Obsidian box 38x38 matching screenshot)
+    // Right Flank: Sound Mute Button
     SoundButton {
         x: root.width - 24px - self.width;
         y: 19px;
-        is-muted: root.is-sound-muted;
-        clicked => {
-            root.is-sound-muted = !root.is-sound-muted;
+    }
+
+    // Click-outside overlay + Floating Account Popover Dropdown (unclipped over all layers)
+    if HudState.account-dropdown-open : Rectangle {
+        width: 100%;
+        height: 100%;
+        background: transparent;
+
+        TouchArea {
+            clicked => { HudActions.close-overlays(); }
+        }
+
+        TopBarAccountDropdown {
+            x: Math.max(12px, (root.width - top_bar.width) / 2);
+            y: 65px;
+        }
+    }
+
+    // Layer 4 Overlays: CreateInstance, ImportArchive, InstanceEditor, CartQueue, OmegaLogin, DeviceCode
+    if InstancesState.create-modal-open : CreateInstanceModal {}
+    if InstancesState.import-modal-open : ImportArchiveModal {}
+    if InstancesState.editor-open : InstanceEditorModal {}
+    if CatalogState.cart-open : CartQueueModal {}
+    if ModalState.omega-login-open : OmegaLoginModal {}
+    if ModalState.device-modal-open : DeviceCodeModal {}
+    if SettingsState.customizer-open : MenuCustomizerModal {}
+
+    // Bottom-right Notification Toast Banner
+    if HudState.toast-visible : Rectangle {
+        width: Math.min(360px, toast-txt.preferred-width + 44px);
+        height: 40px;
+        x: root.width - self.width - 20px;
+        y: root.height - self.height - 20px;
+        border-radius: 10px;
+        background: HudState.toast-is-error ? #3b1418f2 : #121826f2;
+        border-width: 1px;
+        border-color: HudState.toast-is-error ? #ef444499 : #9b5cff80;
+
+        HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 14px;
+            spacing: 8px;
+
+            toast-txt := Text {
+                horizontal-stretch: 1;
+                text: HudState.toast-message;
+                color: #f8fafc;
+                font-family: Theme.font-ui;
+                font-size: 12.5px;
+                font-weight: 600;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => { HudActions.dismiss-toast(); }
         }
     }
 }

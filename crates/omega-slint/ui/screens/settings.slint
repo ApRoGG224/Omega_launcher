@@ -1,0 +1,999 @@
+// Settings Screen & Menu Customizer Modal: RAM, Java, GC, Launch Mode, Lang, Backgrounds, Bar Customizers, Cleanup.
+import { ScrollView } from "std-widgets.slint";
+import { Theme, I18n, HudState } from "../globals.slint";
+import { ObsidianButton } from "../components.slint";
+
+export struct JavaEntry {
+    path: string,
+    version: string,
+    vendor: string,
+}
+
+export struct BackgroundEntry {
+    index: int,
+    title: string,
+    category: string,
+    selected: bool,
+}
+
+export struct LayoutItemRow {
+    id: string,
+    label: string,
+}
+
+export global SettingsState {
+    in-out property <string> active-tab: "memory"; // "memory"|"launch"|"appearance"|"language"|"optimization"
+    in-out property <string> appearance-subtab: "background"; // "background"|"topbar"|"bottombar"
+
+    // Memory, Java & JVM
+    in-out property <int> ram-mb: 4096;
+    in-out property <int> total-ram-mb: 16384;
+    in-out property <int> free-ram-mb: 8192;
+    in-out property <string> gc-type: "G1GC"; // "G1GC"|"ZGC"|"Shenandoah"
+    in-out property <string> jvm-args: "-XX:+UseG1GC -XX:+UnlockExperimentalVMOptions";
+    in-out property <string> java-path: "";
+    in-out property <[JavaEntry]> system-javas: [];
+
+    // Launch Behavior & Linux Options
+    in-out property <string> launch-window-mode: "hibernate"; // "keep_open"|"hibernate"|"close"
+    in-out property <bool> enable-gamemode: false;
+    in-out property <bool> fullscreen: false;
+    in-out property <string> resolution: "default";
+
+    // Backgrounds & Shape Preset
+    in-out property <int> bg-index: 1;
+    in-out property <bool> bg-autoplay: true;
+    in-out property <string> bg-current-title: "Горный хребет";
+    in-out property <[BackgroundEntry]> backgrounds: [];
+    in-out property <string> button-shape: "Tactical"; // "Tactical"|"Cyber"|"Rounded"|"Chamfer"
+
+    // Bar Layout Drafts
+    in-out property <[LayoutItemRow]> topbar-items: [];
+    in-out property <[LayoutItemRow]> bottombar-items: [];
+
+    // Optimization & RSS Stats
+    in-out property <float> launcher-rss-mb: 28.0;
+    in-out property <string> cache-size-text: "0 MB";
+    in-out property <string> db-size-text: "0 KB";
+
+    // Menu Customizer Modal State (Zen Color Wheel + Grain Pattern)
+    in-out property <bool> customizer-open: false;
+    in-out property <string> customizer-zone: "topbar"; // "topbar"|"background"|"catalog"
+    in-out property <bool> customizer-enabled: false;
+    in-out property <string> customizer-color: "#2f3822";
+    in-out property <color> customizer-preview-color: #2f3822;
+    in-out property <int> customizer-intensity: 45;
+    in-out property <int> customizer-pattern: 25;
+    in-out property <string> customizer-mode: "dynamic"; // "dynamic"|"light"|"dark"
+    in-out property <image> zen-wheel-image;
+}
+
+export global SettingsActions {
+    callback switch-tab(string);
+    callback set-ram(int);
+    callback auto-tune-ram();
+    callback set-gc(string);
+    callback set-jvm-args(string);
+    callback scan-javas();
+    callback select-java(string);
+    callback browse-java();
+
+    callback set-launch-mode(string);
+    callback toggle-gamemode();
+    callback toggle-fullscreen();
+    callback set-resolution(string);
+    callback set-language(string);
+
+    callback select-bg(int);
+    callback next-bg();
+    callback prev-bg();
+    callback toggle-bg-autoplay();
+    callback set-button-shape(string);
+
+    callback move-topbar-item(int, int);
+    callback reset-topbar();
+    callback move-bottombar-item(int, int);
+    callback set-bottombar-alignment(string);
+    callback reset-bottombar();
+
+    callback open-customizer(string);
+    callback close-customizer();
+    callback switch-customizer-zone(string);
+    callback toggle-customizer-enabled();
+    callback pick-swatch(string);
+    callback zen-wheel-click(float, float);
+    callback set-customizer-intensity(int);
+    callback set-customizer-pattern(int);
+    callback set-customizer-mode(string);
+    callback reset-customizer-zone();
+
+    callback refresh-stats();
+    callback clear-cache();
+    callback clear-logs();
+    callback clear-temp();
+    callback vacuum-db();
+    callback optimize-all();
+}
+
+export component SettingsScreenView inherits Rectangle {
+    background: transparent;
+
+    HorizontalLayout {
+        spacing: 14px;
+        padding: 4px;
+
+        // Left Category Rail
+        Rectangle {
+            width: 210px;
+            border-radius: 14px;
+            background: #0d1117ee;
+            border-width: 1px;
+            border-color: #ffffff1a;
+
+            VerticalLayout {
+                padding: 12px;
+                spacing: 6px;
+                alignment: start;
+
+                Text {
+                    text: I18n.settings-tooltip;
+                    color: #94a3b8;
+                    font-family: Theme.font-ui;
+                    font-size: 11px;
+                    font-weight: 800;
+                    letter-spacing: 0.8px;
+                }
+
+                for item in [
+                    { id: "memory", label: "ОЗУ и Java / JVM" },
+                    { id: "launch", label: "Режим запуска" },
+                    { id: "appearance", label: "Оформление и фоны" },
+                    { id: "language", label: "Язык интерфейса" },
+                    { id: "optimization", label: "Память и очистка" }
+                ] : ObsidianButton {
+                    height: 38px;
+                    text: item.label;
+                    active: SettingsState.active-tab == item.id;
+                    clicked => { SettingsActions.switch-tab(item.id); }
+                }
+
+                Rectangle { vertical-stretch: 1; }
+
+                Rectangle {
+                    height: 54px;
+                    border-radius: 10px;
+                    background: #121826;
+                    border-width: 1px;
+                    border-color: #ffffff14;
+                    VerticalLayout {
+                        padding: 10px;
+                        spacing: 2px;
+                        Text {
+                            text: "RSS RAM (Native)";
+                            color: #94a3b8;
+                            font-size: 10.5px;
+                            font-weight: 700;
+                        }
+                        Text {
+                            text: Math.round(SettingsState.launcher-rss-mb) + " MB";
+                            color: #34d399;
+                            font-size: 14px;
+                            font-weight: 800;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Right Content Panel
+        Rectangle {
+            horizontal-stretch: 1;
+            border-radius: 14px;
+            background: #0d1117ee;
+            border-width: 1px;
+            border-color: #ffffff1a;
+
+            ScrollView {
+                VerticalLayout {
+                    padding: 20px;
+                    spacing: 16px;
+                    alignment: start;
+
+                    // TAB 1: RAM, Java & JVM
+                    if SettingsState.active-tab == "memory" : VerticalLayout {
+                        spacing: 14px;
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            VerticalLayout {
+                                Text {
+                                    text: "Выделение памяти (Minecraft RAM)";
+                                    color: #ffffff;
+                                    font-size: 15px;
+                                    font-weight: 800;
+                                }
+                                Text {
+                                    text: "Доступно системе: " + Math.round(SettingsState.free-ram-mb / 1024) + " / " + Math.round(SettingsState.total-ram-mb / 1024) + " GB";
+                                    color: #94a3b8;
+                                    font-size: 11.5px;
+                                }
+                            }
+                            ObsidianButton {
+                                width: 150px;
+                                height: 34px;
+                                primary: true;
+                                text: "Автоподбор RAM";
+                                clicked => { SettingsActions.auto-tune-ram(); }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            for gb in [2, 3, 4, 6, 8, 12, 16] : ObsidianButton {
+                                horizontal-stretch: 1;
+                                height: 36px;
+                                text: gb + " GB";
+                                active: Math.round(SettingsState.ram-mb / 1024) == gb;
+                                clicked => { SettingsActions.set-ram(gb * 1024); }
+                            }
+                        }
+
+                        Text {
+                            text: "Сборщик мусора (Garbage Collector)";
+                            color: #ffffff;
+                            font-size: 14px;
+                            font-weight: 700;
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            for gc in ["G1GC", "ZGC", "Shenandoah"] : ObsidianButton {
+                                horizontal-stretch: 1;
+                                height: 36px;
+                                text: gc;
+                                active: SettingsState.gc-type == gc;
+                                clicked => { SettingsActions.set-gc(gc); }
+                            }
+                        }
+
+                        Text {
+                            text: "JVM Аргументы:";
+                            color: #94a3b8;
+                            font-size: 12px;
+                            font-weight: 700;
+                        }
+                        Rectangle {
+                            height: 38px;
+                            border-radius: 9px;
+                            background: #070a0f;
+                            border-width: 1px;
+                            border-color: #ffffff20;
+                            TextInput {
+                                x: 10px;
+                                width: parent.width - 20px;
+                                height: 38px;
+                                text <=> SettingsState.jvm-args;
+                                color: #ffffff;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                                accepted => { SettingsActions.set-jvm-args(SettingsState.jvm-args); }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            Text {
+                                text: "Путь к Java (JDK)";
+                                color: #ffffff;
+                                font-size: 14px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                ObsidianButton {
+                                    width: 130px;
+                                    height: 32px;
+                                    text: "Найти Java";
+                                    clicked => { SettingsActions.scan-javas(); }
+                                }
+                                ObsidianButton {
+                                    width: 120px;
+                                    height: 32px;
+                                    text: "Обзор...";
+                                    clicked => { SettingsActions.browse-java(); }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            height: 38px;
+                            border-radius: 9px;
+                            background: #070a0f;
+                            border-width: 1px;
+                            border-color: #ffffff20;
+                            TextInput {
+                                x: 10px;
+                                width: parent.width - 20px;
+                                height: 38px;
+                                text <=> SettingsState.java-path;
+                                color: #e2e8f0;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                                accepted => { SettingsActions.select-java(SettingsState.java-path); }
+                            }
+                        }
+
+                        for j in SettingsState.system-javas : Rectangle {
+                            height: 40px;
+                            border-radius: 8px;
+                            background: SettingsState.java-path == j.path ? #9b5cff29 : #121722;
+                            border-width: 1px;
+                            border-color: SettingsState.java-path == j.path ? #9b5cff88 : #ffffff14;
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 12px;
+                                spacing: 10px;
+                                Text {
+                                    text: "Java " + j.version + " (" + j.vendor + ")";
+                                    color: #ffffff;
+                                    font-size: 12.5px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: j.path;
+                                    color: #94a3b8;
+                                    font-size: 11px;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                            }
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { SettingsActions.select-java(j.path); }
+                            }
+                        }
+                    }
+
+                    // TAB 2: Launch Window Modes + GameMode + Fullscreen
+                    if SettingsState.active-tab == "launch" : VerticalLayout {
+                        spacing: 14px;
+
+                        Text {
+                            text: "Поведение окна при запуске Minecraft";
+                            color: #ffffff;
+                            font-size: 15px;
+                            font-weight: 800;
+                        }
+
+                        for mode in [
+                            { id: "hibernate", title: "Скрывать в фон (~10 MB)", desc: "Сворачивает GUI на время игры, отслеживает время и возвращает окно после выхода." },
+                            { id: "keep_open", title: "Оставлять открытым (Консоль)", desc: "Лаунчер остаётся видимым для живого просмотра stdout/stderr." },
+                            { id: "close", title: "Закрывать лаунчер", desc: "Полностью завершает процесс лаунчера сразу после старта игры (0 MB)." }
+                        ] : Rectangle {
+                            height: 62px;
+                            border-radius: 10px;
+                            background: SettingsState.launch-window-mode == mode.id ? #9b5cff24 : #121722;
+                            border-width: 1px;
+                            border-color: SettingsState.launch-window-mode == mode.id ? #9b5cffb0 : #ffffff18;
+                            VerticalLayout {
+                                padding: 12px;
+                                spacing: 2px;
+                                Text { text: mode.title; color: #ffffff; font-size: 13.5px; font-weight: 700; }
+                                Text { text: mode.desc; color: #94a3b8; font-size: 11.5px; }
+                            }
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { SettingsActions.set-launch-mode(mode.id); }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 10px;
+                            ObsidianButton {
+                                horizontal-stretch: 1;
+                                height: 40px;
+                                text: SettingsState.enable-gamemode ? "Linux GameMode: ВКЛ" : "Linux GameMode: ВЫКЛ";
+                                active: SettingsState.enable-gamemode;
+                                clicked => { SettingsActions.toggle-gamemode(); }
+                            }
+                            ObsidianButton {
+                                horizontal-stretch: 1;
+                                height: 40px;
+                                text: SettingsState.fullscreen ? "Полный экран игры: ВКЛ" : "Полный экран игры: ВЫКЛ";
+                                active: SettingsState.fullscreen;
+                                clicked => { SettingsActions.toggle-fullscreen(); }
+                            }
+                        }
+
+                        Text {
+                            text: "Разрешение окна игры:";
+                            color: #94a3b8;
+                            font-size: 12px;
+                            font-weight: 700;
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            for res in ["default", "1280x720", "1600x900", "1920x1080"] : ObsidianButton {
+                                horizontal-stretch: 1;
+                                height: 34px;
+                                text: res == "default" ? "По умолчанию" : res;
+                                active: SettingsState.resolution == res;
+                                clicked => { SettingsActions.set-resolution(res); }
+                            }
+                        }
+                    }
+
+                    // TAB 3: Appearance, Backgrounds, Shapes, TopBar/BottomBar Customizers
+                    if SettingsState.active-tab == "appearance" : VerticalLayout {
+                        spacing: 14px;
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            ObsidianButton {
+                                horizontal-stretch: 1;
+                                text: "Фоны и формы";
+                                active: SettingsState.appearance-subtab == "background";
+                                clicked => { SettingsState.appearance-subtab = "background"; }
+                            }
+                            ObsidianButton {
+                                horizontal-stretch: 1;
+                                text: "Верхняя панель";
+                                active: SettingsState.appearance-subtab == "topbar";
+                                clicked => { SettingsState.appearance-subtab = "topbar"; }
+                            }
+                            ObsidianButton {
+                                horizontal-stretch: 1;
+                                text: "Нижний док";
+                                active: SettingsState.appearance-subtab == "bottombar";
+                                clicked => { SettingsState.appearance-subtab = "bottombar"; }
+                            }
+                        }
+
+                        if SettingsState.appearance-subtab == "background" : VerticalLayout {
+                            spacing: 12px;
+
+                            HorizontalLayout {
+                                alignment: space-between;
+                                Text {
+                                    text: "Текущий фон: " + SettingsState.bg-current-title;
+                                    color: #ffffff;
+                                    font-size: 14px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    ObsidianButton {
+                                        width: 44px;
+                                        height: 34px;
+                                        text: "←";
+                                        clicked => { SettingsActions.prev-bg(); }
+                                    }
+                                    ObsidianButton {
+                                        width: 44px;
+                                        height: 34px;
+                                        text: "→";
+                                        clicked => { SettingsActions.next-bg(); }
+                                    }
+                                    ObsidianButton {
+                                        width: 124px;
+                                        height: 34px;
+                                        text: SettingsState.bg-autoplay ? "Автосмена: ВКЛ" : "Автосмена: ВЫКЛ";
+                                        active: SettingsState.bg-autoplay;
+                                        clicked => { SettingsActions.toggle-bg-autoplay(); }
+                                    }
+                                    ObsidianButton {
+                                        width: 150px;
+                                        height: 34px;
+                                        primary: true;
+                                        text: "Цвет и узор";
+                                        clicked => { SettingsActions.open-customizer("background"); }
+                                    }
+                                }
+                            }
+
+                            for bg in SettingsState.backgrounds : Rectangle {
+                                height: 42px;
+                                border-radius: 9px;
+                                background: bg.selected ? #9b5cff29 : #121722;
+                                border-width: 1px;
+                                border-color: bg.selected ? #9b5cffb0 : #ffffff14;
+                                HorizontalLayout {
+                                    padding-left: 12px;
+                                    padding-right: 12px;
+                                    alignment: space-between;
+                                    Text {
+                                        text: (bg.index + 1) + ". " + bg.title;
+                                        color: #ffffff;
+                                        font-size: 13px;
+                                        font-weight: 700;
+                                        vertical-alignment: center;
+                                    }
+                                    Text {
+                                        text: bg.category;
+                                        color: #94a3b8;
+                                        font-size: 11px;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { SettingsActions.select-bg(bg.index); }
+                                }
+                            }
+
+                            Text {
+                                text: "Форма кнопок (Button Shape Preset):";
+                                color: #94a3b8;
+                                font-size: 12px;
+                                font-weight: 700;
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                for p in ["Tactical", "Cyber", "Rounded", "Chamfer"] : ObsidianButton {
+                                    horizontal-stretch: 1;
+                                    height: 36px;
+                                    text: p;
+                                    active: SettingsState.button-shape == p;
+                                    clicked => { SettingsActions.set-button-shape(p); }
+                                }
+                            }
+                        }
+
+                        if SettingsState.appearance-subtab == "topbar" : VerticalLayout {
+                            spacing: 10px;
+                            HorizontalLayout {
+                                alignment: space-between;
+                                Text {
+                                    text: "Порядок элементов верхней панели";
+                                    color: #ffffff;
+                                    font-size: 14px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    ObsidianButton {
+                                        width: 140px;
+                                        height: 34px;
+                                        primary: true;
+                                        text: "Цвет и текстура";
+                                        clicked => { SettingsActions.open-customizer("topbar"); }
+                                    }
+                                    ObsidianButton {
+                                        width: 110px;
+                                        height: 34px;
+                                        danger: true;
+                                        text: "Сбросить";
+                                        clicked => { SettingsActions.reset-topbar(); }
+                                    }
+                                }
+                            }
+
+                            for row[idx] in SettingsState.topbar-items : Rectangle {
+                                height: 38px;
+                                border-radius: 8px;
+                                background: #121722;
+                                border-width: 1px;
+                                border-color: #ffffff14;
+                                HorizontalLayout {
+                                    padding-left: 12px;
+                                    padding-right: 8px;
+                                    spacing: 8px;
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        text: (idx + 1) + ". " + row.label;
+                                        color: #f8fafc;
+                                        font-size: 12.5px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                    }
+                                    ObsidianButton {
+                                        width: 34px;
+                                        height: 28px;
+                                        y: 5px;
+                                        text: "↑";
+                                        enabled: idx > 0;
+                                        clicked => { SettingsActions.move-topbar-item(idx, -1); }
+                                    }
+                                    ObsidianButton {
+                                        width: 34px;
+                                        height: 28px;
+                                        y: 5px;
+                                        text: "↓";
+                                        enabled: idx + 1 < SettingsState.topbar-items.length;
+                                        clicked => { SettingsActions.move-topbar-item(idx, 1); }
+                                    }
+                                }
+                            }
+                        }
+
+                        if SettingsState.appearance-subtab == "bottombar" : VerticalLayout {
+                            spacing: 12px;
+
+                            HorizontalLayout {
+                                alignment: space-between;
+                                Text {
+                                    text: "Выравнивание и порядок нижнего дока";
+                                    color: #ffffff;
+                                    font-size: 14px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                                ObsidianButton {
+                                    width: 110px;
+                                    height: 34px;
+                                    danger: true;
+                                    text: "Сбросить";
+                                    clicked => { SettingsActions.reset-bottombar(); }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                for al in [
+                                    { id: "center", label: "По центру" },
+                                    { id: "left", label: "Слева" },
+                                    { id: "right", label: "Справа" },
+                                    { id: "space-between", label: "Растянуть" }
+                                ] : ObsidianButton {
+                                    horizontal-stretch: 1;
+                                    height: 36px;
+                                    text: al.label;
+                                    active: HudState.bottombar-alignment == al.id;
+                                    clicked => { SettingsActions.set-bottombar-alignment(al.id); }
+                                }
+                            }
+
+                            for row[idx] in SettingsState.bottombar-items : Rectangle {
+                                height: 38px;
+                                border-radius: 8px;
+                                background: #121722;
+                                border-width: 1px;
+                                border-color: #ffffff14;
+                                HorizontalLayout {
+                                    padding-left: 12px;
+                                    padding-right: 8px;
+                                    spacing: 8px;
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        text: (idx + 1) + ". " + row.label;
+                                        color: #f8fafc;
+                                        font-size: 12.5px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                    }
+                                    ObsidianButton {
+                                        width: 34px;
+                                        height: 28px;
+                                        y: 5px;
+                                        text: "↑";
+                                        enabled: idx > 0;
+                                        clicked => { SettingsActions.move-bottombar-item(idx, -1); }
+                                    }
+                                    ObsidianButton {
+                                        width: 34px;
+                                        height: 28px;
+                                        y: 5px;
+                                        text: "↓";
+                                        enabled: idx + 1 < SettingsState.bottombar-items.length;
+                                        clicked => { SettingsActions.move-bottombar-item(idx, 1); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // TAB 4: Language Switcher
+                    if SettingsState.active-tab == "language" : VerticalLayout {
+                        spacing: 12px;
+                        Text {
+                            text: "Язык интерфейса / Мова інтерфейсу";
+                            color: #ffffff;
+                            font-size: 15px;
+                            font-weight: 800;
+                        }
+                        for l in [
+                            { code: "uk", name: "Українська (Ukrainian)" },
+                            { code: "ru", name: "Русский (Russian)" },
+                            { code: "en", name: "English" }
+                        ] : ObsidianButton {
+                            height: 44px;
+                            text: l.name;
+                            active: I18n.lang-code == l.code;
+                            clicked => { SettingsActions.set-language(l.code); }
+                        }
+                    }
+
+                    // TAB 5: Optimization & Diagnostics
+                    if SettingsState.active-tab == "optimization" : VerticalLayout {
+                        spacing: 12px;
+
+                        HorizontalLayout {
+                            spacing: 12px;
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                height: 64px;
+                                border-radius: 10px;
+                                background: #121722;
+                                VerticalLayout {
+                                    padding: 12px;
+                                    Text { text: "Launcher RSS"; color: #94a3b8; font-size: 11px; }
+                                    Text { text: Math.round(SettingsState.launcher-rss-mb) + " MB"; color: #34d399; font-size: 16px; font-weight: 800; }
+                                }
+                            }
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                height: 64px;
+                                border-radius: 10px;
+                                background: #121722;
+                                VerticalLayout {
+                                    padding: 12px;
+                                    Text { text: "Кэш лаунчера"; color: #94a3b8; font-size: 11px; }
+                                    Text { text: SettingsState.cache-size-text; color: #f8fafc; font-size: 16px; font-weight: 800; }
+                                }
+                            }
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                height: 64px;
+                                border-radius: 10px;
+                                background: #121722;
+                                VerticalLayout {
+                                    padding: 12px;
+                                    Text { text: "База SQLite"; color: #94a3b8; font-size: 11px; }
+                                    Text { text: SettingsState.db-size-text; color: #c4b5fd; font-size: 16px; font-weight: 800; }
+                                }
+                            }
+                        }
+
+                        ObsidianButton {
+                            height: 44px;
+                            primary: true;
+                            text: "⚡ Комплексная оптимизация лаунчера";
+                            clicked => { SettingsActions.optimize-all(); }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            ObsidianButton {
+                                horizontal-stretch: 1;
+                                text: "Очистить кэш";
+                                clicked => { SettingsActions.clear-cache(); }
+                            }
+                            ObsidianButton {
+                                horizontal-stretch: 1;
+                                text: "Очистить логи";
+                                clicked => { SettingsActions.clear-logs(); }
+                            }
+                            ObsidianButton {
+                                horizontal-stretch: 1;
+                                text: "Сжать SQLite (VACUUM)";
+                                clicked => { SettingsActions.vacuum-db(); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component MenuCustomizerModal inherits Rectangle {
+    width: 100%;
+    height: 100%;
+    background: #04060ac4;
+
+    TouchArea { clicked => { SettingsActions.close-customizer(); } }
+
+    Rectangle {
+        width: 520px;
+        height: 540px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 14px;
+        background: #0d1117fa;
+        border-width: 1px;
+        border-color: #ffffff26;
+
+        TouchArea {}
+
+        VerticalLayout {
+            padding: 20px;
+            spacing: 14px;
+
+            HorizontalLayout {
+                alignment: space-between;
+                Text {
+                    text: "Кастомизация меню (Цвет и текстура)";
+                    color: #ffffff;
+                    font-family: Theme.font-ui;
+                    font-size: 16px;
+                    font-weight: 800;
+                }
+                ObsidianButton {
+                    width: 32px;
+                    height: 32px;
+                    text: "✕";
+                    clicked => { SettingsActions.close-customizer(); }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                for z in [
+                    { id: "topbar", label: "Верхняя панель" },
+                    { id: "background", label: "Задний фон" },
+                    { id: "catalog", label: "Каталог" }
+                ] : ObsidianButton {
+                    horizontal-stretch: 1;
+                    height: 34px;
+                    text: z.label;
+                    active: SettingsState.customizer-zone == z.id;
+                    clicked => { SettingsActions.switch-customizer-zone(z.id); }
+                }
+            }
+
+            HorizontalLayout {
+                alignment: space-between;
+                ObsidianButton {
+                    width: 180px;
+                    height: 34px;
+                    text: SettingsState.customizer-enabled ? "Эффект: ВКЛЮЧЁН" : "Эффект: ВЫКЛЮЧЕН";
+                    active: SettingsState.customizer-enabled;
+                    clicked => { SettingsActions.toggle-customizer-enabled(); }
+                }
+                ObsidianButton {
+                    width: 130px;
+                    height: 34px;
+                    danger: true;
+                    text: "Сбросить зону";
+                    clicked => { SettingsActions.reset-customizer-zone(); }
+                }
+            }
+
+            // Interactive Zen Color Wheel + Swatches Side-by-Side
+            HorizontalLayout {
+                spacing: 16px;
+                Rectangle {
+                    width: 160px;
+                    height: 160px;
+                    border-radius: 80px;
+                    background: #101520;
+                    border-width: 2px;
+                    border-color: #ffffff24;
+                    clip: true;
+
+                    Image {
+                        width: 100%;
+                        height: 100%;
+                        source: SettingsState.zen-wheel-image;
+                    }
+                    TouchArea {
+                        mouse-cursor: crosshair;
+                        clicked => {
+                            SettingsActions.zen-wheel-click(self.mouse-x / 1px, self.mouse-y / 1px);
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 8px;
+                    alignment: center;
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        Rectangle {
+                            width: 34px;
+                            height: 34px;
+                            border-radius: 8px;
+                            background: SettingsState.customizer-preview-color;
+                            border-width: 1px;
+                            border-color: #ffffff44;
+                        }
+                        Text {
+                            text: "Цвет: " + SettingsState.customizer-color;
+                            color: #ffffff;
+                            font-size: 13px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        for m in ["dynamic", "light", "dark"] : ObsidianButton {
+                            horizontal-stretch: 1;
+                            height: 32px;
+                            font-size: 11px;
+                            text: m;
+                            active: SettingsState.customizer-mode == m;
+                            clicked => { SettingsActions.set-customizer-mode(m); }
+                        }
+                    }
+
+                    // Preset Color Swatches Row
+                    HorizontalLayout {
+                        spacing: 5px;
+                        for col in [
+                            { hex: "#2f3822", c: #2f3822 },
+                            { hex: "#1b3629", c: #1b3629 },
+                            { hex: "#1c2838", c: #1c2838 },
+                            { hex: "#31233e", c: #31233e },
+                            { hex: "#442219", c: #442219 },
+                            { hex: "#421b22", c: #421b22 }
+                        ] : Rectangle {
+                            width: 28px;
+                            height: 28px;
+                            border-radius: 7px;
+                            background: col.c;
+                            border-width: SettingsState.customizer-color == col.hex ? 2px : 1px;
+                            border-color: SettingsState.customizer-color == col.hex ? #ffffff : #ffffff26;
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { SettingsActions.pick-swatch(col.hex); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Intensity & Pattern Sliders (Step Controls)
+            HorizontalLayout {
+                alignment: space-between;
+                Text {
+                    text: "Интенсивность цвета: " + SettingsState.customizer-intensity + "%";
+                    color: #cbd5e1;
+                    font-size: 12.5px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    ObsidianButton {
+                        width: 40px; height: 30px; text: "-10";
+                        clicked => { SettingsActions.set-customizer-intensity(Math.max(10, SettingsState.customizer-intensity - 10)); }
+                    }
+                    ObsidianButton {
+                        width: 40px; height: 30px; text: "+10";
+                        clicked => { SettingsActions.set-customizer-intensity(Math.min(100, SettingsState.customizer-intensity + 10)); }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                alignment: space-between;
+                Text {
+                    text: "Интенсивность узора: " + SettingsState.customizer-pattern + "%";
+                    color: #cbd5e1;
+                    font-size: 12.5px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    ObsidianButton {
+                        width: 40px; height: 30px; text: "-10";
+                        clicked => { SettingsActions.set-customizer-pattern(Math.max(0, SettingsState.customizer-pattern - 10)); }
+                    }
+                    ObsidianButton {
+                        width: 40px; height: 30px; text: "+10";
+                        clicked => { SettingsActions.set-customizer-pattern(Math.min(100, SettingsState.customizer-pattern + 10)); }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                alignment: end;
+                ObsidianButton {
+                    width: 140px;
+                    primary: true;
+                    text: "Готово";
+                    clicked => { SettingsActions.close-customizer(); }
+                }
+            }
+        }
+    }
+}

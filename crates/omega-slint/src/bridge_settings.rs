@@ -1,0 +1,857 @@
+// Async Settings & Customizer Bridge: RAM, Java, JVM, Launch Modes, Lang, Backgrounds, Zen Wheel & Cleanup.
+
+use image::{Rgba, RgbaImage};
+use omega_core::customization::{
+    hsl_to_hex, parse_hex_rgb, sample_zen_color, BottomBarAlignment, ButtonShapePreset,
+    CustomizerMode, LaunchWindowMode, LauncherSettings, DEFAULT_BOTTOMBAR_LAYOUT,
+    DEFAULT_TOPBAR_LAYOUT, MINECRAFT_BACKGROUNDS,
+};
+use slint::{Color, ComponentHandle, Image as SlintImage, ModelRc, VecModel};
+use std::path::PathBuf;
+
+use crate::state::{
+    apply_settings_to_ui, format_bytes_human, load_or_init_settings, mutate_and_save_settings,
+    pick_file_native, prepare_wallpaper_images, rgba_to_slint_image, show_toast,
+};
+use crate::{
+    BackgroundEntry, HudState, JavaEntry, LayoutItemRow, MainWindow, SettingsActions, SettingsState,
+};
+
+fn build_zen_wheel_image() -> SlintImage {
+    const SZ: u32 = 160;
+    let mut img = RgbaImage::new(SZ, SZ);
+    let c = (SZ as f32) * 0.5;
+    let max_r = c - 3.0;
+    for y in 0..SZ {
+        for x in 0..SZ {
+            let dx = x as f32 - c;
+            let dy = y as f32 - c;
+            let dist = (dx * dx + dy * dy).sqrt();
+            if dist > max_r {
+                img.put_pixel(x, y, Rgba([0, 0, 0, 0]));
+                continue;
+            }
+            let hue = dy.atan2(dx).to_degrees().rem_euclid(360.0);
+            let hex = hsl_to_hex(hue, (dist / max_r) * 75.0 + 15.0, 28.0);
+            let (r, g, b) = parse_hex_rgb(&hex);
+            img.put_pixel(x, y, Rgba([r, g, b, 255]));
+        }
+    }
+    rgba_to_slint_image(&img)
+}
+
+fn friendly_item_label(id: &str) -> &'static str {
+    match id {
+        "profile" => "Профиль игрока",
+        "divider_profile" | "divider_shortcuts" | "divider_friends" => "Разделитель |",
+        "play" => "Кнопка Play / Home",
+        "settings" => "Настройки",
+        "modrinth" => "Каталог модов",
+        "instances" => "Сборки Minecraft",
+        "servers" => "Серверы",
+        "store" => "Магазин Omega",
+        "console" => "Консоль",
+        "shortcuts" => "Быстрые ярлыки",
+        "friends" => "Друзья (бедж)",
+        "chevron" => "Стрелка >>",
+        "instance_icon" => "Иконка сборки",
+        "instance_title" => "Название сборки",
+        "instance_tags" => "Версия и лоадер",
+        "play_button" => "Большая кнопка ИГРАТЬ",
+        _ => "Элемент",
+    }
+}
+
+fn sync_settings_ui(ui: &MainWindow, s: &LauncherSettings) {
+    let st = ui.global::<SettingsState>();
+    st.set_ram_mb(s.ram_mb as i32);
+    st.set_gc_type(s.gc_type.clone().into());
+    st.set_jvm_args(s.custom_jvm_args.clone().into());
+    st.set_java_path(s.java_path.clone().into());
+    st.set_enable_gamemode(s.enable_gamemode);
+    st.set_fullscreen(s.fullscreen);
+    st.set_resolution(s.resolution.clone().into());
+    st.set_bg_index(s.bg_index as i32);
+    st.set_bg_autoplay(s.bg_autoplay);
+
+    let active_bg = &MINECRAFT_BACKGROUNDS[s.bg_index % MINECRAFT_BACKGROUNDS.len()];
+    let active_title = match s.lang.as_str() {
+        "uk" => active_bg.title_uk,
+        "en" => active_bg.title_en,
+        _ => active_bg.title_ru,
+    };
+    st.set_bg_current_title(active_title.into());
+
+    let bgs: Vec<BackgroundEntry> = MINECRAFT_BACKGROUNDS
+        .iter()
+        .enumerate()
+        .map(|(i, b)| BackgroundEntry {
+            index: i as i32,
+            title: match s.lang.as_str() {
+                "uk" => b.title_uk,
+                "en" => b.title_en,
+                _ => b.title_ru,
+            }
+            .into(),
+            category: b.category.into(),
+            selected: i == (s.bg_index % MINECRAFT_BACKGROUNDS.len()),
+        })
+        .collect();
+    st.set_backgrounds(ModelRc::new(VecModel::from(bgs)));
+
+    st.set_launch_window_mode(
+        match s.launch_window_mode {
+            LaunchWindowMode::KeepOpen => "keep_open",
+            LaunchWindowMode::HideToHibernate => "hibernate",
+            LaunchWindowMode::CloseOnLaunch => "close",
+        }
+        .into(),
+    );
+
+    st.set_button_shape(
+        match s.button_shape_preset {
+            ButtonShapePreset::Tactical => "Tactical",
+            ButtonShapePreset::Cyber => "Cyber",
+            ButtonShapePreset::Rounded => "Rounded",
+            ButtonShapePreset::Chamfer => "Chamfer",
+        }
+        .into(),
+    );
+
+    let top_rows: Vec<LayoutItemRow> = s
+        .topbar_layout
+        .iter()
+        .map(|id| LayoutItemRow {
+            id: id.clone().into(),
+            label: friendly_item_label(id).into(),
+        })
+        .collect();
+    st.set_topbar_items(ModelRc::new(VecModel::from(top_rows)));
+
+    let bot_rows: Vec<LayoutItemRow> = s
+        .bottombar_layout
+        .iter()
+        .map(|id| LayoutItemRow {
+            id: id.clone().into(),
+            label: friendly_item_label(id).into(),
+        })
+        .collect();
+    st.set_bottombar_items(ModelRc::new(VecModel::from(bot_rows)));
+
+    // Sync active customizer zone state
+    let zone = st.get_customizer_zone().to_string();
+    let zcfg = match zone.as_str() {
+        "background" => &s.menus_customization.background,
+        "catalog" => &s.menus_customization.catalog,
+        _ => &s.menus_customization.topbar,
+    };
+    st.set_customizer_enabled(zcfg.enabled);
+    st.set_customizer_color(zcfg.color.clone().into());
+    let (r, g, b) = parse_hex_rgb(&zcfg.color);
+    st.set_customizer_preview_color(Color::from_rgb_u8(r, g, b));
+    st.set_customizer_intensity(zcfg.intensity as i32);
+    st.set_customizer_pattern(zcfg.pattern_intensity as i32);
+    st.set_customizer_mode(
+        match zcfg.mode {
+            CustomizerMode::Light => "light",
+            CustomizerMode::Dark => "dark",
+            CustomizerMode::Dynamic => "dynamic",
+        }
+        .into(),
+    );
+}
+
+fn refresh_stats_and_javas(ui: &MainWindow, data_dir: &std::path::Path) {
+    let mem = omega_core::cache::get_system_memory_info();
+    let cache_sz = omega_core::cache::get_launcher_cache_size(&omega_core::util::app_cache_dir());
+    let db_sz = omega_core::db::get_db_size(data_dir);
+    let javas = omega_core::java::list_system_javas();
+
+    let st = ui.global::<SettingsState>();
+    st.set_total_ram_mb(mem.total_ram_mb as i32);
+    st.set_free_ram_mb(mem.available_ram_mb as i32);
+    st.set_launcher_rss_mb(mem.launcher_rss_mb as f32);
+    st.set_cache_size_text(format_bytes_human(cache_sz).into());
+    st.set_db_size_text(format_bytes_human(db_sz).into());
+
+    let jrows: Vec<JavaEntry> = javas
+        .into_iter()
+        .map(|(path, major)| {
+            let vendor = if path.contains("temurin") || path.contains("adoptium") {
+                "Adoptium"
+            } else if path.contains("openjdk") {
+                "OpenJDK"
+            } else {
+                "System"
+            };
+            JavaEntry {
+                path: path.into(),
+                version: format!("Java {major}").into(),
+                vendor: vendor.into(),
+            }
+        })
+        .collect();
+    st.set_system_javas(ModelRc::new(VecModel::from(jrows)));
+}
+
+fn trigger_wallpaper_reload(ui_weak: slint::Weak<MainWindow>, bg_idx: usize) {
+    tokio::spawn(async move {
+        if let Ok(Some((sharp, blurred))) =
+            tokio::task::spawn_blocking(move || prepare_wallpaper_images(bg_idx)).await
+        {
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(w) = ui_weak.upgrade() {
+                    let hud = w.global::<HudState>();
+                    hud.set_bg_image(rgba_to_slint_image(&sharp));
+                    hud.set_bg_blurred_image(rgba_to_slint_image(&blurred));
+                }
+            });
+        }
+    });
+}
+
+pub fn wire_settings(ui: &MainWindow, data_dir: PathBuf) {
+    let s = load_or_init_settings(&data_dir);
+    sync_settings_ui(ui, &s);
+    refresh_stats_and_javas(ui, &data_dir);
+    ui.global::<SettingsState>()
+        .set_zen_wheel_image(build_zen_wheel_image());
+
+    let acts = ui.global::<SettingsActions>();
+
+    {
+        let ui_w = ui.as_weak();
+        let dir_c = data_dir.clone();
+        acts.on_switch_tab(move |tab| {
+            if let Some(w) = ui_w.upgrade() {
+                w.global::<SettingsState>().set_active_tab(tab.clone());
+                if tab == "optimization" || tab == "memory" {
+                    refresh_stats_and_javas(&w, &dir_c);
+                }
+            }
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let dir_c = data_dir.clone();
+        acts.on_set_ram(move |mb| {
+            if let Some(w) = ui_w.upgrade() {
+                let s = mutate_and_save_settings(&dir_c, Some(&w), |c| c.ram_mb = mb.max(512) as u32);
+                sync_settings_ui(&w, &s);
+            }
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let dir_c = data_dir.clone();
+        acts.on_auto_tune_ram(move || {
+            if let Some(w) = ui_w.upgrade() {
+                let mem = omega_core::cache::get_system_memory_info();
+                let total_gb = (mem.total_ram_mb / 1024).max(4);
+                let target_gb = if total_gb <= 4 {
+                    2
+                } else if total_gb <= 8 {
+                    4
+                } else if total_gb <= 16 {
+                    6
+                } else {
+                    8
+                };
+                let s = mutate_and_save_settings(&dir_c, Some(&w), |c| {
+                    c.ram_mb = (target_gb * 1024) as u32;
+                });
+                sync_settings_ui(&w, &s);
+                show_toast(&w, format!("Автоподбор RAM: {target_gb} GB"), false);
+            }
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let dir_c = data_dir.clone();
+        acts.on_set_gc(move |gc| {
+            if let Some(w) = ui_w.upgrade() {
+                let flag = match gc.as_str() {
+                    "ZGC" => "-XX:+UseZGC -XX:+ZGenerational",
+                    "Shenandoah" => "-XX:+UseShenandoahGC",
+                    _ => "-XX:+UseG1GC -XX:+UnlockExperimentalVMOptions",
+                };
+                let s = mutate_and_save_settings(&dir_c, Some(&w), |c| {
+                    c.gc_type = gc.to_string();
+                    c.custom_jvm_args = flag.to_string();
+                });
+                sync_settings_ui(&w, &s);
+            }
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let dir_c = data_dir.clone();
+        acts.on_set_jvm_args(move |args| {
+            if let Some(w) = ui_w.upgrade() {
+                let s = mutate_and_save_settings(&dir_c, Some(&w), |c| {
+                    c.custom_jvm_args = args.to_string();
+                });
+                sync_settings_ui(&w, &s);
+                show_toast(&w, "JVM аргументы сохранены", false);
+            }
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let dir_c = data_dir.clone();
+        acts.on_scan_javas(move || {
+            if let Some(w) = ui_w.upgrade() {
+                refresh_stats_and_javas(&w, &dir_c);
+                show_toast(&w, "Список Java обновлён", false);
+            }
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let dir_c = data_dir.clone();
+        acts.on_select_java(move |p| {
+            if let Some(w) = ui_w.upgrade() {
+                let s = mutate_and_save_settings(&dir_c, Some(&w), |c| c.java_path = p.to_string());
+                sync_settings_ui(&w, &s);
+            }
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let dir_c = data_dir.clone();
+        acts.on_browse_java(move || {
+            let ui_inner = ui_w.clone();
+            let dir_u = dir_c.clone();
+            tokio::spawn(async move {
+                let picked = tokio::task::spawn_blocking(|| {
+                    pick_file_native("Выберите исполняемый файл Java", "*")
+                })
+                .await
+                .ok()
+                .flatten();
+                if let Some(path) = picked {
+                    let p_str = path.to_string_lossy().to_string();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(w) = ui_inner.upgrade() {
+                            let s = mutate_and_save_settings(&dir_u, Some(&w), |c| {
+                                c.java_path = p_str;
+                            });
+                            sync_settings_ui(&w, &s);
+                        }
+                    });
+                }
+            });
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let dir_c = data_dir.clone();
+        acts.on_set_launch_mode(move |mode| {
+            if let Some(w) = ui_w.upgrade() {
+                let m = match mode.as_str() {
+                    "keep_open" => LaunchWindowMode::KeepOpen,
+                    "close" => LaunchWindowMode::CloseOnLaunch,
+                    _ => LaunchWindowMode::HideToHibernate,
+                };
+                let s = mutate_and_save_settings(&dir_c, Some(&w), |c| c.launch_window_mode = m);
+                sync_settings_ui(&w, &s);
+            }
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let dir_c = data_dir.clone();
+        acts.on_toggle_gamemode(move || {
+            if let Some(w) = ui_w.upgrade() {
+                let s = mutate_and_save_settings(&dir_c, Some(&w), |c| {
+                    c.enable_gamemode = !c.enable_gamemode;
+                });
+                sync_settings_ui(&w, &s);
+            }
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let dir_c = data_dir.clone();
+        acts.on_toggle_fullscreen(move || {
+            if let Some(w) = ui_w.upgrade() {
+                let s = mutate_and_save_settings(&dir_c, Some(&w), |c| {
+                    c.fullscreen = !c.fullscreen;
+                });
+                sync_settings_ui(&w, &s);
+            }
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let dir_c = data_dir.clone();
+        acts.on_set_resolution(move |res| {
+            if let Some(w) = ui_w.upgrade() {
+                let s = mutate_and_save_settings(&dir_c, Some(&w), |c| {
+                    c.resolution = res.to_string();
+                });
+                sync_settings_ui(&w, &s);
+            }
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let dir_c = data_dir.clone();
+        acts.on_set_language(move |lang| {
+            if let Some(w) = ui_w.upgrade() {
+                let s = mutate_and_save_settings(&dir_c, Some(&w), |c| {
+                    c.lang = lang.to_string();
+                });
+                sync_settings_ui(&w, &s);
+                apply_settings_to_ui(&w, &s);
+            }
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let dir_c = data_dir.clone();
+        acts.on_select_bg(move |idx| {
+            if let Some(w) = ui_w.upgrade() {
+                let i = (idx.max(0) as usize) % MINECRAFT_BACKGROUNDS.len();
+                let s = mutate_and_save_settings(&dir_c, Some(&w), |c| c.bg_index = i);
+                sync_settings_ui(&w, &s);
+                trigger_wallpaper_reload(w.as_weak(), i);
+            }
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let dir_c = data_dir.clone();
+        acts.on_next_bg(move || {
+            if let Some(w) = ui_w.upgrade() {
+                let s = mutate_and_save_settings(&dir_c, Some(&w), |c| {
+                    c.bg_index = (c.bg_index + 1) % MINECRAFT_BACKGROUNDS.len();
+                });
+                sync_settings_ui(&w, &s);
+                trigger_wallpaper_reload(w.as_weak(), s.bg_index);
+            }
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let dir_c = data_dir.clone();
+        acts.on_prev_bg(move || {
+            if let Some(w) = ui_w.upgrade() {
+                let s = mutate_and_save_settings(&dir_c, Some(&w), |c| {
+                    let n = MINECRAFT_BACKGROUNDS.len();
+                    c.bg_index = (c.bg_index + n - 1) % n;
+                });
+                sync_settings_ui(&w, &s);
+                trigger_wallpaper_reload(w.as_weak(), s.bg_index);
+            }
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let dir_c = data_dir.clone();
+        acts.on_toggle_bg_autoplay(move || {
+            if let Some(w) = ui_w.upgrade() {
+                let s = mutate_and_save_settings(&dir_c, Some(&w), |c| {
+                    c.bg_autoplay = !c.bg_autoplay;
+                });
+                sync_settings_ui(&w, &s);
+            }
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let dir_c = data_dir.clone();
+        acts.on_set_button_shape(move |preset| {
+            if let Some(w) = ui_w.upgrade() {
+                let p = match preset.as_str() {
+                    "Cyber" => ButtonShapePreset::Cyber,
+                    "Rounded" => ButtonShapePreset::Rounded,
+                    "Chamfer" => ButtonShapePreset::Chamfer,
+                    _ => ButtonShapePreset::Tactical,
+                };
+                let s = mutate_and_save_settings(&dir_c, Some(&w), |c| c.button_shape_preset = p);
+                sync_settings_ui(&w, &s);
+            }
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let dir_c = data_dir.clone();
+        acts.on_move_topbar_item(move |idx, delta| {
+            if let Some(w) = ui_w.upgrade() {
+                let s = mutate_and_save_settings(&dir_c, Some(&w), |c| {
+                    let i = idx as isize;
+                    let j = i + delta as isize;
+                    if i >= 0 && j >= 0 && (i as usize) < c.topbar_layout.len() && (j as usize) < c.topbar_layout.len() {
+                        c.topbar_layout.swap(i as usize, j as usize);
+                    }
+                });
+                sync_settings_ui(&w, &s);
+            }
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let dir_c = data_dir.clone();
+        acts.on_reset_topbar(move || {
+            if let Some(w) = ui_w.upgrade() {
+                let s = mutate_and_save_settings(&dir_c, Some(&w), |c| {
+                    c.topbar_layout = DEFAULT_TOPBAR_LAYOUT.iter().map(|x| (*x).to_string()).collect();
+                });
+                sync_settings_ui(&w, &s);
+            }
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let dir_c = data_dir.clone();
+        acts.on_move_bottombar_item(move |idx, delta| {
+            if let Some(w) = ui_w.upgrade() {
+                let s = mutate_and_save_settings(&dir_c, Some(&w), |c| {
+                    let i = idx as isize;
+                    let j = i + delta as isize;
+                    if i >= 0 && j >= 0 && (i as usize) < c.bottombar_layout.len() && (j as usize) < c.bottombar_layout.len() {
+                        c.bottombar_layout.swap(i as usize, j as usize);
+                    }
+                });
+                sync_settings_ui(&w, &s);
+            }
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let dir_c = data_dir.clone();
+        acts.on_set_bottombar_alignment(move |align| {
+            if let Some(w) = ui_w.upgrade() {
+                let a = match align.as_str() {
+                    "left" => BottomBarAlignment::Left,
+                    "right" => BottomBarAlignment::Right,
+                    "space-between" => BottomBarAlignment::SpaceBetween,
+                    _ => BottomBarAlignment::Center,
+                };
+                let s = mutate_and_save_settings(&dir_c, Some(&w), |c| c.bottombar_alignment = a);
+                sync_settings_ui(&w, &s);
+            }
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let dir_c = data_dir.clone();
+        acts.on_reset_bottombar(move || {
+            if let Some(w) = ui_w.upgrade() {
+                let s = mutate_and_save_settings(&dir_c, Some(&w), |c| {
+                    c.bottombar_layout = DEFAULT_BOTTOMBAR_LAYOUT.iter().map(|x| (*x).to_string()).collect();
+                    c.bottombar_alignment = BottomBarAlignment::Center;
+                });
+                sync_settings_ui(&w, &s);
+            }
+        });
+    }
+
+    // Menu Customizer Modal Actions
+    {
+        let ui_w = ui.as_weak();
+        let dir_c = data_dir.clone();
+        acts.on_open_customizer(move |zone| {
+            if let Some(w) = ui_w.upgrade() {
+                w.global::<SettingsState>().set_customizer_zone(zone);
+                let s = load_or_init_settings(&dir_c);
+                sync_settings_ui(&w, &s);
+                w.global::<SettingsState>().set_customizer_open(true);
+            }
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        acts.on_close_customizer(move || {
+            if let Some(w) = ui_w.upgrade() {
+                w.global::<SettingsState>().set_customizer_open(false);
+            }
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let dir_c = data_dir.clone();
+        acts.on_switch_customizer_zone(move |zone| {
+            if let Some(w) = ui_w.upgrade() {
+                w.global::<SettingsState>().set_customizer_zone(zone);
+                let s = load_or_init_settings(&dir_c);
+                sync_settings_ui(&w, &s);
+            }
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let dir_c = data_dir.clone();
+        acts.on_toggle_customizer_enabled(move || {
+            if let Some(w) = ui_w.upgrade() {
+                let z = w.global::<SettingsState>().get_customizer_zone().to_string();
+                let s = mutate_and_save_settings(&dir_c, Some(&w), |c| match z.as_str() {
+                    "background" => c.menus_customization.background.enabled = !c.menus_customization.background.enabled,
+                    "catalog" => c.menus_customization.catalog.enabled = !c.menus_customization.catalog.enabled,
+                    _ => c.menus_customization.topbar.enabled = !c.menus_customization.topbar.enabled,
+                });
+                sync_settings_ui(&w, &s);
+            }
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let dir_c = data_dir.clone();
+        acts.on_pick_swatch(move |hex| {
+            if let Some(w) = ui_w.upgrade() {
+                let z = w.global::<SettingsState>().get_customizer_zone().to_string();
+                let s = mutate_and_save_settings(&dir_c, Some(&w), |c| {
+                    let target = match z.as_str() {
+                        "background" => &mut c.menus_customization.background,
+                        "catalog" => &mut c.menus_customization.catalog,
+                        _ => &mut c.menus_customization.topbar,
+                    };
+                    target.enabled = true;
+                    target.color = hex.to_string();
+                });
+                sync_settings_ui(&w, &s);
+            }
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let dir_c = data_dir.clone();
+        acts.on_zen_wheel_click(move |mx, my| {
+            if let Some(w) = ui_w.upgrade() {
+                let z = w.global::<SettingsState>().get_customizer_zone().to_string();
+                let dx = mx - 80.0;
+                let dy = my - 80.0;
+                let hue = dy.atan2(dx).to_degrees().rem_euclid(360.0);
+                let dist = (dx * dx + dy * dy).sqrt() / 77.0;
+                let s = mutate_and_save_settings(&dir_c, Some(&w), |c| {
+                    let target = match z.as_str() {
+                        "background" => &mut c.menus_customization.background,
+                        "catalog" => &mut c.menus_customization.catalog,
+                        _ => &mut c.menus_customization.topbar,
+                    };
+                    target.enabled = true;
+                    target.color = sample_zen_color(hue, dist, target.mode);
+                });
+                sync_settings_ui(&w, &s);
+            }
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let dir_c = data_dir.clone();
+        acts.on_set_customizer_intensity(move |val| {
+            if let Some(w) = ui_w.upgrade() {
+                let z = w.global::<SettingsState>().get_customizer_zone().to_string();
+                let s = mutate_and_save_settings(&dir_c, Some(&w), |c| {
+                    let target = match z.as_str() {
+                        "background" => &mut c.menus_customization.background,
+                        "catalog" => &mut c.menus_customization.catalog,
+                        _ => &mut c.menus_customization.topbar,
+                    };
+                    target.intensity = val.clamp(10, 100) as u8;
+                });
+                sync_settings_ui(&w, &s);
+            }
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let dir_c = data_dir.clone();
+        acts.on_set_customizer_pattern(move |val| {
+            if let Some(w) = ui_w.upgrade() {
+                let z = w.global::<SettingsState>().get_customizer_zone().to_string();
+                let s = mutate_and_save_settings(&dir_c, Some(&w), |c| {
+                    let target = match z.as_str() {
+                        "background" => &mut c.menus_customization.background,
+                        "catalog" => &mut c.menus_customization.catalog,
+                        _ => &mut c.menus_customization.topbar,
+                    };
+                    target.pattern_intensity = val.clamp(0, 100) as u8;
+                });
+                sync_settings_ui(&w, &s);
+            }
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let dir_c = data_dir.clone();
+        acts.on_set_customizer_mode(move |m_str| {
+            if let Some(w) = ui_w.upgrade() {
+                let z = w.global::<SettingsState>().get_customizer_zone().to_string();
+                let mode = match m_str.as_str() {
+                    "light" => CustomizerMode::Light,
+                    "dark" => CustomizerMode::Dark,
+                    _ => CustomizerMode::Dynamic,
+                };
+                let s = mutate_and_save_settings(&dir_c, Some(&w), |c| {
+                    let target = match z.as_str() {
+                        "background" => &mut c.menus_customization.background,
+                        "catalog" => &mut c.menus_customization.catalog,
+                        _ => &mut c.menus_customization.topbar,
+                    };
+                    target.mode = mode;
+                });
+                sync_settings_ui(&w, &s);
+            }
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let dir_c = data_dir.clone();
+        acts.on_reset_customizer_zone(move || {
+            if let Some(w) = ui_w.upgrade() {
+                let z = w.global::<SettingsState>().get_customizer_zone().to_string();
+                let defs = omega_core::customization::MenusCustomizationState::default();
+                let s = mutate_and_save_settings(&dir_c, Some(&w), |c| match z.as_str() {
+                    "background" => c.menus_customization.background = defs.background,
+                    "catalog" => c.menus_customization.catalog = defs.catalog,
+                    _ => c.menus_customization.topbar = defs.topbar,
+                });
+                sync_settings_ui(&w, &s);
+            }
+        });
+    }
+
+    // Optimization & Cleanup
+    {
+        let ui_w = ui.as_weak();
+        let dir_c = data_dir.clone();
+        acts.on_refresh_stats(move || {
+            if let Some(w) = ui_w.upgrade() {
+                refresh_stats_and_javas(&w, &dir_c);
+            }
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let dir_c = data_dir.clone();
+        acts.on_clear_cache(move || {
+            let ui_inner = ui_w.clone();
+            let dir_u = dir_c.clone();
+            tokio::spawn(async move {
+                let freed = omega_core::cache::clear_launcher_cache(&omega_core::util::app_cache_dir())
+                    .await
+                    .unwrap_or(0);
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(w) = ui_inner.upgrade() {
+                        refresh_stats_and_javas(&w, &dir_u);
+                        show_toast(&w, format!("Кэш очищен ({})", format_bytes_human(freed)), false);
+                    }
+                });
+            });
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let dir_c = data_dir.clone();
+        acts.on_clear_logs(move || {
+            let ui_inner = ui_w.clone();
+            let dir_u = dir_c.clone();
+            tokio::spawn(async move {
+                let freed = omega_core::cache::clear_game_logs(&dir_u, None).await.unwrap_or(0);
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(w) = ui_inner.upgrade() {
+                        refresh_stats_and_javas(&w, &dir_u);
+                        show_toast(&w, format!("Логи очищены ({})", format_bytes_human(freed)), false);
+                    }
+                });
+            });
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let dir_c = data_dir.clone();
+        acts.on_clear_temp(move || {
+            let ui_inner = ui_w.clone();
+            let dir_u = dir_c.clone();
+            tokio::spawn(async move {
+                let freed = omega_core::cache::clear_temp_files(
+                    &omega_core::util::app_cache_dir(),
+                    &dir_u,
+                )
+                .await
+                .unwrap_or(0);
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(w) = ui_inner.upgrade() {
+                        refresh_stats_and_javas(&w, &dir_u);
+                        show_toast(&w, format!("Temp очищен ({})", format_bytes_human(freed)), false);
+                    }
+                });
+            });
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let dir_c = data_dir.clone();
+        acts.on_vacuum_db(move || {
+            if let Some(w) = ui_w.upgrade() {
+                if let Ok(conn) = omega_core::db::init_db(&dir_c) {
+                    let _ = omega_core::db::optimize_db(&conn);
+                }
+                refresh_stats_and_javas(&w, &dir_c);
+                show_toast(&w, "База SQLite оптимизирована (VACUUM)", false);
+            }
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let dir_c = data_dir.clone();
+        acts.on_optimize_all(move || {
+            let ui_inner = ui_w.clone();
+            let dir_u = dir_c.clone();
+            tokio::spawn(async move {
+                let db_freed = {
+                    let initial_db_size = omega_core::db::get_db_size(&dir_u);
+                    if let Ok(conn) = omega_core::db::init_db(&dir_u) {
+                        let _ = omega_core::db::optimize_db(&conn);
+                    }
+                    let after_db_size = omega_core::db::get_db_size(&dir_u);
+                    initial_db_size.saturating_sub(after_db_size)
+                };
+                let cache_dir = omega_core::util::app_cache_dir();
+                let data_root = omega_core::util::app_data_root();
+                let temp_freed = omega_core::cache::clear_temp_files(&cache_dir, &dir_u)
+                    .await
+                    .unwrap_or(0);
+                let logs_freed = omega_core::cache::clear_launcher_logs(&data_root)
+                    .await
+                    .unwrap_or(0);
+                let total_freed = db_freed + temp_freed + logs_freed;
+
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(w) = ui_inner.upgrade() {
+                        refresh_stats_and_javas(&w, &dir_u);
+                        show_toast(
+                            &w,
+                            format!("Оптимизация завершена! Освобождено {}", format_bytes_human(total_freed)),
+                            false,
+                        );
+                    }
+                });
+            });
+        });
+    }
+}

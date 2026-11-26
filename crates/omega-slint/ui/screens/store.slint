@@ -1,0 +1,756 @@
+// Store Screen: Minecraft-Inside 54k+ Skins, Recent Skins (30), Mojang Official Capes 3D, Monarch Crown & 3D Wardrobe.
+import { ScrollView } from "std-widgets.slint";
+import { Theme, I18n, HudState } from "../globals.slint";
+import { ObsidianButton, PixelSpinner } from "../components.slint";
+
+export struct InsideSkinEntry {
+    nickname: string,
+    skin-url: string,
+    render-image: image,
+    model: string,
+    equipped: bool,
+    applying: bool,
+}
+
+export struct RecentSkinEntry {
+    name: string,
+    skin-url: string,
+    avatar-image: image,
+    model: string,
+    time-ago: string,
+    equipped: bool,
+}
+
+export struct MicrosoftCapeEntry {
+    id: string,
+    alias: string,
+    title: string,
+    desc: string,
+    preview-image: image,
+    active: bool,
+    busy: bool,
+}
+
+export global StoreState {
+    in-out property <string> active-tab: "skins"; // "skins" | "recent" | "capes" | "cos"
+    in-out property <string> skin-query: "";
+    in-out property <string> skin-model: "default"; // "default" | "slim"
+    in-out property <bool> skins-loading: false;
+    in-out property <bool> skins-loading-more: false;
+    in-out property <bool> skins-has-more: true;
+    in-out property <string> skins-error: "";
+    in-out property <[InsideSkinEntry]> inside-skins: [];
+    in-out property <[RecentSkinEntry]> recent-skins: [];
+
+    in-out property <bool> capes-loading: false;
+    in-out property <string> capes-error: "";
+    in-out property <[MicrosoftCapeEntry]> capes: [];
+
+    in-out property <bool> crown-equipped: true;
+    in-out property <image> crown-preview-image;
+    in-out property <string> wardrobe-focus: "full"; // "head" | "full" | "back"
+    in-out property <image> wardrobe-preview-image;
+
+    // Localized Store labels
+    in-out property <string> title: "Магазин Omega";
+    in-out property <string> tab-skins: "Скины";
+    in-out property <string> tab-recent: "Недавние";
+    in-out property <string> tab-capes: "Плащи";
+    in-out property <string> tab-cosmetics: "Косметика";
+    in-out property <string> search-placeholder: "Какой скин ты ищешь?";
+    in-out property <string> upload-png-label: "Загрузить PNG";
+    in-out property <string> login-ely-label: "Войти в Ely.by";
+    in-out property <string> load-more-label: "Загрузить ещё";
+    in-out property <string> try-on-label: "Примерить";
+    in-out property <string> equipped-label: "✓ Надет";
+    in-out property <string> ms-guard-title: "Не зарегистрирован аккаунт Microsoft";
+    in-out property <string> ms-guard-desc: "Официальные плащи Minecraft привязаны к вашей учётной записи Microsoft. Войдите в лицензионный аккаунт, чтобы просматривать свои плащи и примерять их в 3D.";
+    in-out property <string> remove-accessories-label: "Снять аксессуары";
+    in-out property <string> crown-title: "Корона Монарха";
+    in-out property <string> wardrobe-title: "Примерочная 3D";
+    in-out property <string> focus-head: "Голова";
+    in-out property <string> focus-full: "Во весь рост";
+    in-out property <string> focus-back: "Спина";
+}
+
+export global StoreActions {
+    callback switch-tab(string);
+    callback search-skins(string);
+    callback load-more-skins();
+    callback toggle-skin-model(string);
+    callback equip-inside-skin(int);
+    callback upload-custom-skin();
+    callback login-ely();
+    callback equip-recent-skin(int);
+    callback remove-recent-skin(int);
+    callback clear-recent-skins();
+    callback refresh-capes();
+    callback toggle-cape(int);
+    callback login-microsoft-from-capes();
+    callback toggle-crown();
+    callback unequip-cosmetics();
+    callback set-wardrobe-focus(string);
+}
+
+component StoreTabPill inherits Rectangle {
+    in property <string> label: "";
+    in property <bool> active: false;
+    callback clicked;
+
+    height: 36px;
+    width: txt.preferred-width + 30px;
+    border-radius: Theme.button-radius;
+    background: active ? #252f42 : (t.has-hover ? #1d2536 : #121722cc);
+    border-width: 1px;
+    border-color: active ? #9b5cffb0 : (t.has-hover ? #ffffff2c : #ffffff18);
+
+    animate background { duration: 120ms; }
+
+    txt := Text {
+        text: root.label;
+        color: root.active ? #ffffff : #cbd5e1;
+        font-family: Theme.font-ui;
+        font-size: 13px;
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    t := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component StoreScreenView inherits Rectangle {
+    background: transparent;
+
+    VerticalLayout {
+        spacing: 14px;
+        padding: 4px;
+
+        // Top Header + 4 Tabs + Skin Controls
+        HorizontalLayout {
+            spacing: 10px;
+            alignment: space-between;
+
+            HorizontalLayout {
+                spacing: 8px;
+
+                StoreTabPill {
+                    label: StoreState.tab-skins;
+                    active: StoreState.active-tab == "skins";
+                    clicked => { StoreActions.switch-tab("skins"); }
+                }
+                StoreTabPill {
+                    label: StoreState.tab-recent + " (" + StoreState.recent-skins.length + ")";
+                    active: StoreState.active-tab == "recent";
+                    clicked => { StoreActions.switch-tab("recent"); }
+                }
+                StoreTabPill {
+                    label: StoreState.tab-capes;
+                    active: StoreState.active-tab == "capes";
+                    clicked => { StoreActions.switch-tab("capes"); }
+                }
+                StoreTabPill {
+                    label: StoreState.tab-cosmetics;
+                    active: StoreState.active-tab == "cos";
+                    clicked => { StoreActions.switch-tab("cos"); }
+                }
+            }
+
+            if StoreState.active-tab == "skins" : HorizontalLayout {
+                spacing: 8px;
+
+                // Search input
+                Rectangle {
+                    width: 220px;
+                    height: 36px;
+                    border-radius: 9px;
+                    background: #0b0f17e6;
+                    border-width: 1px;
+                    border-color: skin-in.has-focus ? #9b5cff : #ffffff22;
+
+                    skin-in := TextInput {
+                        x: 10px;
+                        width: parent.width - 42px;
+                        height: 36px;
+                        text <=> StoreState.skin-query;
+                        color: #f8fafc;
+                        font-family: Theme.font-ui;
+                        font-size: 12.5px;
+                        vertical-alignment: center;
+                        accepted => { StoreActions.search-skins(StoreState.skin-query); }
+                    }
+
+                    if StoreState.skin-query == "" : Text {
+                        x: 10px;
+                        width: parent.width - 42px;
+                        height: 36px;
+                        text: StoreState.search-placeholder;
+                        color: #64748b;
+                        font-family: Theme.font-ui;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+
+                    Rectangle {
+                        x: parent.width - 32px;
+                        y: 4px;
+                        width: 28px;
+                        height: 28px;
+                        border-radius: 6px;
+                        background: sbtn.has-hover ? #ffffff18 : transparent;
+
+                        Image {
+                            width: 15px;
+                            height: 15px;
+                            x: 6.5px;
+                            y: 6.5px;
+                            source: @image-url("../../assets/svg/search.svg");
+                            colorize: #94a3b8;
+                        }
+                        sbtn := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { StoreActions.search-skins(StoreState.skin-query); }
+                        }
+                    }
+                }
+
+                // Steve / Alex Toggle
+                ObsidianButton {
+                    width: 90px;
+                    text: StoreState.skin-model == "slim" ? "Alex" : "Steve";
+                    active: true;
+                    clicked => {
+                        StoreActions.toggle-skin-model(StoreState.skin-model == "slim" ? "default" : "slim");
+                    }
+                }
+
+                ObsidianButton {
+                    width: 132px;
+                    text: StoreState.upload-png-label;
+                    clicked => { StoreActions.upload-custom-skin(); }
+                }
+
+                ObsidianButton {
+                    width: 124px;
+                    primary: true;
+                    text: StoreState.login-ely-label;
+                    clicked => { StoreActions.login-ely(); }
+                }
+            }
+        }
+
+        // TAB 1: Online 54k+ Skins Catalog (Minecraft-Inside)
+        if StoreState.active-tab == "skins" : Rectangle {
+            vertical-stretch: 1;
+            background: transparent;
+
+            if StoreState.skins-loading : VerticalLayout {
+                alignment: center;
+                spacing: 12px;
+                PixelSpinner {
+                    size: 32px;
+                    x: (parent.width - self.width) / 2;
+                    block-color: #34d399;
+                }
+                Text {
+                    text: "Loading skins catalog...";
+                    color: #94a3b8;
+                    font-family: Theme.font-ui;
+                    font-size: 13px;
+                    horizontal-alignment: center;
+                }
+            }
+
+            if !StoreState.skins-loading && StoreState.skins-error != "" && StoreState.inside-skins.length == 0 : Text {
+                text: StoreState.skins-error;
+                color: #f87171;
+                font-family: Theme.font-ui;
+                font-size: 13px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+
+            if !StoreState.skins-loading : ScrollView {
+                VerticalLayout {
+                    spacing: 12px;
+                    padding-bottom: 12px;
+
+                    // 4-column responsive rows rendered cleanly
+                    for row-idx in Math.ceil(StoreState.inside-skins.length / 4) : HorizontalLayout {
+                        spacing: 12px;
+
+                        for col-idx in 4 : Rectangle {
+                            property <int> item-idx: row-idx * 4 + col-idx;
+                            horizontal-stretch: 1;
+                            height: 222px;
+                            background: item-idx < StoreState.inside-skins.length ? #0d1117eb : transparent;
+                            border-radius: 12px;
+                            border-width: item-idx < StoreState.inside-skins.length ? 1px : 0px;
+                            border-color: item-idx < StoreState.inside-skins.length && StoreState.inside-skins[item-idx].equipped
+                                ? #9b5cffb0 : #ffffff1a;
+
+                            if item-idx < StoreState.inside-skins.length : VerticalLayout {
+                                padding: 10px;
+                                spacing: 8px;
+
+                                Rectangle {
+                                    vertical-stretch: 1;
+                                    border-radius: 9px;
+                                    background: #080b11;
+                                    border-width: 1px;
+                                    border-color: #ffffff10;
+                                    clip: true;
+
+                                    Image {
+                                        width: 100%;
+                                        height: 100%;
+                                        source: StoreState.inside-skins[item-idx].render-image;
+                                        image-fit: contain;
+                                    }
+                                }
+
+                                Text {
+                                    text: StoreState.inside-skins[item-idx].nickname;
+                                    color: #f2f4f8;
+                                    font-family: Theme.font-ui;
+                                    font-size: 13px;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                    overflow: elide;
+                                }
+
+                                ObsidianButton {
+                                    height: 32px;
+                                    text: StoreState.inside-skins[item-idx].applying ? "..."
+                                        : (StoreState.inside-skins[item-idx].equipped ? StoreState.equipped-label : StoreState.try-on-label);
+                                    primary: !StoreState.inside-skins[item-idx].equipped;
+                                    active: StoreState.inside-skins[item-idx].equipped;
+                                    enabled: !StoreState.inside-skins[item-idx].applying;
+                                    clicked => { StoreActions.equip-inside-skin(item-idx); }
+                                }
+                            }
+                        }
+                    }
+
+                    if StoreState.skins-has-more : HorizontalLayout {
+                        alignment: center;
+                        padding-top: 6px;
+                        ObsidianButton {
+                            width: 220px;
+                            text: StoreState.skins-loading-more ? "..." : StoreState.load-more-label;
+                            enabled: !StoreState.skins-loading-more;
+                            clicked => { StoreActions.load-more-skins(); }
+                        }
+                    }
+                }
+            }
+        }
+
+        // TAB 2: Recent Skins (Up to 30 worn skins)
+        if StoreState.active-tab == "recent" : VerticalLayout {
+            vertical-stretch: 1;
+            spacing: 12px;
+
+            HorizontalLayout {
+                alignment: space-between;
+                Text {
+                    text: StoreState.tab-recent + " (" + StoreState.recent-skins.length + " / 30)";
+                    color: #94a3b8;
+                    font-family: Theme.font-ui;
+                    font-size: 12.5px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+                if StoreState.recent-skins.length > 0 : ObsidianButton {
+                    width: 150px;
+                    height: 30px;
+                    danger: true;
+                    text: "Clear History";
+                    clicked => { StoreActions.clear-recent-skins(); }
+                }
+            }
+
+            if StoreState.recent-skins.length == 0 : Rectangle {
+                vertical-stretch: 1;
+                Text {
+                    text: "No recently worn skins yet.";
+                    color: #7d8594;
+                    font-family: Theme.font-ui;
+                    font-size: 14px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            if StoreState.recent-skins.length > 0 : ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    spacing: 10px;
+                    for r-idx in Math.ceil(StoreState.recent-skins.length / 4) : HorizontalLayout {
+                        spacing: 12px;
+                        for c-idx in 4 : Rectangle {
+                            property <int> idx: r-idx * 4 + c-idx;
+                            horizontal-stretch: 1;
+                            height: 152px;
+                            border-radius: 12px;
+                            background: idx < StoreState.recent-skins.length ? #0d1117eb : transparent;
+                            border-width: idx < StoreState.recent-skins.length ? 1px : 0px;
+                            border-color: idx < StoreState.recent-skins.length && StoreState.recent-skins[idx].equipped
+                                ? #9b5cffb0 : #ffffff1a;
+
+                            if idx < StoreState.recent-skins.length : VerticalLayout {
+                                padding: 10px;
+                                spacing: 8px;
+
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    Rectangle {
+                                        width: 48px;
+                                        height: 48px;
+                                        border-radius: 8px;
+                                        background: #080b11;
+                                        clip: true;
+                                        Image {
+                                            width: 100%;
+                                            height: 100%;
+                                            source: StoreState.recent-skins[idx].avatar-image;
+                                            image-rendering: pixelated;
+                                        }
+                                    }
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        alignment: center;
+                                        spacing: 3px;
+                                        Text {
+                                            text: StoreState.recent-skins[idx].name;
+                                            color: #f8fafc;
+                                            font-family: Theme.font-ui;
+                                            font-size: 13.5px;
+                                            font-weight: 700;
+                                            overflow: elide;
+                                        }
+                                        Text {
+                                            text: StoreState.recent-skins[idx].time-ago;
+                                            color: #94a3b8;
+                                            font-family: Theme.font-ui;
+                                            font-size: 11px;
+                                        }
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    ObsidianButton {
+                                        horizontal-stretch: 1;
+                                        height: 34px;
+                                        text: StoreState.recent-skins[idx].equipped ? StoreState.equipped-label : StoreState.try-on-label;
+                                        active: StoreState.recent-skins[idx].equipped;
+                                        primary: !StoreState.recent-skins[idx].equipped;
+                                        clicked => { StoreActions.equip-recent-skin(idx); }
+                                    }
+                                    Rectangle {
+                                        width: 34px;
+                                        height: 34px;
+                                        border-radius: 8px;
+                                        background: rdel.has-hover ? #ef444429 : #161b25;
+                                        border-width: 1px;
+                                        border-color: rdel.has-hover ? #f87171 : #ffffff1a;
+                                        Image {
+                                            width: 14px;
+                                            height: 14px;
+                                            x: 10px;
+                                            y: 10px;
+                                            source: @image-url("../../assets/svg/trash.svg");
+                                            colorize: rdel.has-hover ? #f87171 : #94a3b8;
+                                        }
+                                        rdel := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { StoreActions.remove-recent-skin(idx); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // TAB 3: Official Microsoft Capes + 3D Cape Preview
+        if StoreState.active-tab == "capes" : Rectangle {
+            vertical-stretch: 1;
+            background: transparent;
+
+            if HudState.active-account-type != "microsoft" : Rectangle {
+                width: 480px;
+                height: 270px;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                border-radius: 14px;
+                background: #0d1117f2;
+                border-width: 1px;
+                border-color: #ffffff1f;
+
+                VerticalLayout {
+                    padding: 24px;
+                    spacing: 14px;
+                    alignment: center;
+
+                    Rectangle {
+                        width: 56px;
+                        height: 56px;
+                        x: (parent.width - 56px - 48px) / 2;
+                        border-radius: 12px;
+                        background: #161b25;
+                        border-width: 1px;
+                        border-color: #ffffff1a;
+
+                        Image {
+                            width: 28px;
+                            height: 28px;
+                            x: 14px;
+                            y: 14px;
+                            source: @image-url("../../assets/svg/shield.svg");
+                            colorize: #94a3b8;
+                        }
+                    }
+
+                    Text {
+                        text: StoreState.ms-guard-title;
+                        color: #ffffff;
+                        font-family: Theme.font-ui;
+                        font-size: 16px;
+                        font-weight: 800;
+                        horizontal-alignment: center;
+                    }
+
+                    Text {
+                        text: StoreState.ms-guard-desc;
+                        color: #94a3b8;
+                        font-family: Theme.font-ui;
+                        font-size: 12.5px;
+                        wrap: word-wrap;
+                        horizontal-alignment: center;
+                    }
+
+                    HorizontalLayout {
+                        alignment: center;
+                        ObsidianButton {
+                            width: 240px;
+                            height: 40px;
+                            primary: true;
+                            text: I18n.login-microsoft;
+                            clicked => { StoreActions.login-microsoft-from-capes(); }
+                        }
+                    }
+                }
+            }
+
+            if HudState.active-account-type == "microsoft" : ScrollView {
+                VerticalLayout {
+                    spacing: 12px;
+                    for crow-idx in Math.ceil(StoreState.capes.length / 3) : HorizontalLayout {
+                        spacing: 12px;
+                        for ccol-idx in 3 : Rectangle {
+                            property <int> cidx: crow-idx * 3 + ccol-idx;
+                            horizontal-stretch: 1;
+                            height: 268px;
+                            border-radius: 12px;
+                            background: cidx < StoreState.capes.length ? #0d1117eb : transparent;
+                            border-width: cidx < StoreState.capes.length ? 1px : 0px;
+                            border-color: cidx < StoreState.capes.length && StoreState.capes[cidx].active
+                                ? #9b5cffb0 : #ffffff1a;
+
+                            if cidx < StoreState.capes.length : VerticalLayout {
+                                padding: 12px;
+                                spacing: 8px;
+
+                                Rectangle {
+                                    height: 138px;
+                                    border-radius: 8px;
+                                    background: #080b11;
+                                    border-width: 1px;
+                                    border-color: #ffffff10;
+                                    Image {
+                                        width: 100%;
+                                        height: 100%;
+                                        source: StoreState.capes[cidx].preview-image;
+                                        image-fit: contain;
+                                    }
+                                }
+
+                                Text {
+                                    text: StoreState.capes[cidx].title;
+                                    color: #f8fafc;
+                                    font-family: Theme.font-ui;
+                                    font-size: 13.5px;
+                                    font-weight: 700;
+                                    overflow: elide;
+                                }
+
+                                Text {
+                                    text: StoreState.capes[cidx].desc;
+                                    color: #94a3b8;
+                                    font-family: Theme.font-ui;
+                                    font-size: 11px;
+                                    wrap: word-wrap;
+                                    vertical-stretch: 1;
+                                }
+
+                                ObsidianButton {
+                                    height: 34px;
+                                    text: StoreState.capes[cidx].active ? "✓ Active (Unequip)" : "Equip Cape";
+                                    active: StoreState.capes[cidx].active;
+                                    primary: !StoreState.capes[cidx].active;
+                                    enabled: !StoreState.capes[cidx].busy;
+                                    clicked => { StoreActions.toggle-cape(cidx); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // TAB 4: Cosmetics (Monarch Crown + Flush 3D Wardrobe Showcase)
+        if StoreState.active-tab == "cos" : HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: 18px;
+
+            // Left Catalog Column
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 14px;
+
+                // Synchronized 32px tools bar at top-left
+                HorizontalLayout {
+                    height: 32px;
+                    alignment: start;
+
+                    ObsidianButton {
+                        width: 180px;
+                        height: 32px;
+                        text: StoreState.remove-accessories-label;
+                        enabled: StoreState.crown-equipped;
+                        clicked => { StoreActions.unequip-cosmetics(); }
+                    }
+                }
+
+                // Minimalist Monarch Crown Card
+                HorizontalLayout {
+                    alignment: start;
+                    Rectangle {
+                        width: 240px;
+                        height: 256px;
+                        border-radius: 12px;
+                        background: #0d1117eb;
+                        border-width: 1px;
+                        border-color: StoreState.crown-equipped ? #9b5cffb0 : #ffffff1a;
+
+                        VerticalLayout {
+                            padding: 14px;
+                            spacing: 12px;
+
+                            Rectangle {
+                                height: 145px;
+                                border-radius: 9px;
+                                background: #080b11;
+                                border-width: 1px;
+                                border-color: #ffffff10;
+                                Image {
+                                    width: 100%;
+                                    height: 100%;
+                                    source: StoreState.crown-preview-image;
+                                    image-fit: contain;
+                                }
+                            }
+
+                            Text {
+                                text: StoreState.crown-title;
+                                color: #f8fafc;
+                                font-family: Theme.font-ui;
+                                font-size: 14.5px;
+                                font-weight: 700;
+                                horizontal-alignment: center;
+                            }
+
+                            ObsidianButton {
+                                height: 36px;
+                                text: StoreState.crown-equipped ? StoreState.equipped-label : StoreState.try-on-label;
+                                active: StoreState.crown-equipped;
+                                primary: !StoreState.crown-equipped;
+                                clicked => { StoreActions.toggle-crown(); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Right Wardrobe 3D Showcase flush to top with synchronized 32px header
+            VerticalLayout {
+                width: 440px;
+                spacing: 10px;
+
+                HorizontalLayout {
+                    height: 32px;
+                    alignment: space-between;
+
+                    Text {
+                        text: StoreState.wardrobe-title;
+                        color: #f8fafc;
+                        font-family: Theme.font-ui;
+                        font-size: 14px;
+                        font-weight: 800;
+                        vertical-alignment: center;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        ObsidianButton {
+                            height: 30px;
+                            width: 78px;
+                            font-size: 11.5px;
+                            text: StoreState.focus-head;
+                            active: StoreState.wardrobe-focus == "head";
+                            clicked => { StoreActions.set-wardrobe-focus("head"); }
+                        }
+                        ObsidianButton {
+                            height: 30px;
+                            width: 106px;
+                            font-size: 11.5px;
+                            text: StoreState.focus-full;
+                            active: StoreState.wardrobe-focus == "full";
+                            clicked => { StoreActions.set-wardrobe-focus("full"); }
+                        }
+                        ObsidianButton {
+                            height: 30px;
+                            width: 72px;
+                            font-size: 11.5px;
+                            text: StoreState.focus-back;
+                            active: StoreState.wardrobe-focus == "back";
+                            clicked => { StoreActions.set-wardrobe-focus("back"); }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    vertical-stretch: 1;
+                    border-radius: 14px;
+                    background: #090c12d8;
+                    border-width: 1px;
+                    border-color: #ffffff18;
+
+                    Image {
+                        width: 100%;
+                        height: 100%;
+                        source: StoreState.wardrobe-preview-image;
+                        image-fit: contain;
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,81 +1,89 @@
-// Omega Launcher - Native Dark Obsidian Design System Components
-// Strict compliance with PROMPT_NATIVE_MIGRATION.md:
-// - Cards & Panels: border-radius: 14px, border: 1px solid rgba(255, 255, 255, 0.08)
-// - Screen Buttons: height: 40px, border-radius: 11px, padding: 0 16px
-// - Top Navigation Dock: border-radius: 16px
-// - Badges & Chips: border-radius: 8px - 10px
-// - Row Items: background: #1a1d24 (Hover: #22262e)
+// Reusable matte-obsidian components, instance icon badges, tooltips, and pixel spinner.
+import { Theme } from "globals.slint";
 
 export component ObsidianCard inherits Rectangle {
-    in property <color> card-bg: #0d1117;
-    in property <color> card-border: rgba(255, 255, 255, 0.08);
+    in property <bool> interactive: false;
+    in property <bool> active: false;
+    in property <length> corner-radius: 12px;
+    in property <color> custom-bg: #111621cc;
+    callback clicked;
 
-    background: root.card-bg;
-    border-radius: 14px;
-    border-width: 1px;
-    border-color: root.card-border;
+    background: active ? #1b2436e6 : (interactive && touch.has-hover ? #181f2ee6 : custom-bg);
+    border-radius: corner-radius;
+    border-width: active ? 1.5px : 1px;
+    border-color: active ? #9b5cffb0 : (interactive && touch.has-hover ? #ffffff36 : #ffffff18);
 
-    @children
+    animate background { duration: 140ms; }
+    animate border-color { duration: 140ms; }
+
+    touch := TouchArea {
+        visible: root.interactive;
+        mouse-cursor: root.interactive ? pointer : default;
+        clicked => { root.clicked(); }
+    }
 }
 
 export component ObsidianButton inherits Rectangle {
-    in property <string> text: "КНОПКА";
-    in property <color> btn-bg: #1d5dc7;
-    in property <color> btn-hover-bg: #2563eb;
-    in property <color> btn-active-bg: #1e40af;
-    in property <color> btn-text-color: #ffffff;
+    in property <string> text: "";
+    in property <bool> primary: false;
+    in property <bool> danger: false;
+    in property <bool> active: false;
+    in property <bool> enabled: true;
+    in property <length> corner-radius: Theme.button-radius;
     in property <length> font-size: 13px;
-    in property <bool> is-active: false;
+    callback clicked;
 
-    callback clicked();
-
-    height: 40px;
-    border-radius: 11px;
-    background: touch.pressed ? root.btn-active-bg : (touch.has-hover ? root.btn-hover-bg : root.btn-bg);
+    height: 36px;
+    border-radius: corner-radius;
+    background: !enabled ? #161b2488 :
+        danger ? (touch.pressed ? #9c3735 : touch.has-hover ? #c44e4b : #b3423f) :
+        primary ? (touch.pressed ? #7f44db : touch.has-hover ? #a870ff : #9b5cff) :
+        active ? #252f42 :
+        (touch.pressed ? #121722 : touch.has-hover ? #232c3d : #19202d);
     border-width: 1px;
-    border-color: root.is-active ? rgba(255, 255, 255, 0.22) : rgba(255, 255, 255, 0.08);
+    border-color: danger ? #d96b68 :
+        primary ? #c9a8ff88 :
+        active ? #ffffff42 : #ffffff1f;
 
-    animate background { duration: 150ms; easing: ease-out; }
+    animate background { duration: 120ms; }
+    animate border-color { duration: 120ms; }
 
-    touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
+    Text {
+        text: root.text;
+        color: !root.enabled ? #6e7787 : (root.primary || root.danger || root.active ? #ffffff : #e2e8f0);
+        font-family: Theme.font-ui;
+        font-size: root.font-size;
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
     }
 
-    HorizontalLayout {
-        padding-left: 16px;
-        padding-right: 16px;
-        alignment: center;
-
-        Text {
-            text: root.text;
-            color: root.btn-text-color;
-            font-size: root.font-size;
-            font-weight: 700;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-        }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
     }
 }
 
 export component ObsidianChip inherits Rectangle {
-    in property <string> text: "CHIP";
-    in property <color> chip-bg: #1a1d24;
-    in property <color> text-color: #ffffff;
-    in property <length> chip-height: 22px;
+    in property <string> text: "";
+    in property <color> chip-bg: #1e293b99;
+    in property <color> chip-border: #ffffff26;
+    in property <color> text-color: #cbd5e1;
 
-    height: root.chip-height;
+    height: 24px;
     border-radius: 8px;
-    background: root.chip-bg;
+    background: chip-bg;
+    border-width: 1px;
+    border-color: chip-border;
 
     HorizontalLayout {
-        padding-left: 8px;
-        padding-right: 8px;
-        alignment: center;
-
+        padding-left: 9px;
+        padding-right: 9px;
         Text {
             text: root.text;
             color: root.text-color;
+            font-family: Theme.font-ui;
             font-size: 11px;
             font-weight: 700;
             vertical-alignment: center;
@@ -84,19 +92,117 @@ export component ObsidianChip inherits Rectangle {
 }
 
 export component ObsidianRow inherits Rectangle {
-    in property <bool> is-selected: false;
+    in property <bool> selected: false;
+    in property <bool> interactive: true;
+    callback clicked;
 
-    background: root.is-selected ? #22262e : (row_touch.has-hover ? #22262e : #1a1d24);
+    height: 46px;
     border-radius: 10px;
+    background: selected ? #232e42 : (touch.has-hover && interactive ? #19202e : #121722);
     border-width: 1px;
-    border-color: root.is-selected ? rgba(255, 255, 255, 0.22) : rgba(255, 255, 255, 0.08);
+    border-color: selected ? #9b5cff99 : (touch.has-hover && interactive ? #ffffff2c : #ffffff12);
 
-    animate background { duration: 150ms; }
-    animate border-color { duration: 150ms; }
+    animate background { duration: 120ms; }
 
-    row_touch := TouchArea {
-        mouse-cursor: pointer;
+    touch := TouchArea {
+        enabled: root.interactive;
+        mouse-cursor: root.interactive ? pointer : default;
+        clicked => { root.clicked(); }
     }
+}
 
-    @children
+// 9 Official Minecraft 16x16 PNG pixel-art item icons with category border framing.
+export component InstanceIconBadge inherits Rectangle {
+    in property <string> icon-id: "diamond_sword";
+    in property <bool> selected: false;
+    in property <length> icon-size: 22px;
+    in property <length> corner-radius: 8px;
+
+    property <bool> is-diamond: icon-id == "diamond_sword" || icon-id == "pvp" || icon-id == "diamond_pickaxe";
+    property <bool> is-crystal: icon-id == "end_crystal";
+    property <bool> is-obsidian: icon-id == "obsidian" || icon-id == "rust";
+    property <bool> is-gold: icon-id == "golden_apple" || icon-id == "totem_of_undying";
+    property <bool> is-tnt: icon-id == "tnt";
+    property <bool> is-ender: icon-id == "ender_pearl";
+
+    background: is-diamond ? @linear-gradient(135deg, #10272b 0%, #08171a 100%)
+              : is-crystal ? @linear-gradient(135deg, #24102c 0%, #120618 100%)
+              : is-obsidian ? @linear-gradient(135deg, #1b1228 0%, #0b0712 100%)
+              : is-gold ? @linear-gradient(135deg, #2b210e 0%, #151006 100%)
+              : is-tnt ? @linear-gradient(135deg, #2c1212 0%, #160808 100%)
+              : is-ender ? @linear-gradient(135deg, #0b2420 0%, #051210 100%)
+              : #111a2a;
+    border-radius: corner-radius;
+    border-width: selected ? 1.5px : 1px;
+    border-color: is-diamond ? (selected ? #32dbcb : #32dbcb66)
+                : is-crystal ? (selected ? #c084fc : #c084fc73)
+                : is-obsidian ? (selected ? #a855f7 : #a855f766)
+                : is-gold ? (selected ? #f59e0b : #f59e0b66)
+                : is-tnt ? (selected ? #ef4444 : #ef444466)
+                : is-ender ? (selected ? #10b981 : #10b98166)
+                : (selected ? #ffffff88 : #2c3b57);
+
+    Image {
+        width: root.icon-size;
+        height: root.icon-size;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        image-rendering: pixelated;
+        source: icon-id == "obsidian" || icon-id == "rust" ? @image-url("../assets/icons/minecraft/obsidian.png")
+              : icon-id == "end_crystal" ? @image-url("../assets/icons/minecraft/end_crystal.png")
+              : icon-id == "diamond_pickaxe" ? @image-url("../assets/icons/minecraft/diamond_pickaxe.png")
+              : icon-id == "netherite_sword" ? @image-url("../assets/icons/minecraft/netherite_sword.png")
+              : icon-id == "golden_apple" ? @image-url("../assets/icons/minecraft/golden_apple.png")
+              : icon-id == "ender_pearl" ? @image-url("../assets/icons/minecraft/ender_pearl.png")
+              : icon-id == "tnt" ? @image-url("../assets/icons/minecraft/tnt.png")
+              : icon-id == "totem_of_undying" ? @image-url("../assets/icons/minecraft/totem_of_undying.png")
+              : @image-url("../assets/icons/minecraft/diamond_sword.png");
+    }
+}
+
+// Stepped pixel spinner (zero round circles, strict Minecraft aesthetic).
+export component PixelSpinner inherits Rectangle {
+    in property <length> size: 22px;
+    in property <color> block-color: #9b5cff;
+    in property <bool> running: true;
+
+    width: size;
+    height: size;
+    background: transparent;
+
+    property <int> tick: Math.mod(Math.floor(animation-tick() / 110ms), 4);
+
+    // 4 crisp corner pixel squares illuminating in discrete steps
+    Rectangle {
+        x: 2px;
+        y: 2px;
+        width: (parent.width - 6px) / 2;
+        height: (parent.height - 6px) / 2;
+        border-radius: 1.5px;
+        background: root.running && root.tick == 0 ? root.block-color : root.block-color.with-alpha(0.24);
+    }
+    Rectangle {
+        x: parent.width / 2 + 1px;
+        y: 2px;
+        width: (parent.width - 6px) / 2;
+        height: (parent.height - 6px) / 2;
+        border-radius: 1.5px;
+        background: root.running && root.tick == 1 ? root.block-color : root.block-color.with-alpha(0.24);
+    }
+    Rectangle {
+        x: parent.width / 2 + 1px;
+        y: parent.height / 2 + 1px;
+        width: (parent.width - 6px) / 2;
+        height: (parent.height - 6px) / 2;
+        border-radius: 1.5px;
+        background: root.running && root.tick == 2 ? root.block-color : root.block-color.with-alpha(0.24);
+    }
+    Rectangle {
+        x: 2px;
+        y: parent.height / 2 + 1px;
+        width: (parent.width - 6px) / 2;
+        height: (parent.height - 6px) / 2;
+        border-radius: 1.5px;
+        background: root.running && root.tick == 3 ? root.block-color : root.block-color.with-alpha(0.24);
+    }
 }

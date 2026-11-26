@@ -1,4 +1,5 @@
 use std::path::Path;
+use base64::Engine as _;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
@@ -48,6 +49,7 @@ pub struct DbServer {
 }
 
 pub fn init_db(data_dir: &Path) -> Result<Connection, String> {
+    std::fs::create_dir_all(data_dir).map_err(|e| format!("Failed to create db dir: {e}"))?;
     let db_path = data_dir.join("omega.db");
     let conn = Connection::open(&db_path).map_err(|e| format!("Failed to open database: {e}"))?;
     conn.execute_batch(
@@ -79,57 +81,64 @@ pub fn init_db(data_dir: &Path) -> Result<Connection, String> {
            port INTEGER NOT NULL DEFAULT 25565,
            name TEXT NOT NULL DEFAULT '',
            PRIMARY KEY (host, port)
+         );
+         CREATE TABLE IF NOT EXISTS app_kv (
+           key TEXT PRIMARY KEY,
+           value TEXT NOT NULL
          );",
     )
     .map_err(|e| format!("Failed to initialise database schema: {e}"))?;
 
-    let has_favicon = {
-        let mut stmt = conn
-            .prepare("PRAGMA table_info(servers)")
-            .map_err(|e| e.to_string())?;
+    ensure_column(&conn, "servers", "favicon", "TEXT")?;
+    ensure_column(&conn, "instances", "play_time_ms", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_column(&conn, "instances", "last_played_at", "TEXT")?;
+
+    Ok(conn)
+}
+
+fn ensure_column(conn: &Connection, table: &str, column: &str, col_def: &str) -> Result<(), String> {
+    let pragma = format!("PRAGMA table_info({table})");
+    let has_col = {
+        let mut stmt = conn.prepare(&pragma).map_err(|e| e.to_string())?;
         let cols = stmt
             .query_map([], |row| row.get::<_, String>(1))
             .map_err(|e| e.to_string())?;
-        let mut found = false;
-        for col in cols.flatten() {
-            if col == "favicon" {
-                found = true;
-                break;
-            }
-        }
+        let found = cols.flatten().any(|c| c == column);
         found
     };
-    if !has_favicon {
-        let _ = conn.execute("ALTER TABLE servers ADD COLUMN favicon TEXT", []);
+    if !has_col {
+        let alter = format!("ALTER TABLE {table} ADD COLUMN {column} {col_def}");
+        let _ = conn.execute(&alter, []);
     }
+    Ok(())
+}
 
-    let (has_play_time, has_last_played) = {
-        let mut stmt2 = conn
-            .prepare("PRAGMA table_info(instances)")
-            .map_err(|e| e.to_string())?;
-        let inst_cols = stmt2
-            .query_map([], |row| row.get::<_, String>(1))
-            .map_err(|e| e.to_string())?;
-        let mut play_time = false;
-        let mut last_played = false;
-        for col in inst_cols.flatten() {
-            if col == "play_time_ms" {
-                play_time = true;
-            }
-            if col == "last_played_at" {
-                last_played = true;
-            }
-        }
-        (play_time, last_played)
-    };
-    if !has_play_time {
-        let _ = conn.execute("ALTER TABLE instances ADD COLUMN play_time_ms INTEGER NOT NULL DEFAULT 0", []);
+pub fn kv_get(conn: &Connection, key: &str) -> Result<Option<String>, String> {
+    let res = conn.query_row(
+        "SELECT value FROM app_kv WHERE key = ?1",
+        rusqlite::params![key],
+        |row| row.get::<_, String>(0),
+    );
+    match res {
+        Ok(val) => Ok(Some(val)),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+        Err(e) => Err(e.to_string()),
     }
-    if !has_last_played {
-        let _ = conn.execute("ALTER TABLE instances ADD COLUMN last_played_at TEXT", []);
-    }
+}
 
-    Ok(conn)
+pub fn kv_set(conn: &Connection, key: &str, value: &str) -> Result<(), String> {
+    conn.execute(
+        "INSERT OR REPLACE INTO app_kv (key, value) VALUES (?1, ?2)",
+        rusqlite::params![key, value],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn kv_delete(conn: &Connection, key: &str) -> Result<(), String> {
+    conn.execute("DELETE FROM app_kv WHERE key = ?1", rusqlite::params![key])
+        .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 pub fn load_instances(conn: &Connection) -> Result<Vec<DbInstance>, String> {
@@ -175,11 +184,57 @@ pub fn save_instances(conn: &Connection, instances: &[DbInstance]) -> Result<(),
             inst.y,
             inst.icon,
             inst.group_name,
-            inst.play_time_ms,
+            inst.play_time_ms.unwrap_or(0),
             inst.last_played_at
         ])
         .map_err(|e| e.to_string())?;
     }
+    Ok(())
+}
+
+pub fn create_instance(conn: &Connection, inst: &DbInstance) -> Result<(), String> {
+    conn.execute(
+        "INSERT OR REPLACE INTO instances (id, name, mc_version, loader, x, y, icon, group_name, play_time_ms, last_played_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        rusqlite::params![
+            inst.id,
+            inst.name,
+            inst.mc_version,
+            inst.loader,
+            inst.x,
+            inst.y,
+            inst.icon,
+            inst.group_name,
+            inst.play_time_ms.unwrap_or(0),
+            inst.last_played_at
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn save_instance(conn: &Connection, inst: &DbInstance) -> Result<(), String> {
+    create_instance(conn, inst)
+}
+
+pub fn delete_instance(conn: &Connection, id: &str) -> Result<(), String> {
+    conn.execute("DELETE FROM instances WHERE id = ?1", [id])
+        .map_err(|e| e.to_string())?;
+    conn.execute("DELETE FROM installed_mods WHERE instance_id = ?1", [id])
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn add_instance_play_time(
+    conn: &Connection,
+    instance_id: &str,
+    delta_ms: i64,
+    last_played_at: &str,
+) -> Result<(), String> {
+    conn.execute(
+        "UPDATE instances SET play_time_ms = COALESCE(play_time_ms, 0) + ?2, last_played_at = ?3 WHERE id = ?1",
+        rusqlite::params![instance_id, delta_ms.max(0), last_played_at],
+    )
+    .map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -229,30 +284,6 @@ pub fn delete_account(conn: &Connection, name: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub fn create_instance(conn: &Connection, inst: &DbInstance) -> Result<(), String> {
-    conn.execute(
-        "INSERT OR REPLACE INTO instances (id, name, mc_version, loader, x, y, icon, group_name, play_time_ms, last_played_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-        rusqlite::params![
-            inst.id,
-            inst.name,
-            inst.mc_version,
-            inst.loader,
-            inst.x,
-            inst.y,
-            inst.icon,
-            inst.group_name,
-            inst.play_time_ms.unwrap_or(0),
-            inst.last_played_at
-        ],
-    )
-    .map_err(|e| e.to_string())?;
-    Ok(())
-}
-
-pub fn save_instance(conn: &Connection, inst: &DbInstance) -> Result<(), String> {
-    create_instance(conn, inst)
-}
-
 pub fn record_installed_mod(conn: &Connection, rec: &DbModRecord) -> Result<(), String> {
     conn.execute(
         "INSERT OR REPLACE INTO installed_mods (instance_id, mod_id, version, filename) VALUES (?1, ?2, ?3, ?4)",
@@ -262,17 +293,30 @@ pub fn record_installed_mod(conn: &Connection, rec: &DbModRecord) -> Result<(), 
     Ok(())
 }
 
-pub fn delete_instance(conn: &Connection, id: &str) -> Result<(), String> {
-    conn.execute("DELETE FROM instances WHERE id = ?1", [id])
+pub fn list_installed_mods(conn: &Connection, instance_id: &str) -> Result<Vec<DbModRecord>, String> {
+    let mut stmt = conn
+        .prepare("SELECT instance_id, mod_id, version, filename FROM installed_mods WHERE instance_id = ?1")
         .map_err(|e| e.to_string())?;
-    conn.execute("DELETE FROM installed_mods WHERE instance_id = ?1", [id])
+    let rows = stmt
+        .query_map(rusqlite::params![instance_id], |row| {
+            Ok(DbModRecord {
+                instance_id: row.get(0)?,
+                mod_id: row.get(1)?,
+                version: row.get(2)?,
+                filename: row.get(3)?,
+            })
+        })
         .map_err(|e| e.to_string())?;
-    Ok(())
+    let mut records = Vec::new();
+    for row in rows {
+        records.push(row.map_err(|e| e.to_string())?);
+    }
+    Ok(records)
 }
 
 pub fn load_servers(conn: &Connection) -> Result<Vec<DbServer>, String> {
     let mut stmt = conn
-        .prepare("SELECT host, port, name, favicon FROM servers ORDER BY name")
+        .prepare("SELECT host, port, name, favicon FROM servers ORDER BY host")
         .map_err(|e| e.to_string())?;
     let rows = stmt
         .query_map([], |row| {
@@ -291,10 +335,31 @@ pub fn load_servers(conn: &Connection) -> Result<Vec<DbServer>, String> {
     Ok(list)
 }
 
-pub fn add_server(conn: &Connection, srv: &DbServer) -> Result<(), String> {
+pub fn save_server(conn: &Connection, server: &DbServer) -> Result<(), String> {
     conn.execute(
-        "INSERT OR REPLACE INTO servers (host, port, name, favicon) VALUES (?1, ?2, ?3, ?4)",
-        rusqlite::params![srv.host, srv.port, srv.name, srv.favicon],
+        "INSERT INTO servers (host, port, name, favicon) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (host, port) DO UPDATE SET
+           name = excluded.name,
+           favicon = COALESCE(excluded.favicon, servers.favicon)",
+        rusqlite::params![server.host, server.port, server.name, server.favicon],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn add_server(conn: &Connection, srv: &DbServer) -> Result<(), String> {
+    save_server(conn, srv)
+}
+
+pub fn save_server_favicon(
+    conn: &Connection,
+    host: &str,
+    port: u16,
+    favicon: &str,
+) -> Result<(), String> {
+    conn.execute(
+        "UPDATE servers SET favicon = ?3 WHERE host = ?1 AND port = ?2",
+        rusqlite::params![host, port, favicon],
     )
     .map_err(|e| e.to_string())?;
     Ok(())
@@ -307,4 +372,57 @@ pub fn delete_server(conn: &Connection, host: &str, port: u16) -> Result<(), Str
     )
     .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+pub fn save_icon(data_dir: &Path, instance_id: &str, data_url: &str) -> Result<String, String> {
+    let Some((_, base64_part)) = data_url.split_once(',') else {
+        return Err("Invalid data URL".to_string());
+    };
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(base64_part.trim())
+        .map_err(|e| format!("Invalid icon data: {e}"))?;
+    let safe_id = crate::validate::sanitize_id(instance_id);
+    let icons_dir = data_dir.join("icons");
+    std::fs::create_dir_all(&icons_dir).map_err(|e| e.to_string())?;
+    let icon_path = icons_dir.join(format!("{safe_id}.png"));
+    std::fs::write(&icon_path, bytes).map_err(|e| e.to_string())?;
+    Ok(icon_path.to_string_lossy().to_string())
+}
+
+pub fn optimize_db(conn: &Connection) -> Result<String, String> {
+    conn.execute_batch(
+        "PRAGMA optimize;
+         PRAGMA wal_checkpoint(TRUNCATE);
+         VACUUM;
+         PRAGMA shrink_memory;",
+    )
+    .map_err(|e| format!("Database optimization error: {e}"))?;
+    Ok("База данных успешно дефрагментирована и сжата".to_string())
+}
+
+pub fn get_db_size(data_dir: &Path) -> u64 {
+    let mut total: u64 = 0;
+    for name in ["omega.db", "omega.db-wal"] {
+        if let Ok(meta) = data_dir.join(name).metadata() {
+            total += meta.len();
+        }
+    }
+    total
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kv_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("omega_db_test_{}", std::process::id()));
+        let conn = init_db(&dir).unwrap();
+        assert_eq!(kv_get(&conn, "lang").unwrap(), None);
+        kv_set(&conn, "lang", "uk").unwrap();
+        assert_eq!(kv_get(&conn, "lang").unwrap().as_deref(), Some("uk"));
+        kv_delete(&conn, "lang").unwrap();
+        assert_eq!(kv_get(&conn, "lang").unwrap(), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

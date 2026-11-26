@@ -1,0 +1,184 @@
+// Shared Slint theme, localization, HUD state, and action bindings matching master.
+
+import "../assets/fonts/Exo2-Variable.ttf";
+import "../assets/fonts/Unbounded-Variable.ttf";
+import "../assets/fonts/Tektur-Variable.ttf";
+
+export struct AccountEntry {
+    id: string,
+    name: string,
+    acc-type: string, // "microsoft" | "ely" | "offline"
+    avatar: image,
+    selected: bool,
+}
+
+export struct DockShortcutEntry {
+    id: string,
+    name: string,
+    icon: string,
+    selected: bool,
+}
+
+export global Theme {
+    in-out property <string> font-ui: "Exo 2";
+    in-out property <string> font-display: "Unbounded";
+
+    // Core dark obsidian & graphite palette (zero neon)
+    in-out property <color> bg-deep: #06090f;
+    in-out property <color> panel-bg: #0d111af0;
+    in-out property <color> panel-border: #ffffff1f;
+    in-out property <color> card-bg: #0e1118;
+    in-out property <color> card-border: #ffffff18;
+    in-out property <color> surface-btn: #161b25;
+    in-out property <color> surface-btn-hover: #212938;
+    in-out property <color> surface-active: #252f42;
+    in-out property <color> text-primary: #f2f4f8;
+    in-out property <color> text-muted: #8b95a5;
+    in-out property <color> accent-violet: #9b5cff;
+    in-out property <color> danger-red: #b3423f;
+
+    // Button shape preset radius (Tactical=11px, Cyber=4px, Rounded=18px, Chamfer=7px)
+    in-out property <length> button-radius: 11px;
+
+    // Customizer theme overrides for TopBar
+    in-out property <bool> topbar-custom-enabled: false;
+    in-out property <color> topbar-bg: #0d111a;
+    in-out property <color> topbar-border: #ffffff1f;
+    in-out property <color> topbar-btn-bg: #161b25;
+    in-out property <color> topbar-btn-hover: #212938;
+    in-out property <color> topbar-btn-active: #252f42;
+    in-out property <color> topbar-btn-border: #ffffff26;
+    in-out property <color> topbar-accent: #9b5cff;
+    in-out property <image> topbar-baked-pattern;
+
+    // Customizer theme overrides for screens / catalog
+    in-out property <bool> catalog-custom-enabled: false;
+    in-out property <color> catalog-bg: #0e1118;
+    in-out property <color> catalog-card-bg: #121722;
+    in-out property <color> catalog-border: #ffffff1a;
+}
+
+export global I18n {
+    in-out property <string> lang-code: "ru";
+    in-out property <string> home-tooltip: "Главная";
+    in-out property <string> settings-tooltip: "Настройки";
+    in-out property <string> catalog-tooltip: "Каталог";
+    in-out property <string> instances-tooltip: "Сборки";
+    in-out property <string> servers-tooltip: "Серверы";
+    in-out property <string> store-tooltip: "Магазин Omega";
+    in-out property <string> console-tooltip: "Консоль";
+    in-out property <string> friends-tooltip: "Друзья";
+    in-out property <string> accounts-tooltip: "Аккаунты";
+    in-out property <string> sound-on: "Включить звук";
+    in-out property <string> sound-off: "Выключить звук";
+    in-out property <string> play-btn: "ИГРАТЬ";
+    in-out property <string> stop-btn: "СТОП";
+    in-out property <string> launching-btn: "ЗАПУСК...";
+    in-out property <string> change-version-tip: "Сменить версию";
+    in-out property <string> minutes-short: "мин";
+    in-out property <string> back-btn: "← Назад";
+
+    in-out property <string> my-accounts: "МОИ АККАУНТЫ";
+    in-out property <string> offline-account: "Офлайн профиль";
+    in-out property <string> login-microsoft: "Войти через Microsoft";
+    in-out property <string> login-ely: "Войти в Ely.by";
+    in-out property <string> authorizing: "Авторизация...";
+    in-out property <string> add-offline: "Офлайн вход";
+    in-out property <string> enter-nickname: "Введите никнейм...";
+    in-out property <string> cancel: "Отмена";
+    in-out property <string> nick-validation-err: "От 3 до 16 символов";
+    in-out property <string> omega-network-account: "Аккаунт Omega";
+    in-out property <string> omega-sign-in: "Войти в Omega (Друзья)";
+    in-out property <string> guest-label: "Гость";
+}
+
+export global HudState {
+    in-out property <string> active-screen: "home";
+    in-out property <bool> is-modal-open: false;
+
+    // Active account & popover dropdown state
+    in-out property <string> active-account: "ApRoGG";
+    in-out property <string> active-account-type: "offline";
+    in-out property <image> active-skin-head;
+    in-out property <bool> omega-logged-in: false;
+    in-out property <string> omega-username: "";
+    in-out property <string> omega-friend-code: "";
+
+    in-out property <[AccountEntry]> accounts: [];
+    in-out property <bool> account-dropdown-open: false;
+    in-out property <bool> ms-auth-busy: false;
+    in-out property <bool> offline-add-open: false;
+    in-out property <string> offline-input: "";
+    in-out property <string> offline-error: "";
+
+    // Shortcuts & TopBar / BottomBar layout configuration
+    in-out property <[DockShortcutEntry]> shortcuts: [];
+    in-out property <int> friends-online-count: 0;
+    in-out property <[string]> topbar-layout: [
+        "profile", "divider_profile", "play", "settings", "modrinth",
+        "instances", "servers", "store", "console",
+        "divider_shortcuts", "shortcuts", "divider_friends", "friends", "chevron"
+    ];
+    in-out property <[string]> bottombar-layout: [
+        "instance_icon", "instance_title", "instance_tags", "play_button"
+    ];
+    in-out property <string> bottombar-alignment: "center"; // "center" | "left" | "right" | "space-between"
+
+    // Active Instance & launch state
+    in-out property <string> active-instance-id: "inst_1";
+    in-out property <string> active-instance-name: "Vanilla 1.21.4";
+    in-out property <string> active-instance-loader: "Vanilla";
+    in-out property <string> active-instance-version: "1.21.4";
+    in-out property <string> active-instance-icon: "diamond_sword";
+    in-out property <int> active-instance-playtime: 0;
+    in-out property <bool> game-running: false;
+    in-out property <bool> game-launching: false;
+    in-out property <string> launch-status: "";
+    in-out property <bool> sound-muted: false;
+
+    // Atmosphere (wallpaper + blurred screen backdrop + tint overlay)
+    in-out property <image> bg-image;
+    in-out property <image> bg-blurred-image;
+    in-out property <color> bg-tint-color: #1c2838;
+    in-out property <float> bg-tint-alpha: 0.0;
+
+    // Stage 3D tight-sprite bounds, contact shadow, and cursor feedback
+    in-out property <image> stage-char-image;
+    in-out property <length> stage-char-x: 450px;
+    in-out property <length> stage-char-y: 330px;
+    in-out property <length> stage-char-w: 240px;
+    in-out property <length> stage-char-h: 310px;
+    in-out property <length> stage-shadow-x: 525px;
+    in-out property <length> stage-shadow-y: 620px;
+    in-out property <length> stage-shadow-w: 92px;
+    in-out property <float> stage-shadow-opacity: 0.52;
+    in-out property <bool> stage-cursor-hover: false;
+    in-out property <bool> stage-cursor-grabbing: false;
+
+    // Toast notification
+    in-out property <bool> toast-visible: false;
+    in-out property <string> toast-message: "";
+    in-out property <bool> toast-is-error: false;
+}
+
+export global HudActions {
+    callback navigate(string);
+    callback toggle-play();
+    callback stop-game();
+    callback open-instance-picker();
+    callback select-shortcut(string);
+    callback select-account(int);
+    callback delete-account(int);
+    callback login-microsoft();
+    callback login-ely();
+    callback create-offline-account(string);
+    callback open-omega-login();
+    callback toggle-mute();
+    callback open-github();
+    callback toggle-account-dropdown();
+    callback close-overlays();
+    callback dismiss-toast();
+    callback stage-pointer-move(float, float, float, float);
+    callback stage-pointer-down(float, float, float, float);
+    callback stage-pointer-up(float, float, float, float);
+}

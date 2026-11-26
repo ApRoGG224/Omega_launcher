@@ -1,0 +1,211 @@
+// Console Screen: Channel/Level Filters, Log Search, Line Numbers, Copy, Export, Open Logs, Kill Process.
+import { ScrollView } from "std-widgets.slint";
+import { Theme, I18n, HudState } from "../globals.slint";
+import { ObsidianButton } from "../components.slint";
+
+export struct ConsoleLogLine {
+    line-num: int,
+    level: string,   // "INFO" | "WARN" | "ERROR" | "AUTH"
+    channel: string, // "GAME" | "LAUNCHER"
+    message: string,
+}
+
+export global ConsoleState {
+    in-out property <string> active-filter: "ALL"; // "ALL"|"GAME"|"LAUNCHER"|"INFO"|"WARN"|"ERROR"
+    in-out property <string> search-query: "";
+    in-out property <bool> show-line-numbers: true;
+    in-out property <bool> auto-scroll: true;
+    in-out property <int> game-pid: 0;
+    in-out property <string> elapsed-text: "00:00:00";
+    in-out property <[ConsoleLogLine]> visible-lines: [];
+    in-out property <int> total-count: 0;
+    in-out property <int> warn-count: 0;
+    in-out property <int> error-count: 0;
+}
+
+export global ConsoleActions {
+    callback set-filter(string);
+    callback set-search(string);
+    callback copy-logs();
+    callback export-logs();
+    callback open-logs-folder();
+    callback clear-logs();
+    callback kill-game();
+}
+
+export component ConsoleScreenView inherits Rectangle {
+    background: transparent;
+
+    VerticalLayout {
+        spacing: 10px;
+        padding: 4px;
+
+        // Top Filter Chips + Process Pill + Action Toolbar
+        HorizontalLayout {
+            alignment: space-between;
+            spacing: 8px;
+
+            HorizontalLayout {
+                spacing: 6px;
+                for f in ["ALL", "GAME", "LAUNCHER", "INFO", "WARN", "ERROR"] : ObsidianButton {
+                    height: 32px;
+                    width: f == "LAUNCHER" ? 96px : (f == "ERROR" ? 84px : 72px);
+                    font-size: 11px;
+                    text: f == "ALL" ? ("ALL (" + ConsoleState.total-count + ")")
+                        : (f == "WARN" ? ("WARN (" + ConsoleState.warn-count + ")")
+                        : (f == "ERROR" ? ("ERR (" + ConsoleState.error-count + ")") : f));
+                    active: ConsoleState.active-filter == f;
+                    clicked => { ConsoleActions.set-filter(f); }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 6px;
+                Rectangle {
+                    height: 32px;
+                    width: pid-lbl.preferred-width + 20px;
+                    border-radius: 8px;
+                    background: HudState.game-running ? #10b98122 : #121722;
+                    border-width: 1px;
+                    border-color: HudState.game-running ? #10b98166 : #ffffff18;
+
+                    pid-lbl := Text {
+                        text: HudState.game-running
+                            ? ("PID " + ConsoleState.game-pid + " · " + ConsoleState.elapsed-text)
+                            : "Idle";
+                        color: HudState.game-running ? #34d399 : #94a3b8;
+                        font-size: 11px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+                if HudState.game-running : ObsidianButton {
+                    width: 110px;
+                    height: 32px;
+                    danger: true;
+                    text: "Убить";
+                    clicked => { ConsoleActions.kill-game(); }
+                }
+            }
+        }
+
+        // Search + LineNumbers + Copy/Export/Folder/Clear Row
+        HorizontalLayout {
+            spacing: 8px;
+
+            Rectangle {
+                horizontal-stretch: 1;
+                height: 34px;
+                border-radius: 8px;
+                background: #070a0f;
+                border-width: 1px;
+                border-color: #ffffff20;
+                TextInput {
+                    x: 10px;
+                    width: parent.width - 20px;
+                    height: 34px;
+                    text <=> ConsoleState.search-query;
+                    color: #ffffff;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                    edited => { ConsoleActions.set-search(ConsoleState.search-query); }
+                }
+                if ConsoleState.search-query == "" : Text {
+                    x: 10px;
+                    width: parent.width - 20px;
+                    height: 34px;
+                    text: "Фильтр по тексту лога...";
+                    color: #64748b;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+            }
+
+            ObsidianButton {
+                width: 96px;
+                height: 34px;
+                font-size: 11.5px;
+                text: "# Номера";
+                active: ConsoleState.show-line-numbers;
+                clicked => { ConsoleState.show-line-numbers = !ConsoleState.show-line-numbers; }
+            }
+            ObsidianButton {
+                width: 96px;
+                height: 34px;
+                font-size: 11.5px;
+                text: "Копировать";
+                clicked => { ConsoleActions.copy-logs(); }
+            }
+            ObsidianButton {
+                width: 96px;
+                height: 34px;
+                font-size: 11.5px;
+                text: "Экспорт";
+                clicked => { ConsoleActions.export-logs(); }
+            }
+            ObsidianButton {
+                width: 88px;
+                height: 34px;
+                font-size: 11.5px;
+                text: "Папка";
+                clicked => { ConsoleActions.open-logs-folder(); }
+            }
+            ObsidianButton {
+                width: 90px;
+                height: 34px;
+                font-size: 11.5px;
+                danger: true;
+                text: "Очистить";
+                clicked => { ConsoleActions.clear-logs(); }
+            }
+        }
+
+        // Terminal Output Viewport
+        Rectangle {
+            vertical-stretch: 1;
+            border-radius: 12px;
+            background: #05070cf2;
+            border-width: 1px;
+            border-color: #ffffff1a;
+
+            ScrollView {
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 3px;
+
+                    for row in ConsoleState.visible-lines : HorizontalLayout {
+                        spacing: 8px;
+                        if ConsoleState.show-line-numbers : Text {
+                            width: 36px;
+                            text: row.line-num;
+                            color: #475569;
+                            font-family: "monospace";
+                            font-size: 11px;
+                            horizontal-alignment: right;
+                        }
+                        Text {
+                            width: 44px;
+                            text: "[" + row.level + "]";
+                            color: row.level == "ERROR" ? #f87171
+                                 : (row.level == "WARN" ? #fbbf24
+                                 : (row.level == "AUTH" ? #38bdf8 : #34d399));
+                            font-family: "monospace";
+                            font-size: 11px;
+                            font-weight: 700;
+                        }
+                        Text {
+                            horizontal-stretch: 1;
+                            text: row.message;
+                            color: row.level == "ERROR" ? #fecaca
+                                 : (row.level == "WARN" ? #fde68a : #e2e8f0);
+                            font-family: "monospace";
+                            font-size: 11.5px;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

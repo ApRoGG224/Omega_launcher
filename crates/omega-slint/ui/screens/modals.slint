@@ -1,0 +1,1342 @@
+// Overlay Modals: CreateInstance (with 923+ Versions), ImportArchive, InstanceEditor, CartQueue, OmegaLogin, DeviceCode.
+import { ScrollView } from "std-widgets.slint";
+import { Theme, I18n, HudState } from "../globals.slint";
+import { ObsidianButton, InstanceIconBadge, PixelSpinner } from "../components.slint";
+import { InstancesState, InstancesActions } from "instances.slint";
+import { CatalogState, CatalogActions } from "modrinth.slint";
+
+export global ModalState {
+    // Omega Network Account Login / SignUp Modal
+    in-out property <bool> omega-login-open: false;
+    in-out property <bool> omega-is-signup: false;
+    in-out property <string> omega-email: "";
+    in-out property <string> omega-password: "";
+    in-out property <string> omega-username: "";
+    in-out property <bool> omega-busy: false;
+    in-out property <string> omega-error: "";
+
+    // Microsoft Device Code Modal
+    in-out property <bool> device-modal-open: false;
+    in-out property <string> device-user-code: "";
+    in-out property <string> device-verify-url: "https://login.live.com/oauth20_remoteconnect.srf";
+    in-out property <string> device-status: "";
+}
+
+export global ModalActions {
+    callback close-omega-login();
+    callback submit-omega-auth();
+    callback copy-and-open-device-url();
+    callback cancel-device-flow();
+}
+
+component ModalShell inherits Rectangle {
+    in property <length> dialog-width: 560px;
+    in property <length> dialog-height: 440px;
+    callback backdrop-clicked;
+
+    width: 100%;
+    height: 100%;
+    background: #04060ac4;
+
+    TouchArea {
+        clicked => { root.backdrop-clicked(); }
+    }
+
+    Rectangle {
+        width: Math.min(root.dialog-width, parent.width - 40px);
+        height: Math.min(root.dialog-height, parent.height - 40px);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 14px;
+        background: #0d1117fa;
+        border-width: 1px;
+        border-color: #ffffff24;
+
+        // Swallow inner clicks
+        TouchArea {}
+
+        @children
+    }
+}
+
+export component CreateInstanceModal inherits ModalShell {
+    dialog-width: 720px;
+    dialog-height: 600px;
+    backdrop-clicked => { InstancesActions.close-create-modal(); }
+
+    VerticalLayout {
+        padding: 20px;
+        spacing: 14px;
+
+        HorizontalLayout {
+            alignment: space-between;
+            Text {
+                text: "Создать сборку Minecraft";
+                color: #ffffff;
+                font-family: Theme.font-ui;
+                font-size: 17px;
+                font-weight: 800;
+            }
+            ObsidianButton {
+                width: 32px;
+                height: 32px;
+                text: "✕";
+                clicked => { InstancesActions.close-create-modal(); }
+            }
+        }
+
+        // Name & 9 Official Pixel Icons
+        HorizontalLayout {
+            spacing: 12px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 6px;
+                Text {
+                    text: "Название:";
+                    color: #94a3b8;
+                    font-family: Theme.font-ui;
+                    font-size: 12px;
+                    font-weight: 700;
+                }
+                Rectangle {
+                    height: 38px;
+                    border-radius: 9px;
+                    background: #070a0f;
+                    border-width: 1px;
+                    border-color: #ffffff22;
+                    TextInput {
+                        x: 10px;
+                        width: parent.width - 20px;
+                        height: 38px;
+                        text <=> InstancesState.create-name;
+                        color: #ffffff;
+                        font-family: Theme.font-ui;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            VerticalLayout {
+                spacing: 6px;
+                Text {
+                    text: "Иконка:";
+                    color: #94a3b8;
+                    font-family: Theme.font-ui;
+                    font-size: 12px;
+                    font-weight: 700;
+                }
+                HorizontalLayout {
+                    spacing: 5px;
+                    for ic in [
+                        "diamond_sword", "diamond_pickaxe", "obsidian",
+                        "end_crystal", "totem_of_undying", "golden_apple",
+                        "ender_pearl", "tnt", "netherite_sword"
+                    ] : Rectangle {
+                        width: 36px;
+                        height: 36px;
+                        InstanceIconBadge {
+                            width: 36px;
+                            height: 36px;
+                            icon-id: ic;
+                            selected: InstancesState.create-icon == ic;
+                            icon-size: 22px;
+                            corner-radius: 8px;
+                        }
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { InstancesState.create-icon = ic; }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Loader + RAM Slider
+        HorizontalLayout {
+            spacing: 16px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 6px;
+                Text {
+                    text: "Модлоадер:";
+                    color: #94a3b8;
+                    font-family: Theme.font-ui;
+                    font-size: 12px;
+                    font-weight: 700;
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    for ld in ["Vanilla", "Fabric", "Forge", "NeoForge", "Quilt"] : ObsidianButton {
+                        horizontal-stretch: 1;
+                        height: 34px;
+                        text: ld;
+                        active: InstancesState.create-loader == ld;
+                        clicked => { InstancesState.create-loader = ld; }
+                    }
+                }
+            }
+
+            VerticalLayout {
+                width: 180px;
+                spacing: 6px;
+                Text {
+                    text: "RAM: " + InstancesState.create-ram-gb + " GB";
+                    color: #94a3b8;
+                    font-family: Theme.font-ui;
+                    font-size: 12px;
+                    font-weight: 700;
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    ObsidianButton {
+                        width: 36px;
+                        height: 34px;
+                        text: "-";
+                        clicked => {
+                            if (InstancesState.create-ram-gb > 1) {
+                                InstancesState.create-ram-gb -= 1;
+                            }
+                        }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        height: 34px;
+                        border-radius: 8px;
+                        background: #141a26;
+                        Text {
+                            text: InstancesState.create-ram-gb + " GB";
+                            color: #ffffff;
+                            font-family: Theme.font-ui;
+                            font-size: 13px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                    ObsidianButton {
+                        width: 36px;
+                        height: 34px;
+                        text: "+";
+                        clicked => {
+                            if (InstancesState.create-ram-gb < 16) {
+                                InstancesState.create-ram-gb += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Version Tabs (Popular / Releases / Snapshots / Beta & Alpha) + Search
+        HorizontalLayout {
+            spacing: 8px;
+            ObsidianButton {
+                horizontal-stretch: 1;
+                height: 32px;
+                font-size: 11.5px;
+                text: "⭐ Популярные";
+                active: InstancesState.version-tab == "popular";
+                clicked => { InstancesActions.switch-version-tab("popular"); }
+            }
+            ObsidianButton {
+                horizontal-stretch: 1;
+                height: 32px;
+                font-size: 11.5px;
+                text: "Релизы (" + InstancesState.releases-count + ")";
+                active: InstancesState.version-tab == "releases";
+                clicked => { InstancesActions.switch-version-tab("releases"); }
+            }
+            ObsidianButton {
+                horizontal-stretch: 1;
+                height: 32px;
+                font-size: 11.5px;
+                text: "Снапшоты (" + InstancesState.snapshots-count + ")";
+                active: InstancesState.version-tab == "snapshots";
+                clicked => { InstancesActions.switch-version-tab("snapshots"); }
+            }
+            ObsidianButton {
+                horizontal-stretch: 1;
+                height: 32px;
+                font-size: 11.5px;
+                text: "Beta/Alpha (" + InstancesState.legacy-count + ")";
+                active: InstancesState.version-tab == "legacy";
+                clicked => { InstancesActions.switch-version-tab("legacy"); }
+            }
+        }
+
+        Rectangle {
+            height: 34px;
+            border-radius: 8px;
+            background: #070a0f;
+            border-width: 1px;
+            border-color: #ffffff1f;
+            TextInput {
+                x: 10px;
+                width: parent.width - 20px;
+                height: 34px;
+                text <=> InstancesState.version-search;
+                color: #ffffff;
+                font-family: Theme.font-ui;
+                font-size: 12.5px;
+                vertical-alignment: center;
+                edited => { InstancesActions.search-versions(InstancesState.version-search); }
+            }
+            if InstancesState.version-search == "" : Text {
+                x: 10px;
+                width: parent.width - 20px;
+                height: 34px;
+                text: "Фильтр версий (например 1.20.1, 1.8.9, 25w...)";
+                color: #64748b;
+                font-family: Theme.font-ui;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+        }
+
+        // Scrollable Version List with Tag Badges
+        ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                spacing: 5px;
+                for ver in InstancesState.visible-versions : Rectangle {
+                    height: 38px;
+                    border-radius: 8px;
+                    background: InstancesState.create-version == ver.id ? #9b5cff29 : (vt.has-hover ? #192233 : #111622);
+                    border-width: 1px;
+                    border-color: InstancesState.create-version == ver.id ? #9b5cffb0 : #ffffff14;
+
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        alignment: space-between;
+
+                        Text {
+                            text: ver.id;
+                            color: #ffffff;
+                            font-family: Theme.font-ui;
+                            font-size: 13px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+
+                        if ver.tag != "" : Rectangle {
+                            height: 22px;
+                            y: 8px;
+                            width: vtag.preferred-width + 16px;
+                            border-radius: 6px;
+                            background: ver.tag-tone == "emerald" ? #10b98129
+                                      : ver.tag-tone == "violet" ? #9b5cff29
+                                      : ver.tag-tone == "amber" ? #f59e0b29 : #ffffff17;
+                            vtag := Text {
+                                text: ver.tag;
+                                color: ver.tag-tone == "emerald" ? #34d399
+                                     : ver.tag-tone == "violet" ? #c4b5fd
+                                     : ver.tag-tone == "amber" ? #fbbf24 : #cbd5e1;
+                                font-family: Theme.font-ui;
+                                font-size: 10px;
+                                font-weight: 700;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    vt := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { InstancesState.create-version = ver.id; }
+                    }
+                }
+
+                if InstancesState.visible-versions.length < InstancesState.total-filtered-versions : ObsidianButton {
+                    height: 32px;
+                    text: "Показать ещё (" + (InstancesState.total-filtered-versions - InstancesState.visible-versions.length) + ")";
+                    clicked => { InstancesActions.show-more-versions(); }
+                }
+            }
+        }
+
+        // Footer Submit
+        HorizontalLayout {
+            alignment: space-between;
+            Text {
+                text: "Выбрано: " + InstancesState.create-loader + " " + InstancesState.create-version;
+                color: #c4b5fd;
+                font-family: Theme.font-ui;
+                font-size: 12.5px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                ObsidianButton {
+                    width: 110px;
+                    text: I18n.cancel;
+                    clicked => { InstancesActions.close-create-modal(); }
+                }
+                ObsidianButton {
+                    width: 160px;
+                    primary: true;
+                    text: "Создать сборку";
+                    clicked => { InstancesActions.submit-create-instance(); }
+                }
+            }
+        }
+    }
+}
+
+export component ImportArchiveModal inherits ModalShell {
+    dialog-width: 540px;
+    dialog-height: 390px;
+    backdrop-clicked => { InstancesActions.close-import-modal(); }
+
+    VerticalLayout {
+        padding: 20px;
+        spacing: 14px;
+
+        HorizontalLayout {
+            alignment: space-between;
+            Text {
+                text: "Импорт архива (.mrpack / .zip / Prism)";
+                color: #ffffff;
+                font-family: Theme.font-ui;
+                font-size: 16px;
+                font-weight: 800;
+            }
+            ObsidianButton {
+                width: 32px;
+                height: 32px;
+                text: "✕";
+                clicked => { InstancesActions.close-import-modal(); }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            Rectangle {
+                horizontal-stretch: 1;
+                height: 38px;
+                border-radius: 9px;
+                background: #070a0f;
+                border-width: 1px;
+                border-color: #ffffff22;
+                TextInput {
+                    x: 10px;
+                    width: parent.width - 20px;
+                    height: 38px;
+                    text <=> InstancesState.import-path;
+                    color: #ffffff;
+                    font-family: Theme.font-ui;
+                    font-size: 12.5px;
+                    vertical-alignment: center;
+                    accepted => { InstancesActions.inspect-import-path(InstancesState.import-path); }
+                }
+                if InstancesState.import-path == "" : Text {
+                    x: 10px;
+                    width: parent.width - 20px;
+                    height: 38px;
+                    text: "/путь/к/архиву.mrpack или .zip";
+                    color: #64748b;
+                    font-family: Theme.font-ui;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+            }
+            ObsidianButton {
+                width: 126px;
+                height: 38px;
+                text: "Выбрать файл";
+                clicked => { InstancesActions.pick-import-file(); }
+            }
+        }
+
+        if InstancesState.import-error != "" : Text {
+            text: InstancesState.import-error;
+            color: #f87171;
+            font-family: Theme.font-ui;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+
+        Rectangle {
+            vertical-stretch: 1;
+            border-radius: 10px;
+            background: #101622;
+            border-width: 1px;
+            border-color: #ffffff18;
+
+            if InstancesState.import-inspecting : VerticalLayout {
+                alignment: center;
+                spacing: 10px;
+                PixelSpinner {
+                    size: 28px;
+                    x: (parent.width - self.width) / 2;
+                }
+                Text {
+                    text: "Анализ архива...";
+                    color: #94a3b8;
+                    font-family: Theme.font-ui;
+                    font-size: 13px;
+                    horizontal-alignment: center;
+                }
+            }
+
+            if !InstancesState.import-inspecting && InstancesState.import-has-summary : HorizontalLayout {
+                padding: 16px;
+                spacing: 14px;
+                InstanceIconBadge {
+                    width: 56px;
+                    height: 56px;
+                    icon-id: InstancesState.import-icon;
+                    icon-size: 32px;
+                    corner-radius: 12px;
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 5px;
+                    alignment: center;
+                    Text {
+                        text: InstancesState.import-summary-name;
+                        color: #ffffff;
+                        font-family: Theme.font-ui;
+                        font-size: 15px;
+                        font-weight: 800;
+                    }
+                    Text {
+                        text: InstancesState.import-summary-format + " · " + InstancesState.import-summary-loader + " " + InstancesState.import-summary-version;
+                        color: #c4b5fd;
+                        font-family: Theme.font-ui;
+                        font-size: 12.5px;
+                        font-weight: 600;
+                    }
+                    Text {
+                        text: "Модов / файлов: " + InstancesState.import-summary-files;
+                        color: #94a3b8;
+                        font-family: Theme.font-ui;
+                        font-size: 11.5px;
+                    }
+                }
+            }
+
+            if !InstancesState.import-inspecting && !InstancesState.import-has-summary : Text {
+                text: "Укажите путь или выберите .mrpack / CurseForge .zip / Prism архив.";
+                color: #64748b;
+                font-family: Theme.font-ui;
+                font-size: 12.5px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            ObsidianButton {
+                width: 110px;
+                text: I18n.cancel;
+                enabled: !InstancesState.import-busy;
+                clicked => { InstancesActions.close-import-modal(); }
+            }
+            ObsidianButton {
+                width: 150px;
+                primary: true;
+                text: InstancesState.import-busy ? "Импорт..." : "Импортировать";
+                enabled: InstancesState.import-has-summary && !InstancesState.import-busy;
+                clicked => { InstancesActions.confirm-import(); }
+            }
+        }
+    }
+}
+
+export component InstanceEditorModal inherits ModalShell {
+    dialog-width: 820px;
+    dialog-height: 590px;
+    backdrop-clicked => { InstancesActions.close-editor(); }
+
+    VerticalLayout {
+        padding: 18px;
+        spacing: 12px;
+
+        // Modal Header
+        HorizontalLayout {
+            alignment: space-between;
+            HorizontalLayout {
+                spacing: 10px;
+                InstanceIconBadge {
+                    width: 38px;
+                    height: 38px;
+                    icon-id: InstancesState.editor-instance-icon;
+                    icon-size: 22px;
+                    corner-radius: 8px;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Text {
+                        text: InstancesState.editor-instance-name;
+                        color: #ffffff;
+                        font-family: Theme.font-ui;
+                        font-size: 16px;
+                        font-weight: 800;
+                    }
+                    Text {
+                        text: InstancesState.editor-instance-loader + " " + InstancesState.editor-instance-version;
+                        color: #94a3b8;
+                        font-family: Theme.font-ui;
+                        font-size: 11.5px;
+                    }
+                }
+            }
+            ObsidianButton {
+                width: 32px;
+                height: 32px;
+                text: "✕";
+                clicked => { InstancesActions.close-editor(); }
+            }
+        }
+
+        // 8 Editor Tabs
+        HorizontalLayout {
+            spacing: 6px;
+            for tab-pair in [
+                { id: "mods", label: "Моды" },
+                { id: "resourcepacks", label: "Ресурсы" },
+                { id: "shaderpacks", label: "Шейдеры" },
+                { id: "worlds", label: "Миры" },
+                { id: "screenshots", label: "Скрины" },
+                { id: "notes", label: "Заметки" },
+                { id: "logs", label: "Логи" },
+                { id: "config", label: "Конфиг" }
+            ] : ObsidianButton {
+                horizontal-stretch: 1;
+                height: 32px;
+                font-size: 11.5px;
+                text: tab-pair.label;
+                active: InstancesState.editor-tab == tab-pair.id;
+                clicked => { InstancesActions.switch-editor-tab(tab-pair.id); }
+            }
+        }
+
+        // Content Area per Tab
+        if InstancesState.editor-tab == "mods" || InstancesState.editor-tab == "resourcepacks" || InstancesState.editor-tab == "shaderpacks" : VerticalLayout {
+            vertical-stretch: 1;
+            spacing: 8px;
+
+            HorizontalLayout {
+                alignment: space-between;
+                Text {
+                    text: InstancesState.editor-tab == "mods" ? ("Моды: " + InstancesState.editor-mods.length)
+                        : (InstancesState.editor-tab == "resourcepacks" ? ("Ресурс-паки: " + InstancesState.editor-resourcepacks.length)
+                        : ("Шейдеры: " + InstancesState.editor-shaderpacks.length));
+                    color: #94a3b8;
+                    font-family: Theme.font-ui;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    ObsidianButton {
+                        width: 140px;
+                        height: 30px;
+                        font-size: 11.5px;
+                        text: "Открыть папку";
+                        clicked => { InstancesActions.open-editor-subfolder(InstancesState.editor-tab); }
+                    }
+                    ObsidianButton {
+                        width: 130px;
+                        height: 30px;
+                        font-size: 11.5px;
+                        primary: true;
+                        text: "+ Добавить файл";
+                        clicked => { InstancesActions.add-editor-file(InstancesState.editor-tab); }
+                    }
+                }
+            }
+
+            ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    spacing: 6px;
+                    for row[idx] in (InstancesState.editor-tab == "mods" ? InstancesState.editor-mods
+                        : (InstancesState.editor-tab == "resourcepacks" ? InstancesState.editor-resourcepacks
+                        : InstancesState.editor-shaderpacks)) : Rectangle {
+                        height: 44px;
+                        border-radius: 9px;
+                        background: row.enabled ? #121926 : #0b0e14;
+                        border-width: 1px;
+                        border-color: row.enabled ? #ffffff1a : #ffffff0d;
+
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 10px;
+                            spacing: 10px;
+                            Text {
+                                horizontal-stretch: 1;
+                                text: row.name;
+                                color: row.enabled ? #f8fafc : #64748b;
+                                font-family: Theme.font-ui;
+                                font-size: 12.5px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: row.size-text;
+                                color: #94a3b8;
+                                font-family: Theme.font-ui;
+                                font-size: 11px;
+                                vertical-alignment: center;
+                            }
+                            ObsidianButton {
+                                width: 82px;
+                                height: 28px;
+                                y: 8px;
+                                font-size: 11px;
+                                text: row.enabled ? "Вкл" : "Выкл";
+                                active: row.enabled;
+                                clicked => { InstancesActions.toggle-editor-item(InstancesState.editor-tab, idx); }
+                            }
+                            ObsidianButton {
+                                width: 32px;
+                                height: 28px;
+                                y: 8px;
+                                danger: true;
+                                text: "✕";
+                                clicked => { InstancesActions.delete-editor-item(InstancesState.editor-tab, idx); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if InstancesState.editor-tab == "worlds" : ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                spacing: 8px;
+                for w[idx] in InstancesState.editor-worlds : Rectangle {
+                    height: 52px;
+                    border-radius: 9px;
+                    background: #121926;
+                    border-width: 1px;
+                    border-color: #ffffff1a;
+                    HorizontalLayout {
+                        padding: 10px;
+                        spacing: 10px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            Text {
+                                text: w.display-name;
+                                color: #ffffff;
+                                font-family: Theme.font-ui;
+                                font-size: 13px;
+                                font-weight: 700;
+                            }
+                            Text {
+                                text: w.game-mode + " · " + w.size-text;
+                                color: #94a3b8;
+                                font-family: Theme.font-ui;
+                                font-size: 11px;
+                            }
+                        }
+                        ObsidianButton {
+                            width: 82px;
+                            height: 30px;
+                            danger: true;
+                            text: "Удалить";
+                            clicked => { InstancesActions.delete-editor-item("worlds", idx); }
+                        }
+                    }
+                }
+            }
+        }
+
+        if InstancesState.editor-tab == "screenshots" : ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                spacing: 10px;
+                for r-idx in Math.ceil(InstancesState.editor-screenshots.length / 3) : HorizontalLayout {
+                    spacing: 10px;
+                    for c-idx in 3 : Rectangle {
+                        property <int> sidx: r-idx * 3 + c-idx;
+                        horizontal-stretch: 1;
+                        height: 140px;
+                        border-radius: 9px;
+                        background: sidx < InstancesState.editor-screenshots.length ? #101520 : transparent;
+                        border-width: sidx < InstancesState.editor-screenshots.length ? 1px : 0px;
+                        border-color: #ffffff1a;
+                        clip: true;
+
+                        if sidx < InstancesState.editor-screenshots.length : Image {
+                            width: 100%;
+                            height: 100%;
+                            source: InstancesState.editor-screenshots[sidx].preview;
+                            image-fit: cover;
+                        }
+                    }
+                }
+            }
+        }
+
+        if InstancesState.editor-tab == "notes" : VerticalLayout {
+            vertical-stretch: 1;
+            spacing: 10px;
+            Rectangle {
+                vertical-stretch: 1;
+                border-radius: 10px;
+                background: #070a0f;
+                border-width: 1px;
+                border-color: #ffffff1f;
+                TextInput {
+                    x: 12px;
+                    y: 12px;
+                    width: parent.width - 24px;
+                    height: parent.height - 24px;
+                    text <=> InstancesState.editor-notes;
+                    color: #f8fafc;
+                    font-family: Theme.font-ui;
+                    font-size: 13px;
+                    single-line: false;
+                    wrap: word-wrap;
+                }
+            }
+            HorizontalLayout {
+                alignment: end;
+                ObsidianButton {
+                    width: 160px;
+                    primary: true;
+                    text: "Сохранить заметки";
+                    clicked => { InstancesActions.save-editor-notes(InstancesState.editor-notes); }
+                }
+            }
+        }
+
+        if InstancesState.editor-tab == "logs" : Rectangle {
+            vertical-stretch: 1;
+            border-radius: 10px;
+            background: #06090e;
+            border-width: 1px;
+            border-color: #ffffff18;
+            ScrollView {
+                VerticalLayout {
+                    padding: 12px;
+                    Text {
+                        text: InstancesState.editor-logs;
+                        color: #cbd5e1;
+                        font-family: "monospace";
+                        font-size: 11px;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+        }
+
+        if InstancesState.editor-tab == "config" : VerticalLayout {
+            vertical-stretch: 1;
+            spacing: 10px;
+
+            HorizontalLayout {
+                spacing: 12px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 4px;
+                    Text { text: "JVM аргументы:"; color: #94a3b8; font-size: 11.5px; font-weight: 700; }
+                    Rectangle {
+                        height: 36px;
+                        border-radius: 8px;
+                        background: #070a0f;
+                        border-width: 1px;
+                        border-color: #ffffff20;
+                        TextInput {
+                            x: 10px;
+                            width: parent.width - 20px;
+                            height: 36px;
+                            text <=> InstancesState.editor-cfg-jvm-args;
+                            color: #ffffff;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+                VerticalLayout {
+                    width: 140px;
+                    spacing: 4px;
+                    Text { text: "RAM (MB):"; color: #94a3b8; font-size: 11.5px; font-weight: 700; }
+                    HorizontalLayout {
+                        spacing: 4px;
+                        ObsidianButton {
+                            width: 34px;
+                            height: 36px;
+                            text: "-";
+                            clicked => {
+                                if (InstancesState.editor-cfg-ram-mb > 1024) {
+                                    InstancesState.editor-cfg-ram-mb -= 512;
+                                }
+                            }
+                        }
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            height: 36px;
+                            border-radius: 8px;
+                            background: #121722;
+                            Text {
+                                text: InstancesState.editor-cfg-ram-mb;
+                                color: #ffffff;
+                                font-size: 12px;
+                                font-weight: 700;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                        ObsidianButton {
+                            width: 34px;
+                            height: 36px;
+                            text: "+";
+                            clicked => {
+                                if (InstancesState.editor-cfg-ram-mb < 16384) {
+                                    InstancesState.editor-cfg-ram-mb += 512;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                ObsidianButton {
+                    horizontal-stretch: 1;
+                    text: InstancesState.editor-cfg-fullscreen ? "Fullscreen: ON" : "Fullscreen: OFF";
+                    active: InstancesState.editor-cfg-fullscreen;
+                    clicked => { InstancesState.editor-cfg-fullscreen = !InstancesState.editor-cfg-fullscreen; }
+                }
+                ObsidianButton {
+                    horizontal-stretch: 1;
+                    text: InstancesState.editor-cfg-gamemode ? "GameMode: ON" : "GameMode: OFF";
+                    active: InstancesState.editor-cfg-gamemode;
+                    clicked => { InstancesState.editor-cfg-gamemode = !InstancesState.editor-cfg-gamemode; }
+                }
+                ObsidianButton {
+                    horizontal-stretch: 1;
+                    text: InstancesState.editor-cfg-mangohud ? "MangoHud: ON" : "MangoHud: OFF";
+                    active: InstancesState.editor-cfg-mangohud;
+                    clicked => { InstancesState.editor-cfg-mangohud = !InstancesState.editor-cfg-mangohud; }
+                }
+                ObsidianButton {
+                    horizontal-stretch: 1;
+                    text: InstancesState.editor-cfg-zink ? "Zink Vulkan: ON" : "Zink Vulkan: OFF";
+                    active: InstancesState.editor-cfg-zink;
+                    clicked => { InstancesState.editor-cfg-zink = !InstancesState.editor-cfg-zink; }
+                }
+            }
+
+            VerticalLayout {
+                spacing: 4px;
+                Text { text: "Pre-launch command:"; color: #94a3b8; font-size: 11.5px; font-weight: 700; }
+                Rectangle {
+                    height: 34px;
+                    border-radius: 8px;
+                    background: #070a0f;
+                    border-width: 1px;
+                    border-color: #ffffff1f;
+                    TextInput {
+                        x: 10px;
+                        width: parent.width - 20px;
+                        height: 34px;
+                        text <=> InstancesState.editor-cfg-pre-launch;
+                        color: #ffffff;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            VerticalLayout {
+                spacing: 4px;
+                Text { text: "Post-exit command:"; color: #94a3b8; font-size: 11.5px; font-weight: 700; }
+                Rectangle {
+                    height: 34px;
+                    border-radius: 8px;
+                    background: #070a0f;
+                    border-width: 1px;
+                    border-color: #ffffff1f;
+                    TextInput {
+                        x: 10px;
+                        width: parent.width - 20px;
+                        height: 34px;
+                        text <=> InstancesState.editor-cfg-post-exit;
+                        color: #ffffff;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            Rectangle { vertical-stretch: 1; }
+            HorizontalLayout {
+                alignment: end;
+                ObsidianButton {
+                    width: 180px;
+                    primary: true;
+                    text: "Сохранить конфиг";
+                    clicked => { InstancesActions.save-editor-config(); }
+                }
+            }
+        }
+    }
+}
+
+export component CartQueueModal inherits ModalShell {
+    dialog-width: 560px;
+    dialog-height: 460px;
+    backdrop-clicked => { CatalogActions.close-cart(); }
+
+    VerticalLayout {
+        padding: 20px;
+        spacing: 12px;
+
+        HorizontalLayout {
+            alignment: space-between;
+            VerticalLayout {
+                Text {
+                    text: "Очередь установки (" + CatalogState.cart.length + ")";
+                    color: #ffffff;
+                    font-family: Theme.font-ui;
+                    font-size: 16px;
+                    font-weight: 800;
+                }
+                Text {
+                    text: "Цель: " + HudState.active-instance-name + " (" + HudState.active-instance-loader + " " + HudState.active-instance-version + ")";
+                    color: #94a3b8;
+                    font-family: Theme.font-ui;
+                    font-size: 11.5px;
+                }
+            }
+            ObsidianButton {
+                width: 32px;
+                height: 32px;
+                text: "✕";
+                enabled: !CatalogState.cart-installing;
+                clicked => { CatalogActions.close-cart(); }
+            }
+        }
+
+        ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                spacing: 8px;
+                if CatalogState.cart.length == 0 : Text {
+                    text: "Очередь пуста.";
+                    color: #64748b;
+                    font-family: Theme.font-ui;
+                    font-size: 13px;
+                    horizontal-alignment: center;
+                }
+
+                for item[idx] in CatalogState.cart : Rectangle {
+                    height: 52px;
+                    border-radius: 10px;
+                    background: #121722;
+                    border-width: 1px;
+                    border-color: item.status == "done" ? #10b98188
+                                : (item.status == "error" ? #ef444488 : #ffffff18);
+
+                    HorizontalLayout {
+                        padding: 10px;
+                        spacing: 10px;
+
+                        ObsidianButton {
+                            width: 28px;
+                            height: 28px;
+                            y: 2px;
+                            text: item.checked ? "✓" : "";
+                            active: item.checked;
+                            enabled: !CatalogState.cart-installing;
+                            clicked => { CatalogActions.toggle-cart-item(idx); }
+                        }
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            Text {
+                                text: item.title;
+                                color: #ffffff;
+                                font-family: Theme.font-ui;
+                                font-size: 13px;
+                                font-weight: 700;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: item.status == "done" ? "Установлено"
+                                    : (item.status == "installing" ? "Загрузка..."
+                                    : (item.status == "error" ? item.error-msg : item.project-type));
+                                color: item.status == "done" ? #34d399
+                                     : (item.status == "error" ? #f87171 : #94a3b8);
+                                font-family: Theme.font-ui;
+                                font-size: 11px;
+                                overflow: elide;
+                            }
+                        }
+
+                        ObsidianButton {
+                            width: 30px;
+                            height: 28px;
+                            y: 2px;
+                            text: "✕";
+                            danger: true;
+                            enabled: !CatalogState.cart-installing;
+                            clicked => { CatalogActions.remove-cart-item(idx); }
+                        }
+                    }
+                }
+            }
+        }
+
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            ObsidianButton {
+                width: 110px;
+                text: "Закрыть";
+                enabled: !CatalogState.cart-installing;
+                clicked => { CatalogActions.close-cart(); }
+            }
+            ObsidianButton {
+                width: 170px;
+                primary: true;
+                text: CatalogState.cart-installing ? "Установка..." : "Установить всё";
+                enabled: !CatalogState.cart-installing && CatalogState.cart.length > 0;
+                clicked => { CatalogActions.install-cart-all(); }
+            }
+        }
+    }
+}
+
+export component OmegaLoginModal inherits ModalShell {
+    dialog-width: 420px;
+    dialog-height: ModalState.omega-is-signup ? 420px : 350px;
+    backdrop-clicked => { ModalActions.close-omega-login(); }
+
+    VerticalLayout {
+        padding: 22px;
+        spacing: 12px;
+
+        HorizontalLayout {
+            alignment: space-between;
+            Text {
+                text: "Аккаунт Omega Network";
+                color: #ffffff;
+                font-family: Theme.font-ui;
+                font-size: 16px;
+                font-weight: 800;
+            }
+            ObsidianButton {
+                width: 32px;
+                height: 32px;
+                text: "✕";
+                clicked => { ModalActions.close-omega-login(); }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            ObsidianButton {
+                horizontal-stretch: 1;
+                height: 34px;
+                text: "Вход";
+                active: !ModalState.omega-is-signup;
+                clicked => { ModalState.omega-is-signup = false; ModalState.omega-error = ""; }
+            }
+            ObsidianButton {
+                horizontal-stretch: 1;
+                height: 34px;
+                text: "Регистрация";
+                active: ModalState.omega-is-signup;
+                clicked => { ModalState.omega-is-signup = true; ModalState.omega-error = ""; }
+            }
+        }
+
+        if ModalState.omega-is-signup : Rectangle {
+            height: 38px;
+            border-radius: 9px;
+            background: #070a0f;
+            border-width: 1px;
+            border-color: #ffffff22;
+            TextInput {
+                x: 10px;
+                width: parent.width - 20px;
+                height: 38px;
+                text <=> ModalState.omega-username;
+                color: #ffffff;
+                font-size: 13px;
+                vertical-alignment: center;
+            }
+            if ModalState.omega-username == "" : Text {
+                x: 10px;
+                width: parent.width - 20px;
+                height: 38px;
+                text: "Никнейм Omega (3-16 симв.)";
+                color: #64748b;
+                font-size: 12.5px;
+                vertical-alignment: center;
+            }
+        }
+
+        Rectangle {
+            height: 38px;
+            border-radius: 9px;
+            background: #070a0f;
+            border-width: 1px;
+            border-color: #ffffff22;
+            TextInput {
+                x: 10px;
+                width: parent.width - 20px;
+                height: 38px;
+                text <=> ModalState.omega-email;
+                color: #ffffff;
+                font-size: 13px;
+                vertical-alignment: center;
+            }
+            if ModalState.omega-email == "" : Text {
+                x: 10px;
+                width: parent.width - 20px;
+                height: 38px;
+                text: "Email...";
+                color: #64748b;
+                font-size: 12.5px;
+                vertical-alignment: center;
+            }
+        }
+
+        Rectangle {
+            height: 38px;
+            border-radius: 9px;
+            background: #070a0f;
+            border-width: 1px;
+            border-color: #ffffff22;
+            TextInput {
+                x: 10px;
+                width: parent.width - 20px;
+                height: 38px;
+                input-type: password;
+                text <=> ModalState.omega-password;
+                color: #ffffff;
+                font-size: 13px;
+                vertical-alignment: center;
+                accepted => { ModalActions.submit-omega-auth(); }
+            }
+            if ModalState.omega-password == "" : Text {
+                x: 10px;
+                width: parent.width - 20px;
+                height: 38px;
+                text: "Пароль (мин. 6 симв.)";
+                color: #64748b;
+                font-size: 12.5px;
+                vertical-alignment: center;
+            }
+        }
+
+        if ModalState.omega-error != "" : Text {
+            text: ModalState.omega-error;
+            color: #f87171;
+            font-size: 11.5px;
+            wrap: word-wrap;
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            ObsidianButton {
+                horizontal-stretch: 1;
+                primary: true;
+                text: ModalState.omega-busy ? "..."
+                    : (ModalState.omega-is-signup ? "Создать аккаунт" : "Войти");
+                enabled: !ModalState.omega-busy;
+                clicked => { ModalActions.submit-omega-auth(); }
+            }
+            ObsidianButton {
+                width: 100px;
+                text: I18n.cancel;
+                clicked => { ModalActions.close-omega-login(); }
+            }
+        }
+    }
+}
+
+export component DeviceCodeModal inherits ModalShell {
+    dialog-width: 440px;
+    dialog-height: 290px;
+    backdrop-clicked => { ModalActions.cancel-device-flow(); }
+
+    VerticalLayout {
+        padding: 22px;
+        spacing: 14px;
+        alignment: center;
+
+        Text {
+            text: "Вход через Microsoft (Device Flow)";
+            color: #ffffff;
+            font-family: Theme.font-ui;
+            font-size: 16px;
+            font-weight: 800;
+            horizontal-alignment: center;
+        }
+
+        Text {
+            text: "Введите этот одноразовый код в открывшемся окне браузера:";
+            color: #94a3b8;
+            font-family: Theme.font-ui;
+            font-size: 12.5px;
+            wrap: word-wrap;
+            horizontal-alignment: center;
+        }
+
+        Rectangle {
+            height: 54px;
+            border-radius: 10px;
+            background: #080c14;
+            border-width: 1px;
+            border-color: #00a4ef66;
+            Text {
+                text: ModalState.device-user-code;
+                color: #60a5fa;
+                font-family: "monospace";
+                font-size: 24px;
+                font-weight: 800;
+                letter-spacing: 3px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+
+        HorizontalLayout {
+            alignment: center;
+            spacing: 8px;
+            PixelSpinner {
+                size: 16px;
+                y: 2px;
+                block-color: #60a5fa;
+            }
+            Text {
+                text: ModalState.device-status;
+                color: #cbd5e1;
+                font-family: Theme.font-ui;
+                font-size: 12px;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            ObsidianButton {
+                horizontal-stretch: 1;
+                primary: true;
+                text: "Скопировать и открыть сайт";
+                clicked => { ModalActions.copy-and-open-device-url(); }
+            }
+            ObsidianButton {
+                width: 100px;
+                text: I18n.cancel;
+                clicked => { ModalActions.cancel-device-flow(); }
+            }
+        }
+    }
+}

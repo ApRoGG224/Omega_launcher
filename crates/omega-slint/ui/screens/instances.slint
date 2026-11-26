@@ -1,0 +1,501 @@
+// Instances Screen: Version/Modpack cards, Custom Obsidian Folder Dropdown, Search, Create & Import triggers.
+import { ScrollView } from "std-widgets.slint";
+import { Theme, I18n, HudState } from "../globals.slint";
+import { ObsidianButton, InstanceIconBadge, PixelSpinner } from "../components.slint";
+
+export struct InstanceEntry {
+    id: string,
+    name: string,
+    mc-version: string,
+    loader: string,
+    icon: string,
+    play-time-minutes: int,
+    group-name: string,
+    selected: bool,
+}
+
+export struct FolderEntry {
+    id: string,
+    name: string,
+    icon: string,
+}
+
+export struct VersionCatalogEntry {
+    id: string,
+    vtype: string, // "release" | "snapshot" | "old_beta" | "old_alpha"
+    tag: string,
+    tag-tone: string, // "emerald" | "violet" | "amber" | "slate"
+}
+
+export struct EditorModRow {
+    filename: string,
+    name: string,
+    enabled: bool,
+    size-text: string,
+}
+
+export struct EditorWorldRow {
+    folder-name: string,
+    display-name: string,
+    size-text: string,
+    game-mode: string,
+}
+
+export struct EditorScreenshotRow {
+    filename: string,
+    preview: image,
+}
+
+export global InstancesState {
+    in-out property <[InstanceEntry]> instances: [];
+    in-out property <[FolderEntry]> folders: [
+        { id: "all", name: "Все сборки", icon: "diamond_sword" },
+        { id: "folder_survival", name: "Выживание", icon: "diamond_pickaxe" },
+        { id: "folder_pvp", name: "PvP", icon: "netherite_sword" },
+        { id: "folder_mods", name: "Модпаки", icon: "end_crystal" }
+    ];
+    in-out property <string> selected-folder-id: "all";
+    in-out property <string> selected-folder-name: "Все сборки";
+    in-out property <bool> folder-dropdown-open: false;
+    in-out property <string> search-query: "";
+
+    // Create Modal State & moj-v2 Version Catalog
+    in-out property <bool> create-modal-open: false;
+    in-out property <string> create-name: "Новая сборка";
+    in-out property <string> create-icon: "diamond_sword";
+    in-out property <string> create-loader: "Fabric";
+    in-out property <string> create-version: "1.21.4";
+    in-out property <int> create-ram-gb: 4;
+    in-out property <string> create-folder: "folder_survival";
+    in-out property <string> version-tab: "popular"; // "popular" | "releases" | "snapshots" | "legacy"
+    in-out property <string> version-search: "";
+    in-out property <[VersionCatalogEntry]> visible-versions: [];
+    in-out property <int> total-filtered-versions: 0;
+    in-out property <int> releases-count: 103;
+    in-out property <int> snapshots-count: 759;
+    in-out property <int> legacy-count: 61;
+
+    // Import Modal State
+    in-out property <bool> import-modal-open: false;
+    in-out property <string> import-path: "";
+    in-out property <bool> import-inspecting: false;
+    in-out property <bool> import-has-summary: false;
+    in-out property <string> import-summary-name: "";
+    in-out property <string> import-summary-format: "";
+    in-out property <string> import-summary-version: "";
+    in-out property <string> import-summary-loader: "";
+    in-out property <int> import-summary-files: 0;
+    in-out property <string> import-icon: "end_crystal";
+    in-out property <string> import-error: "";
+    in-out property <bool> import-busy: false;
+
+    // Instance Editor Modal State
+    in-out property <bool> editor-open: false;
+    in-out property <string> editor-instance-id: "";
+    in-out property <string> editor-instance-name: "";
+    in-out property <string> editor-instance-version: "";
+    in-out property <string> editor-instance-loader: "";
+    in-out property <string> editor-instance-icon: "diamond_sword";
+    in-out property <string> editor-tab: "mods"; // "mods"|"resourcepacks"|"shaderpacks"|"worlds"|"screenshots"|"notes"|"logs"|"config"
+    in-out property <bool> editor-loading: false;
+    in-out property <[EditorModRow]> editor-mods: [];
+    in-out property <[EditorModRow]> editor-resourcepacks: [];
+    in-out property <[EditorModRow]> editor-shaderpacks: [];
+    in-out property <[EditorWorldRow]> editor-worlds: [];
+    in-out property <[EditorScreenshotRow]> editor-screenshots: [];
+    in-out property <string> editor-notes: "";
+    in-out property <string> editor-logs: "";
+    in-out property <int> editor-cfg-ram-mb: 4096;
+    in-out property <string> editor-cfg-jvm-args: "";
+    in-out property <string> editor-cfg-java-path: "";
+    in-out property <bool> editor-cfg-fullscreen: false;
+    in-out property <bool> editor-cfg-gamemode: false;
+    in-out property <bool> editor-cfg-mangohud: false;
+    in-out property <bool> editor-cfg-zink: false;
+    in-out property <string> editor-cfg-pre-launch: "";
+    in-out property <string> editor-cfg-post-exit: "";
+}
+
+export global InstancesActions {
+    callback select-folder(string);
+    callback filter-instances(string);
+    callback select-instance(string);
+    callback launch-instance(string);
+    callback delete-instance(string);
+    callback open-instance-folder(string);
+
+    callback open-create-modal();
+    callback close-create-modal();
+    callback switch-version-tab(string);
+    callback search-versions(string);
+    callback show-more-versions();
+    callback submit-create-instance();
+
+    callback open-import-modal();
+    callback close-import-modal();
+    callback pick-import-file();
+    callback inspect-import-path(string);
+    callback confirm-import();
+
+    callback open-editor(string);
+    callback close-editor();
+    callback switch-editor-tab(string);
+    callback toggle-editor-item(string, int);
+    callback delete-editor-item(string, int);
+    callback add-editor-file(string);
+    callback open-editor-subfolder(string);
+    callback save-editor-notes(string);
+    callback save-editor-config();
+}
+
+export component InstancesScreenView inherits Rectangle {
+    background: transparent;
+
+    VerticalLayout {
+        spacing: 14px;
+        padding: 4px;
+
+        // Top Bar: Folder Filter Dropdown + Search + Create & Import Buttons
+        HorizontalLayout {
+            spacing: 10px;
+
+            // Custom Dark Obsidian Folder Dropdown Trigger (Zero native OS popup chrome)
+            Rectangle {
+                width: 210px;
+                height: 38px;
+                border-radius: 10px;
+                background: #101520eb;
+                border-width: 1px;
+                border-color: InstancesState.folder-dropdown-open ? #9b5cff : #ffffff1f;
+
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 10px;
+                    spacing: 8px;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: InstancesState.selected-folder-name;
+                        color: #f8fafc;
+                        font-family: Theme.font-ui;
+                        font-size: 13px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    Image {
+                        width: 14px;
+                        height: 14px;
+                        y: 12px;
+                        source: @image-url("../../assets/svg/chevron_down.svg");
+                        colorize: #94a3b8;
+                    }
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        InstancesState.folder-dropdown-open = !InstancesState.folder-dropdown-open;
+                    }
+                }
+            }
+
+            // Instance Search Field
+            Rectangle {
+                horizontal-stretch: 1;
+                height: 38px;
+                border-radius: 10px;
+                background: #0b0f17e8;
+                border-width: 1px;
+                border-color: iq.has-focus ? #9b5cff : #ffffff1f;
+
+                iq := TextInput {
+                    x: 12px;
+                    width: parent.width - 44px;
+                    height: 38px;
+                    text <=> InstancesState.search-query;
+                    color: #f8fafc;
+                    font-family: Theme.font-ui;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                    edited => { InstancesActions.filter-instances(InstancesState.search-query); }
+                }
+                if InstancesState.search-query == "" : Text {
+                    x: 12px;
+                    width: parent.width - 44px;
+                    height: 38px;
+                    text: "Поиск сборок по названию или версии...";
+                    color: #64748b;
+                    font-family: Theme.font-ui;
+                    font-size: 12.5px;
+                    vertical-alignment: center;
+                }
+                Image {
+                    x: parent.width - 28px;
+                    y: 11px;
+                    width: 16px;
+                    height: 16px;
+                    source: @image-url("../../assets/svg/search.svg");
+                    colorize: #94a3b8;
+                }
+            }
+
+            ObsidianButton {
+                width: 120px;
+                height: 38px;
+                text: "Импорт";
+                clicked => { InstancesActions.open-import-modal(); }
+            }
+
+            ObsidianButton {
+                width: 150px;
+                height: 38px;
+                primary: true;
+                text: "+ Создать";
+                clicked => { InstancesActions.open-create-modal(); }
+            }
+        }
+
+        // Instances Cards List
+        ScrollView {
+            vertical-stretch: 1;
+
+            VerticalLayout {
+                spacing: 10px;
+                padding-bottom: 10px;
+
+                if InstancesState.instances.length == 0 : Rectangle {
+                    height: 160px;
+                    Text {
+                        text: "Нет сборок. Нажмите '+ Создать' или 'Импорт'.";
+                        color: #94a3b8;
+                        font-family: Theme.font-ui;
+                        font-size: 14px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                for inst in InstancesState.instances : Rectangle {
+                    height: 82px;
+                    border-radius: 12px;
+                    background: inst.selected ? #192233f2 : (row-t.has-hover ? #131926f0 : #0d1117eb);
+                    border-width: 1px;
+                    border-color: inst.selected ? #9b5cffb0 : (row-t.has-hover ? #ffffff2c : #ffffff18);
+
+                    animate background { duration: 120ms; }
+
+                    row-t := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { InstancesActions.select-instance(inst.id); }
+                    }
+
+                    HorizontalLayout {
+                        padding: 14px;
+                        spacing: 14px;
+
+                        InstanceIconBadge {
+                            width: 52px;
+                            height: 52px;
+                            icon-id: inst.icon;
+                            selected: inst.selected;
+                            icon-size: 30px;
+                            corner-radius: 11px;
+                        }
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 6px;
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                Text {
+                                    text: inst.name;
+                                    color: #ffffff;
+                                    font-family: Theme.font-ui;
+                                    font-size: 15.5px;
+                                    font-weight: 800;
+                                }
+                                if inst.selected : Rectangle {
+                                    height: 20px;
+                                    width: act-lbl.preferred-width + 14px;
+                                    border-radius: 6px;
+                                    background: #9b5cff2e;
+                                    border-width: 1px;
+                                    border-color: #9b5cff80;
+                                    act-lbl := Text {
+                                        text: "Активна";
+                                        color: #ddd6fe;
+                                        font-family: Theme.font-ui;
+                                        font-size: 10px;
+                                        font-weight: 700;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                Rectangle {
+                                    height: 20px;
+                                    width: ld.preferred-width + 14px;
+                                    border-radius: 6px;
+                                    background: #ffffff17;
+                                    ld := Text {
+                                        text: inst.loader;
+                                        color: #e2e8f0;
+                                        font-family: Theme.font-ui;
+                                        font-size: 10.5px;
+                                        font-weight: 700;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                Rectangle {
+                                    height: 20px;
+                                    width: mv.preferred-width + 14px;
+                                    border-radius: 6px;
+                                    background: #ffffff12;
+                                    mv := Text {
+                                        text: inst.mc-version;
+                                        color: #cbd5e1;
+                                        font-family: Theme.font-ui;
+                                        font-size: 10.5px;
+                                        font-weight: 700;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                Text {
+                                    text: inst.play-time-minutes + " " + I18n.minutes-short;
+                                    color: #94a3b8;
+                                    font-family: Theme.font-ui;
+                                    font-size: 11px;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        // Quick Instance Action Buttons
+                        HorizontalLayout {
+                            spacing: 8px;
+                            padding-top: 9px;
+
+                            ObsidianButton {
+                                width: 88px;
+                                height: 34px;
+                                primary: true;
+                                text: I18n.play-btn;
+                                clicked => { InstancesActions.launch-instance(inst.id); }
+                            }
+
+                            ObsidianButton {
+                                width: 104px;
+                                height: 34px;
+                                text: "Редактор";
+                                clicked => { InstancesActions.open-editor(inst.id); }
+                            }
+
+                            Rectangle {
+                                width: 34px;
+                                height: 34px;
+                                border-radius: 9px;
+                                background: fbtn.has-hover ? #252f42 : #161b25;
+                                border-width: 1px;
+                                border-color: #ffffff1c;
+                                Image {
+                                    width: 15px;
+                                    height: 15px;
+                                    x: 9.5px;
+                                    y: 9.5px;
+                                    source: @image-url("../../assets/svg/folder.svg");
+                                    colorize: #cbd5e1;
+                                }
+                                fbtn := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { InstancesActions.open-instance-folder(inst.id); }
+                                }
+                            }
+
+                            Rectangle {
+                                width: 34px;
+                                height: 34px;
+                                border-radius: 9px;
+                                background: dbtn.has-hover ? #ef444429 : #161b25;
+                                border-width: 1px;
+                                border-color: dbtn.has-hover ? #f87171 : #ffffff1c;
+                                Image {
+                                    width: 15px;
+                                    height: 15px;
+                                    x: 9.5px;
+                                    y: 9.5px;
+                                    source: @image-url("../../assets/svg/trash.svg");
+                                    colorize: dbtn.has-hover ? #f87171 : #94a3b8;
+                                }
+                                dbtn := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { InstancesActions.delete-instance(inst.id); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Floating Custom Folder Dropdown
+    if InstancesState.folder-dropdown-open : Rectangle {
+        x: 4px;
+        y: 48px;
+        width: 210px;
+        border-radius: 10px;
+        background: #0e1118f8;
+        border-width: 1px;
+        border-color: #ffffff28;
+
+        VerticalLayout {
+            padding: 5px;
+            spacing: 4px;
+            for folder in InstancesState.folders : Rectangle {
+                height: 34px;
+                border-radius: 7px;
+                background: InstancesState.selected-folder-id == folder.id
+                    ? #9b5cff33
+                    : (ft.has-hover ? #ffffff14 : transparent);
+
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    spacing: 8px;
+                    InstanceIconBadge {
+                        width: 20px;
+                        height: 20px;
+                        y: 7px;
+                        icon-id: folder.icon;
+                        icon-size: 14px;
+                        corner-radius: 4px;
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: folder.name;
+                        color: #f2f4f8;
+                        font-family: Theme.font-ui;
+                        font-size: 12.5px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                }
+                ft := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        InstancesState.folder-dropdown-open = false;
+                        InstancesActions.select-folder(folder.id);
+                    }
+                }
+            }
+        }
+    }
+}

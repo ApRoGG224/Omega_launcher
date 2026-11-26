@@ -1,0 +1,426 @@
+// Servers Screen: Instance servers.dat, Saved DB Servers, Live Ping + Multi-Color MOTD Spans + Quick Play.
+import { ScrollView } from "std-widgets.slint";
+import { Theme, I18n, HudState } from "../globals.slint";
+import { ObsidianButton, PixelSpinner } from "../components.slint";
+
+export struct MotdSpanEntry {
+    text: string,
+    text-color: color,
+    bold: bool,
+    italic: bool,
+}
+
+export struct ServerEntry {
+    name: string,
+    host: string,
+    source: string, // "instance" | "saved"
+    online: bool,
+    pinging: bool,
+    ping-ms: int,
+    players-online: int,
+    players-max: int,
+    version-name: string,
+    favicon: image,
+    has-favicon: bool,
+    motd-spans: [MotdSpanEntry],
+}
+
+export global ServersState {
+    in-out property <string> quick-connect-host: "";
+    in-out property <bool> refreshing: false;
+    in-out property <[ServerEntry]> servers: [];
+    in-out property <bool> add-modal-open: false;
+    in-out property <string> add-name: "";
+    in-out property <string> add-host: "";
+    in-out property <bool> add-to-instance: true;
+}
+
+export global ServersActions {
+    callback refresh-all();
+    callback quick-connect(string);
+    callback open-add-modal();
+    callback close-add-modal();
+    callback submit-add-server();
+    callback delete-server(int);
+}
+
+component SignalBars inherits Rectangle {
+    in property <bool> online: false;
+    in property <int> ping-ms: 0;
+
+    width: 34px;
+    height: 18px;
+    background: transparent;
+
+    property <int> active-bars: !online ? 0
+        : (ping-ms < 50 ? 5 : (ping-ms < 100 ? 4 : (ping-ms < 180 ? 3 : (ping-ms < 300 ? 2 : 1))));
+    property <color> bar-color: !online ? #475569
+        : (active-bars >= 4 ? #22c55e : (active-bars == 3 ? #facc15 : #ef4444));
+
+    HorizontalLayout {
+        spacing: 2px;
+        alignment: center;
+        for b in 5 : Rectangle {
+            width: 3px;
+            height: 4px + b * 2.5px;
+            y: 16px - self.height;
+            border-radius: 1px;
+            background: root.online && (b + 1) <= root.active-bars ? root.bar-color : #334155;
+        }
+    }
+}
+
+export component ServersScreenView inherits Rectangle {
+    background: transparent;
+
+    VerticalLayout {
+        spacing: 14px;
+        padding: 4px;
+
+        // Top Toolbar: Quick-Play Input + Refresh + Add Server
+        HorizontalLayout {
+            spacing: 10px;
+
+            Rectangle {
+                horizontal-stretch: 1;
+                height: 38px;
+                border-radius: 10px;
+                background: #0b0f17e8;
+                border-width: 1px;
+                border-color: qip.has-focus ? #9b5cff : #ffffff1f;
+
+                qip := TextInput {
+                    x: 12px;
+                    width: parent.width - 24px;
+                    height: 38px;
+                    text <=> ServersState.quick-connect-host;
+                    color: #ffffff;
+                    font-family: Theme.font-ui;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                    accepted => { ServersActions.quick-connect(ServersState.quick-connect-host); }
+                }
+                if ServersState.quick-connect-host == "" : Text {
+                    x: 12px;
+                    width: parent.width - 24px;
+                    height: 38px;
+                    text: "Quick Play: play.hypixel.net или ip:port...";
+                    color: #64748b;
+                    font-family: Theme.font-ui;
+                    font-size: 12.5px;
+                    vertical-alignment: center;
+                }
+            }
+
+            ObsidianButton {
+                width: 138px;
+                height: 38px;
+                primary: true;
+                text: "Подключиться";
+                clicked => { ServersActions.quick-connect(ServersState.quick-connect-host); }
+            }
+
+            ObsidianButton {
+                width: 120px;
+                height: 38px;
+                text: ServersState.refreshing ? "..." : "Обновить";
+                enabled: !ServersState.refreshing;
+                clicked => { ServersActions.refresh-all(); }
+            }
+
+            ObsidianButton {
+                width: 148px;
+                height: 38px;
+                text: "+ Сервер";
+                clicked => { ServersActions.open-add-modal(); }
+            }
+        }
+
+        // Servers List
+        ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                spacing: 10px;
+                padding-bottom: 10px;
+
+                if ServersState.servers.length == 0 : Rectangle {
+                    height: 150px;
+                    Text {
+                        text: "Нет серверов в текущей сборке (" + HudState.active-instance-name + "). Нажмите '+ Сервер'.";
+                        color: #94a3b8;
+                        font-family: Theme.font-ui;
+                        font-size: 13.5px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                for srv[idx] in ServersState.servers : Rectangle {
+                    height: 92px;
+                    border-radius: 12px;
+                    background: row-t.has-hover ? #131926f0 : #0d1117eb;
+                    border-width: 1px;
+                    border-color: row-t.has-hover ? #ffffff2c : #ffffff18;
+
+                    row-t := TouchArea {}
+
+                    HorizontalLayout {
+                        padding: 14px;
+                        spacing: 14px;
+
+                        // 64x64 Server Favicon
+                        Rectangle {
+                            width: 64px;
+                            height: 64px;
+                            border-radius: 10px;
+                            background: #080b11;
+                            border-width: 1px;
+                            border-color: #ffffff18;
+                            clip: true;
+
+                            if srv.has-favicon : Image {
+                                width: 100%;
+                                height: 100%;
+                                source: srv.favicon;
+                                image-fit: cover;
+                            }
+                            if !srv.has-favicon : Image {
+                                width: 30px;
+                                height: 30px;
+                                x: 17px;
+                                y: 17px;
+                                source: @image-url("../../assets/svg/server.svg");
+                                colorize: #64748b;
+                            }
+                        }
+
+                        // Name, Host & Rich Colored MOTD Spans
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 4px;
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+
+                                Text {
+                                    text: srv.name;
+                                    color: #ffffff;
+                                    font-family: Theme.font-ui;
+                                    font-size: 15px;
+                                    font-weight: 800;
+                                }
+                                Text {
+                                    text: srv.host;
+                                    color: #64748b;
+                                    font-family: Theme.font-ui;
+                                    font-size: 11.5px;
+                                    vertical-alignment: center;
+                                }
+                                if srv.source == "instance" : Rectangle {
+                                    height: 18px;
+                                    width: stg.preferred-width + 12px;
+                                    border-radius: 5px;
+                                    background: #9b5cff24;
+                                    stg := Text {
+                                        text: "servers.dat";
+                                        color: #c4b5fd;
+                                        font-size: 9.5px;
+                                        font-weight: 700;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+
+                            // Styled multi-span Minecraft MOTD line
+                            HorizontalLayout {
+                                spacing: 0px;
+                                alignment: start;
+                                for sp in srv.motd-spans : Text {
+                                    text: sp.text;
+                                    color: sp.text-color;
+                                    font-family: Theme.font-ui;
+                                    font-size: 12px;
+                                    font-weight: sp.bold ? 800 : 500;
+                                    font-italic: sp.italic;
+                                }
+                            }
+                        }
+
+                        // Ping Status + Play + Delete
+                        HorizontalLayout {
+                            spacing: 12px;
+
+                            VerticalLayout {
+                                alignment: center;
+                                spacing: 3px;
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    alignment: end;
+                                    if srv.pinging : PixelSpinner { size: 14px; }
+                                    SignalBars {
+                                        online: srv.online;
+                                        ping-ms: srv.ping-ms;
+                                    }
+                                }
+                                Text {
+                                    text: srv.pinging ? "..."
+                                        : (srv.online ? (srv.players-online + "/" + srv.players-max + " · " + srv.ping-ms + "ms") : "Офлайн");
+                                    color: srv.online ? #cbd5e1 : #f87171;
+                                    font-family: Theme.font-ui;
+                                    font-size: 11px;
+                                    font-weight: 700;
+                                    horizontal-alignment: right;
+                                }
+                            }
+
+                            ObsidianButton {
+                                width: 100px;
+                                height: 34px;
+                                y: 15px;
+                                primary: true;
+                                text: I18n.play-btn;
+                                clicked => { ServersActions.quick-connect(srv.host); }
+                            }
+
+                            Rectangle {
+                                width: 34px;
+                                height: 34px;
+                                y: 15px;
+                                border-radius: 9px;
+                                background: dt.has-hover ? #ef444429 : #161b25;
+                                border-width: 1px;
+                                border-color: dt.has-hover ? #f87171 : #ffffff1c;
+                                Image {
+                                    width: 15px;
+                                    height: 15px;
+                                    x: 9.5px;
+                                    y: 9.5px;
+                                    source: @image-url("../../assets/svg/trash.svg");
+                                    colorize: dt.has-hover ? #f87171 : #94a3b8;
+                                }
+                                dt := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { ServersActions.delete-server(idx); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Add Server Dialog Overlay
+    if ServersState.add-modal-open : Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #04060ac4;
+        TouchArea { clicked => { ServersActions.close-add-modal(); } }
+
+        Rectangle {
+            width: 420px;
+            height: 290px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: 14px;
+            background: #0d1117fa;
+            border-width: 1px;
+            border-color: #ffffff24;
+            TouchArea {}
+
+            VerticalLayout {
+                padding: 20px;
+                spacing: 12px;
+
+                Text {
+                    text: "Добавить сервер Minecraft";
+                    color: #ffffff;
+                    font-family: Theme.font-ui;
+                    font-size: 16px;
+                    font-weight: 800;
+                }
+
+                Rectangle {
+                    height: 38px;
+                    border-radius: 9px;
+                    background: #070a0f;
+                    border-width: 1px;
+                    border-color: #ffffff22;
+                    TextInput {
+                        x: 10px;
+                        width: parent.width - 20px;
+                        height: 38px;
+                        text <=> ServersState.add-name;
+                        color: #ffffff;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                    }
+                    if ServersState.add-name == "" : Text {
+                        x: 10px;
+                        width: parent.width - 20px;
+                        height: 38px;
+                        text: "Название (например Hypixel)";
+                        color: #64748b;
+                        font-size: 12.5px;
+                        vertical-alignment: center;
+                    }
+                }
+
+                Rectangle {
+                    height: 38px;
+                    border-radius: 9px;
+                    background: #070a0f;
+                    border-width: 1px;
+                    border-color: #ffffff22;
+                    TextInput {
+                        x: 10px;
+                        width: parent.width - 20px;
+                        height: 38px;
+                        text <=> ServersState.add-host;
+                        color: #ffffff;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                        accepted => { ServersActions.submit-add-server(); }
+                    }
+                    if ServersState.add-host == "" : Text {
+                        x: 10px;
+                        width: parent.width - 20px;
+                        height: 38px;
+                        text: "Адрес: play.hypixel.net или ip:25565";
+                        color: #64748b;
+                        font-size: 12.5px;
+                        vertical-alignment: center;
+                    }
+                }
+
+                ObsidianButton {
+                    height: 34px;
+                    text: ServersState.add-to-instance
+                        ? ("Сохранить в servers.dat (" + HudState.active-instance-name + ")")
+                        : "Сохранить глобально в БД";
+                    active: ServersState.add-to-instance;
+                    clicked => { ServersState.add-to-instance = !ServersState.add-to-instance; }
+                }
+
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    ObsidianButton {
+                        width: 100px;
+                        text: I18n.cancel;
+                        clicked => { ServersActions.close-add-modal(); }
+                    }
+                    ObsidianButton {
+                        width: 130px;
+                        primary: true;
+                        text: "Добавить";
+                        clicked => { ServersActions.submit-add-server(); }
+                    }
+                }
+            }
+        }
+    }
+}

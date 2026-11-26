@@ -1,0 +1,631 @@
+// Real Supabase Friends Screen: Live Presence, OMG-XXXXXX Search, Friend Requests, Invites & DM Chat.
+import { ScrollView } from "std-widgets.slint";
+import { Theme, I18n, HudState, HudActions } from "../globals.slint";
+import { ObsidianButton, PixelSpinner } from "../components.slint";
+
+export struct FriendRow {
+    friendship-id: string,
+    user-id: string,
+    username: string,
+    friend-code: string,
+    status: string, // "in_game" | "online" | "offline"
+    mc-version: string,
+    server-ip: string,
+    avatar-image: image,
+}
+
+export struct FriendRequestRow {
+    friendship-id: string,
+    username: string,
+    friend-code: string,
+    incoming: bool,
+}
+
+export struct SearchUserRow {
+    user-id: string,
+    username: string,
+    friend-code: string,
+    already-sent: bool,
+}
+
+export struct ChatMessageRow {
+    from-me: bool,
+    sender-name: string,
+    text: string,
+    time: string,
+}
+
+export global FriendsState {
+    in-out property <string> active-tab: "friends"; // "friends" | "reqs" | "chats" | "search"
+    in-out property <bool> loading: false;
+    in-out property <bool> realtime-connected: false;
+    in-out property <[FriendRow]> friends: [];
+    in-out property <[FriendRequestRow]> requests: [];
+    in-out property <[SearchUserRow]> search-results: [];
+    in-out property <string> search-query: "";
+
+    in-out property <string> active-chat-user-id: "";
+    in-out property <string> active-chat-username: "";
+    in-out property <string> chat-input: "";
+    in-out property <[ChatMessageRow]> chat-messages: [];
+
+    // Pending incoming invite banner
+    in-out property <bool> invite-visible: false;
+    in-out property <string> invite-from-name: "";
+    in-out property <string> invite-server-ip: "";
+    in-out property <string> invite-mc-version: "";
+}
+
+export global FriendsActions {
+    callback refresh();
+    callback copy-my-code();
+    callback switch-tab(string);
+    callback join-friend(int);
+    callback invite-friend(int);
+    callback open-chat-with(int);
+    callback remove-friend(int);
+    callback accept-request(int);
+    callback decline-request(int);
+    callback search-users(string);
+    callback send-friend-request(int);
+    callback send-chat-message(string);
+    callback accept-invite();
+    callback dismiss-invite();
+}
+
+export component FriendsScreenView inherits Rectangle {
+    background: transparent;
+
+    if !HudState.omega-logged-in : Rectangle {
+        width: 470px;
+        height: 250px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 14px;
+        background: #0d1117f2;
+        border-width: 1px;
+        border-color: #ffffff1f;
+
+        VerticalLayout {
+            padding: 24px;
+            spacing: 14px;
+            alignment: center;
+
+            Text {
+                text: "Omega Friends";
+                color: #ffffff;
+                font-family: Theme.font-ui;
+                font-size: 18px;
+                font-weight: 800;
+                horizontal-alignment: center;
+            }
+            Text {
+                text: "Войдите в аккаунт Omega, чтобы видеть друзей онлайн в реальном времени, приглашать на сервер и переписываться.";
+                color: #94a3b8;
+                font-family: Theme.font-ui;
+                font-size: 12.5px;
+                wrap: word-wrap;
+                horizontal-alignment: center;
+            }
+            HorizontalLayout {
+                alignment: center;
+                ObsidianButton {
+                    width: 240px;
+                    height: 40px;
+                    primary: true;
+                    text: I18n.omega-sign-in;
+                    clicked => { HudActions.open-omega-login(); }
+                }
+            }
+        }
+    }
+
+    if HudState.omega-logged-in : VerticalLayout {
+        spacing: 12px;
+        padding: 4px;
+
+        // Incoming Invite Alert Banner
+        if FriendsState.invite-visible : Rectangle {
+            height: 52px;
+            border-radius: 10px;
+            background: #9b5cff29;
+            border-width: 1px;
+            border-color: #9b5cffb0;
+
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 12px;
+                spacing: 10px;
+
+                Text {
+                    horizontal-stretch: 1;
+                    text: FriendsState.invite-from-name + " приглашает на сервер " + FriendsState.invite-server-ip + " (" + FriendsState.invite-mc-version + ")";
+                    color: #ffffff;
+                    font-family: Theme.font-ui;
+                    font-size: 13px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                ObsidianButton {
+                    width: 130px;
+                    height: 32px;
+                    y: 10px;
+                    primary: true;
+                    text: "Присоединиться";
+                    clicked => { FriendsActions.accept-invite(); }
+                }
+                ObsidianButton {
+                    width: 32px;
+                    height: 32px;
+                    y: 10px;
+                    text: "✕";
+                    clicked => { FriendsActions.dismiss-invite(); }
+                }
+            }
+        }
+
+        // Top Bar: Tabs + Friend Code Pill + Refresh
+        HorizontalLayout {
+            alignment: space-between;
+            spacing: 10px;
+
+            HorizontalLayout {
+                spacing: 8px;
+                ObsidianButton {
+                    width: 112px;
+                    text: "Друзья (" + FriendsState.friends.length + ")";
+                    active: FriendsState.active-tab == "friends";
+                    clicked => { FriendsActions.switch-tab("friends"); }
+                }
+                ObsidianButton {
+                    width: 120px;
+                    text: "Заявки (" + FriendsState.requests.length + ")";
+                    active: FriendsState.active-tab == "reqs";
+                    clicked => { FriendsActions.switch-tab("reqs"); }
+                }
+                ObsidianButton {
+                    width: 96px;
+                    text: "Чаты";
+                    active: FriendsState.active-tab == "chats";
+                    clicked => { FriendsActions.switch-tab("chats"); }
+                }
+                ObsidianButton {
+                    width: 134px;
+                    text: "Найти игроков";
+                    active: FriendsState.active-tab == "search";
+                    clicked => { FriendsActions.switch-tab("search"); }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                Rectangle {
+                    height: 36px;
+                    width: fc-row.preferred-width + 16px;
+                    border-radius: 9px;
+                    background: #101520eb;
+                    border-width: 1px;
+                    border-color: FriendsState.realtime-connected ? #22c55e59 : #ffffff1a;
+
+                    fc-row := HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        spacing: 8px;
+                        Rectangle {
+                            width: 8px;
+                            height: 8px;
+                            y: 14px;
+                            border-radius: 4px;
+                            background: FriendsState.realtime-connected ? #22c55e : #64748b;
+                        }
+                        Text {
+                            text: HudState.omega-username + " · " + HudState.omega-friend-code;
+                            color: #e2e8f0;
+                            font-family: Theme.font-ui;
+                            font-size: 12px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                        Image {
+                            width: 13px;
+                            height: 13px;
+                            y: 11.5px;
+                            source: @image-url("../../assets/svg/copy.svg");
+                            colorize: #c4b5fd;
+                        }
+                    }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { FriendsActions.copy-my-code(); }
+                    }
+                }
+
+                ObsidianButton {
+                    width: 98px;
+                    text: FriendsState.loading ? "..." : "Обновить";
+                    enabled: !FriendsState.loading;
+                    clicked => { FriendsActions.refresh(); }
+                }
+            }
+        }
+
+        // TAB 1: Friends List
+        if FriendsState.active-tab == "friends" : ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                spacing: 8px;
+
+                if FriendsState.friends.length == 0 : Rectangle {
+                    height: 140px;
+                    Text {
+                        text: "Пока нет друзей. Перейдите в 'Найти игроков' и введите код OMG-XXXXXX или ник!";
+                        color: #94a3b8;
+                        font-size: 13px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                for fr[idx] in FriendsState.friends : Rectangle {
+                    height: 70px;
+                    border-radius: 12px;
+                    background: #0d1117eb;
+                    border-width: 1px;
+                    border-color: fr.status == "in_game" ? #9b5cff66 : (fr.status == "online" ? #22c55e44 : #ffffff18);
+
+                    HorizontalLayout {
+                        padding: 12px;
+                        spacing: 12px;
+
+                        Rectangle {
+                            width: 44px;
+                            height: 44px;
+                            border-radius: 9px;
+                            background: #141a26;
+                            Image {
+                                width: 100%;
+                                height: 100%;
+                                source: fr.avatar-image;
+                                image-rendering: pixelated;
+                            }
+                            Rectangle {
+                                x: 34px;
+                                y: 34px;
+                                width: 10px;
+                                height: 10px;
+                                border-radius: 5px;
+                                border-width: 1.5px;
+                                border-color: #0d1117;
+                                background: fr.status == "in_game" ? #9b5cff
+                                          : (fr.status == "online" ? #22c55e : #64748b);
+                            }
+                        }
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 2px;
+
+                            Text {
+                                text: fr.username + " (" + fr.friend-code + ")";
+                                color: #ffffff;
+                                font-family: Theme.font-ui;
+                                font-size: 14px;
+                                font-weight: 700;
+                            }
+                            Text {
+                                text: fr.status == "in_game"
+                                    ? ("В игре: " + fr.mc-version + (fr.server-ip != "" ? (" · " + fr.server-ip) : ""))
+                                    : (fr.status == "online" ? "В сети (в меню)" : "Не в сети");
+                                color: fr.status == "in_game" ? #c4b5fd
+                                     : (fr.status == "online" ? #34d399 : #64748b);
+                                font-family: Theme.font-ui;
+                                font-size: 11.5px;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            if fr.status == "in_game" && fr.server-ip != "" : ObsidianButton {
+                                width: 124px;
+                                height: 34px;
+                                y: 6px;
+                                primary: true;
+                                text: "Присоединиться";
+                                clicked => { FriendsActions.join-friend(idx); }
+                            }
+                            if fr.status != "offline" : ObsidianButton {
+                                width: 104px;
+                                height: 34px;
+                                y: 6px;
+                                text: "Пригласить";
+                                clicked => { FriendsActions.invite-friend(idx); }
+                            }
+                            ObsidianButton {
+                                width: 88px;
+                                height: 34px;
+                                y: 6px;
+                                text: "Написать";
+                                clicked => { FriendsActions.open-chat-with(idx); }
+                            }
+                            ObsidianButton {
+                                width: 34px;
+                                height: 34px;
+                                y: 6px;
+                                danger: true;
+                                text: "✕";
+                                clicked => { FriendsActions.remove-friend(idx); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // TAB 2: Friend Requests
+        if FriendsState.active-tab == "reqs" : ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                spacing: 8px;
+                if FriendsState.requests.length == 0 : Text {
+                    text: "Нет активных заявок в друзья.";
+                    color: #94a3b8;
+                    font-size: 13px;
+                    horizontal-alignment: center;
+                }
+                for req[idx] in FriendsState.requests : Rectangle {
+                    height: 60px;
+                    border-radius: 10px;
+                    background: #0d1117eb;
+                    border-width: 1px;
+                    border-color: #ffffff1a;
+
+                    HorizontalLayout {
+                        padding: 12px;
+                        spacing: 12px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            Text {
+                                text: req.username + " (" + req.friend-code + ")";
+                                color: #ffffff;
+                                font-size: 13.5px;
+                                font-weight: 700;
+                            }
+                            Text {
+                                text: req.incoming ? "Входящая заявка" : "Исходящая заявка (ожидание)";
+                                color: #94a3b8;
+                                font-size: 11px;
+                            }
+                        }
+                        if req.incoming : ObsidianButton {
+                            width: 96px;
+                            height: 32px;
+                            primary: true;
+                            text: "Принять";
+                            clicked => { FriendsActions.accept-request(idx); }
+                        }
+                        ObsidianButton {
+                            width: 96px;
+                            height: 32px;
+                            danger: true;
+                            text: req.incoming ? "Отклонить" : "Отменить";
+                            clicked => { FriendsActions.decline-request(idx); }
+                        }
+                    }
+                }
+            }
+        }
+
+        // TAB 3: Direct Realtime Chat
+        if FriendsState.active-tab == "chats" : HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: 12px;
+
+            // Left friend selector
+            Rectangle {
+                width: 210px;
+                border-radius: 12px;
+                background: #0d1117eb;
+                border-width: 1px;
+                border-color: #ffffff18;
+
+                ScrollView {
+                    VerticalLayout {
+                        padding: 8px;
+                        spacing: 6px;
+                        for fr[idx] in FriendsState.friends : Rectangle {
+                            height: 42px;
+                            border-radius: 8px;
+                            background: FriendsState.active-chat-user-id == fr.user-id ? #9b5cff2e : #141a26;
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                Text {
+                                    text: fr.username;
+                                    color: #ffffff;
+                                    font-size: 12.5px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { FriendsActions.open-chat-with(idx); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Right message box
+            Rectangle {
+                horizontal-stretch: 1;
+                border-radius: 12px;
+                background: #0d1117eb;
+                border-width: 1px;
+                border-color: #ffffff18;
+
+                VerticalLayout {
+                    padding: 14px;
+                    spacing: 10px;
+
+                    Text {
+                        text: FriendsState.active-chat-username != ""
+                            ? ("Чат с " + FriendsState.active-chat-username)
+                            : "Выберите друга для чата";
+                        color: #ffffff;
+                        font-size: 14px;
+                        font-weight: 800;
+                    }
+
+                    ScrollView {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            spacing: 6px;
+                            for msg in FriendsState.chat-messages : HorizontalLayout {
+                                alignment: msg.from-me ? end : start;
+                                Rectangle {
+                                    width: Math.min(420px, mtxt.preferred-width + 24px);
+                                    height: mtxt.preferred-height + 16px;
+                                    border-radius: 10px;
+                                    background: msg.from-me ? #9b5cff38 : #182030;
+                                    border-width: 1px;
+                                    border-color: msg.from-me ? #9b5cff80 : #ffffff18;
+                                    mtxt := Text {
+                                        x: 12px;
+                                        y: 8px;
+                                        width: parent.width - 24px;
+                                        text: msg.text + "  [" + msg.time + "]";
+                                        color: #f8fafc;
+                                        font-size: 12.5px;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            height: 38px;
+                            border-radius: 9px;
+                            background: #070a0f;
+                            border-width: 1px;
+                            border-color: #ffffff20;
+                            TextInput {
+                                x: 10px;
+                                width: parent.width - 20px;
+                                height: 38px;
+                                text <=> FriendsState.chat-input;
+                                color: #ffffff;
+                                font-size: 13px;
+                                vertical-alignment: center;
+                                accepted => {
+                                    FriendsActions.send-chat-message(FriendsState.chat-input);
+                                }
+                            }
+                            if FriendsState.chat-input == "" : Text {
+                                x: 10px;
+                                width: parent.width - 20px;
+                                height: 38px;
+                                text: "Написать сообщение...";
+                                color: #64748b;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                            }
+                        }
+                        ObsidianButton {
+                            width: 110px;
+                            height: 38px;
+                            primary: true;
+                            text: "Отправить";
+                            clicked => { FriendsActions.send-chat-message(FriendsState.chat-input); }
+                        }
+                    }
+                }
+            }
+        }
+
+        // TAB 4: Search Users
+        if FriendsState.active-tab == "search" : VerticalLayout {
+            vertical-stretch: 1;
+            spacing: 12px;
+
+            HorizontalLayout {
+                spacing: 8px;
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 38px;
+                    border-radius: 9px;
+                    background: #070a0f;
+                    border-width: 1px;
+                    border-color: #ffffff22;
+                    TextInput {
+                        x: 10px;
+                        width: parent.width - 20px;
+                        height: 38px;
+                        text <=> FriendsState.search-query;
+                        color: #ffffff;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                        accepted => { FriendsActions.search-users(FriendsState.search-query); }
+                    }
+                    if FriendsState.search-query == "" : Text {
+                        x: 10px;
+                        width: parent.width - 20px;
+                        height: 38px;
+                        text: "Введите ник или код друга (OMG-XXXXXX)...";
+                        color: #64748b;
+                        font-size: 12.5px;
+                        vertical-alignment: center;
+                    }
+                }
+                ObsidianButton {
+                    width: 120px;
+                    height: 38px;
+                    primary: true;
+                    text: "Найти";
+                    clicked => { FriendsActions.search-users(FriendsState.search-query); }
+                }
+            }
+
+            ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    spacing: 8px;
+                    for u[idx] in FriendsState.search-results : Rectangle {
+                        height: 56px;
+                        border-radius: 10px;
+                        background: #0d1117eb;
+                        border-width: 1px;
+                        border-color: #ffffff1a;
+                        HorizontalLayout {
+                            padding: 12px;
+                            spacing: 12px;
+                            Text {
+                                horizontal-stretch: 1;
+                                text: u.username + " (" + u.friend-code + ")";
+                                color: #ffffff;
+                                font-size: 13.5px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+                            ObsidianButton {
+                                width: 140px;
+                                height: 32px;
+                                primary: !u.already-sent;
+                                enabled: !u.already-sent;
+                                text: u.already-sent ? "Отправлено ✓" : "+ Добавить";
+                                clicked => { FriendsActions.send-friend-request(idx); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
