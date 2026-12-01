@@ -1,14 +1,16 @@
 // Async Instances Bridge: Mojang Manifest V2 (923+ versions), Create, Import (.mrpack/.zip), & Editor Modal.
 
 use omega_core::db::DbInstance;
+use omega_core::i18n::{tr, Lang};
 use omega_core::versions::{build_fallback_catalog, fetch_version_catalog, VersionCatalog, VersionType};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex};
 
 use crate::state::{
-    decode_base64_or_data_url_image, format_bytes_human, load_or_init_settings,
-    mutate_and_save_settings, pick_file_native, show_toast, sync_hud_accounts_and_shortcuts,
+    active_lang, decode_base64_or_data_url_image, format_bytes_human, load_or_init_settings,
+    mutate_and_save_settings, pick_file_native, pick_folder_native, show_toast,
+    sync_hud_accounts_and_shortcuts,
 };
 use crate::{
     EditorModRow, EditorScreenshotRow, EditorWorldRow, HudActions, InstanceEntry,
@@ -217,8 +219,11 @@ fn load_editor_tab_content(ui: &MainWindow, data_dir: &std::path::Path, inst_id:
             let files =
                 omega_core::instances_edit::list_instance_log_files(data_dir, inst_id).unwrap_or_default();
             let first = files.first().map(|s| s.as_str()).unwrap_or("latest.log");
+            let lang = active_lang(data_dir);
             let txt = omega_core::instances_edit::get_instance_log_content(data_dir, inst_id, first)
-                .unwrap_or_else(|_| "Логов ещё нет.".to_string());
+                .unwrap_or_else(|_| {
+                    tr(lang, "Логів ще немає.", "Логов ещё нет.", "No logs yet.").to_string()
+                });
             st.set_editor_logs(txt.into());
         }
         "config" => {
@@ -335,7 +340,12 @@ pub fn wire_instances(ui: &MainWindow, data_dir: PathBuf) {
                     let _ = omega_core::db::delete_instance(&conn, &id);
                 }
                 refresh_instances_list(&w, &dir_c);
-                show_toast(&w, "Сборка удалена", false);
+                let lang = active_lang(&dir_c);
+                show_toast(
+                    &w,
+                    tr(lang, "Збірку видалено", "Сборка удалена", "Instance deleted"),
+                    false,
+                );
             }
         });
     }
@@ -344,6 +354,39 @@ pub fn wire_instances(ui: &MainWindow, data_dir: PathBuf) {
         let dir_c = data_dir.clone();
         actions.on_open_instance_folder(move |id| {
             let _ = omega_core::instances_edit::open_instance_root_folder(&dir_c, &id);
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        let dir_c = data_dir.clone();
+        actions.on_create_shortcut(move |id| {
+            let ui_inner = ui_w.clone();
+            let dir_u = dir_c.clone();
+            let inst_id = id.to_string();
+            tokio::spawn(async move {
+                let lang = active_lang(&dir_u);
+                let res = tokio::task::spawn_blocking(move || {
+                    omega_core::instances_edit::create_desktop_shortcut(&dir_u, &inst_id)
+                })
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(w) = ui_inner.upgrade() {
+                        match res {
+                            Ok(path) => {
+                                let msg = match lang {
+                                    Lang::Uk => format!("Ярлик створено: {path}"),
+                                    Lang::En => format!("Desktop shortcut created: {path}"),
+                                    Lang::Ru => format!("Ярлык создан: {path}"),
+                                };
+                                show_toast(&w, msg, false);
+                            }
+                            Err(e) => show_toast(&w, e, true),
+                        }
+                    }
+                });
+            });
         });
     }
 
@@ -446,7 +489,131 @@ pub fn wire_instances(ui: &MainWindow, data_dir: PathBuf) {
             });
             st.set_create_modal_open(false);
             refresh_instances_list(&w, &dir_c);
-            show_toast(&w, format!("Сборка «{clean_name}» создана!"), false);
+            let msg = match active_lang(&dir_c) {
+                Lang::Uk => format!("Збірку «{clean_name}» створено!"),
+                Lang::En => format!("Instance \"{clean_name}\" created!"),
+                Lang::Ru => format!("Сборка «{clean_name}» создана!"),
+            };
+            show_toast(&w, msg, false);
+        });
+    }
+
+    // Export Modal handlers (.mrpack / .omega)
+    {
+        let ui_w = ui.as_weak();
+        let dir_c = data_dir.clone();
+        actions.on_open_export_modal(move |id| {
+            let Some(w) = ui_w.upgrade() else { return };
+            if let Ok(conn) = omega_core::db::init_db(&dir_c) {
+                if let Some(inst) = omega_core::db::load_instances(&conn)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .find(|i| i.id == id.as_str())
+                {
+                    let st = w.global::<InstancesState>();
+                    st.set_export_instance_id(inst.id.into());
+                    st.set_export_instance_name(inst.name.into());
+                    st.set_export_instance_version(inst.mc_version.into());
+                    st.set_export_instance_loader(inst.loader.into());
+                    if st.get_export_folder().is_empty() {
+                        let def_dir = std::env::var_os("HOME")
+                            .map(PathBuf::from)
+                            .map(|h| {
+                                let d = h.join("Desktop");
+                                if d.is_dir() { d } else { h }
+                            })
+                            .unwrap_or_else(|| PathBuf::from("."));
+                        st.set_export_folder(def_dir.to_string_lossy().to_string().into());
+                    }
+                    st.set_export_busy(false);
+                    st.set_export_modal_open(true);
+                }
+            }
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        actions.on_close_export_modal(move || {
+            if let Some(w) = ui_w.upgrade() {
+                w.global::<InstancesState>().set_export_modal_open(false);
+            }
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let dir_c = data_dir.clone();
+        actions.on_pick_export_folder(move || {
+            let ui_inner = ui_w.clone();
+            let lang = active_lang(&dir_c);
+            tokio::spawn(async move {
+                let title = tr(lang, "Оберіть теку для експорту", "Выберите папку для экспорта", "Select export folder");
+                let picked = tokio::task::spawn_blocking(move || pick_folder_native(title))
+                    .await
+                    .ok()
+                    .flatten();
+                if let Some(p) = picked {
+                    let p_str = p.to_string_lossy().to_string();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(win) = ui_inner.upgrade() {
+                            win.global::<InstancesState>().set_export_folder(p_str.into());
+                        }
+                    });
+                }
+            });
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let dir_c = data_dir.clone();
+        actions.on_confirm_export(move || {
+            let Some(w) = ui_w.upgrade() else { return };
+            let st = w.global::<InstancesState>();
+            let inst_id = st.get_export_instance_id().to_string();
+            let inst_name = st.get_export_instance_name().to_string();
+            let mc_ver = st.get_export_instance_version().to_string();
+            let loader = st.get_export_instance_loader().to_string();
+            let as_omega = st.get_export_format() == "omega";
+            let folder = st.get_export_folder().trim().to_string();
+            if folder.is_empty() || inst_id.is_empty() {
+                return;
+            }
+            let clean_file = omega_core::validate::sanitize_id(&inst_name);
+            let stem = if clean_file.is_empty() { inst_id.clone() } else { clean_file };
+            let ext = if as_omega { "omega" } else { "mrpack" };
+            let out_path = PathBuf::from(&folder).join(format!("{stem}.{ext}"));
+            let out_str = out_path.to_string_lossy().to_string();
+
+            st.set_export_busy(true);
+            let ui_inner = w.as_weak();
+            let dir_u = dir_c.clone();
+            tokio::spawn(async move {
+                let lang = active_lang(&dir_u);
+                let res = tokio::task::spawn_blocking(move || {
+                    omega_core::imports::export_instance_archive(
+                        &dir_u, &inst_id, &inst_name, &mc_ver, &loader, &out_str, as_omega, None,
+                    )
+                })
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(win) = ui_inner.upgrade() {
+                        let st = win.global::<InstancesState>();
+                        st.set_export_busy(false);
+                        match res {
+                            Ok(saved) => {
+                                st.set_export_modal_open(false);
+                                let msg = match lang {
+                                    Lang::Uk => format!("Збірку експортовано: {saved}"),
+                                    Lang::En => format!("Exported instance: {saved}"),
+                                    Lang::Ru => format!("Сборка экспортирована: {saved}"),
+                                };
+                                show_toast(&win, msg, false);
+                            }
+                            Err(e) => show_toast(&win, e, true),
+                        }
+                    }
+                });
+            });
         });
     }
 
@@ -472,11 +639,19 @@ pub fn wire_instances(ui: &MainWindow, data_dir: PathBuf) {
     }
     {
         let ui_w = ui.as_weak();
+        let dir_c = data_dir.clone();
         actions.on_pick_import_file(move || {
             let ui_inner = ui_w.clone();
+            let lang = active_lang(&dir_c);
             tokio::spawn(async move {
-                let picked = tokio::task::spawn_blocking(|| {
-                    pick_file_native("Выберите архив (.mrpack, .zip)", "*.mrpack *.zip")
+                let title = tr(
+                    lang,
+                    "Оберіть архів (.mrpack, .zip)",
+                    "Выберите архив (.mrpack, .zip)",
+                    "Choose archive (.mrpack, .zip)",
+                );
+                let picked = tokio::task::spawn_blocking(move || {
+                    pick_file_native(title, "*.mrpack *.zip *.omega")
                 })
                 .await
                 .ok()
@@ -578,7 +753,12 @@ pub fn wire_instances(ui: &MainWindow, data_dir: PathBuf) {
                                 });
                                 st.set_import_modal_open(false);
                                 refresh_instances_list(&win, &dir_u);
-                                show_toast(&win, format!("Импортировано «{}»!", sum.name), false);
+                                let msg = match active_lang(&dir_u) {
+                                    Lang::Uk => format!("Імпортовано «{}»!", sum.name),
+                                    Lang::En => format!("Imported \"{}\"!", sum.name),
+                                    Lang::Ru => format!("Импортировано «{}»!", sum.name),
+                                };
+                                show_toast(&win, msg, false);
                             }
                             Err(e) => st.set_import_error(e.into()),
                         }
@@ -728,12 +908,12 @@ pub fn wire_instances(ui: &MainWindow, data_dir: PathBuf) {
             let dir_u = dir_c.clone();
             tokio::spawn(async move {
                 let filter = if tab_s == "mods" { "*.jar" } else { "*.zip" };
-                let picked = tokio::task::spawn_blocking(move || {
-                    pick_file_native("Добавить файл в сборку", filter)
-                })
-                .await
-                .ok()
-                .flatten();
+                let lang = active_lang(&dir_u);
+                let title = tr(lang, "Додати файл до збірки", "Добавить файл в сборку", "Add file to instance");
+                let picked = tokio::task::spawn_blocking(move || pick_file_native(title, filter))
+                    .await
+                    .ok()
+                    .flatten();
                 if let Some(p) = picked {
                     let p_str = p.to_string_lossy().to_string();
                     let _ = match tab_s.as_str() {
@@ -761,6 +941,45 @@ pub fn wire_instances(ui: &MainWindow, data_dir: PathBuf) {
     {
         let ui_w = ui.as_weak();
         let dir_c = data_dir.clone();
+        actions.on_update_all_mods(move || {
+            let Some(w) = ui_w.upgrade() else { return };
+            let st = w.global::<InstancesState>();
+            if st.get_updating_mods() {
+                return;
+            }
+            let inst_id = st.get_editor_instance_id().to_string();
+            if inst_id.is_empty() {
+                return;
+            }
+            st.set_updating_mods(true);
+            let ui_inner = w.as_weak();
+            let dir_u = dir_c.clone();
+            tokio::spawn(async move {
+                let lang = active_lang(&dir_u);
+                let res = omega_core::download::update_all_mods(&dir_u, &inst_id, None).await;
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(win) = ui_inner.upgrade() {
+                        win.global::<InstancesState>().set_updating_mods(false);
+                        load_editor_tab_content(&win, &dir_u, &inst_id, "mods");
+                        match res {
+                            Ok(count) => {
+                                let msg = match lang {
+                                    Lang::Uk => format!("Оновлено модів: {count}"),
+                                    Lang::En => format!("Updated {count} mods"),
+                                    Lang::Ru => format!("Обновлено модов: {count}"),
+                                };
+                                show_toast(&win, msg, false);
+                            }
+                            Err(e) => show_toast(&win, e, true),
+                        }
+                    }
+                });
+            });
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let dir_c = data_dir.clone();
         actions.on_open_editor_subfolder(move |tab| {
             if let Some(w) = ui_w.upgrade() {
                 let inst_id = w.global::<InstancesState>().get_editor_instance_id().to_string();
@@ -775,7 +994,12 @@ pub fn wire_instances(ui: &MainWindow, data_dir: PathBuf) {
             if let Some(w) = ui_w.upgrade() {
                 let inst_id = w.global::<InstancesState>().get_editor_instance_id().to_string();
                 let _ = omega_core::instances_edit::save_instance_notes(&dir_c, &inst_id, &notes);
-                show_toast(&w, "Заметки сохранены", false);
+                let lang = active_lang(&dir_c);
+                show_toast(
+                    &w,
+                    tr(lang, "Нотатки збережено", "Заметки сохранены", "Notes saved"),
+                    false,
+                );
             }
         });
     }
@@ -798,7 +1022,12 @@ pub fn wire_instances(ui: &MainWindow, data_dir: PathBuf) {
             cfg.pre_launch_command = Some(st.get_editor_cfg_pre_launch().to_string());
             cfg.post_exit_command = Some(st.get_editor_cfg_post_exit().to_string());
             let _ = omega_core::instances_edit::save_instance_config(&dir_c, &inst_id, &cfg);
-            show_toast(&w, "Настройки сборки сохранены", false);
+            let lang = active_lang(&dir_c);
+            show_toast(
+                &w,
+                tr(lang, "Налаштування збірки збережено", "Настройки сборки сохранены", "Instance config saved"),
+                false,
+            );
         });
     }
 }

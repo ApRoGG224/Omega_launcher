@@ -1,7 +1,7 @@
 // Instances Screen: Version/Modpack cards, Custom Obsidian Folder Dropdown, Search, Create & Import triggers.
 import { ScrollView } from "std-widgets.slint";
 import { Theme, I18n, HudState } from "../globals.slint";
-import { ObsidianButton, InstanceIconBadge, PixelSpinner } from "../components.slint";
+import { ObsidianButton, ObsidianIconButton, InstanceIconBadge, PixelSpinner } from "../components.slint";
 
 export struct InstanceEntry {
     id: string,
@@ -114,6 +114,17 @@ export global InstancesState {
     in-out property <bool> editor-cfg-zink: false;
     in-out property <string> editor-cfg-pre-launch: "";
     in-out property <string> editor-cfg-post-exit: "";
+    in-out property <bool> updating-mods: false;
+
+    // Export Instance Modal State
+    in-out property <bool> export-modal-open: false;
+    in-out property <string> export-instance-id: "";
+    in-out property <string> export-instance-name: "";
+    in-out property <string> export-instance-version: "";
+    in-out property <string> export-instance-loader: "";
+    in-out property <string> export-format: "mrpack"; // "mrpack" | "omega"
+    in-out property <string> export-folder: "";
+    in-out property <bool> export-busy: false;
 }
 
 export global InstancesActions {
@@ -123,6 +134,7 @@ export global InstancesActions {
     callback launch-instance(string);
     callback delete-instance(string);
     callback open-instance-folder(string);
+    callback create-shortcut(string);
 
     callback open-create-modal();
     callback close-create-modal();
@@ -137,12 +149,18 @@ export global InstancesActions {
     callback inspect-import-path(string);
     callback confirm-import();
 
+    callback open-export-modal(string);
+    callback close-export-modal();
+    callback pick-export-folder();
+    callback confirm-export();
+
     callback open-editor(string);
     callback close-editor();
     callback switch-editor-tab(string);
     callback toggle-editor-item(string, int);
     callback delete-editor-item(string, int);
     callback add-editor-file(string);
+    callback update-all-mods();
     callback open-editor-subfolder(string);
     callback save-editor-notes(string);
     callback save-editor-config();
@@ -166,7 +184,7 @@ export component InstancesScreenView inherits Rectangle {
                 border-radius: 10px;
                 background: #101520eb;
                 border-width: 1px;
-                border-color: InstancesState.folder-dropdown-open ? #9b5cff : #ffffff1f;
+                border-color: InstancesState.folder-dropdown-open ? #5796dc : #ffffff1f;
 
                 HorizontalLayout {
                     padding-left: 12px;
@@ -175,7 +193,7 @@ export component InstancesScreenView inherits Rectangle {
                     Text {
                         horizontal-stretch: 1;
                         text: InstancesState.selected-folder-name;
-                        color: #f8fafc;
+                        color: #e6e8ec;
                         font-family: Theme.font-ui;
                         font-size: 13px;
                         font-weight: 700;
@@ -187,7 +205,7 @@ export component InstancesScreenView inherits Rectangle {
                         height: 14px;
                         y: 12px;
                         source: @image-url("../../assets/svg/chevron_down.svg");
-                        colorize: #94a3b8;
+                        colorize: #8b919c;
                     }
                 }
                 TouchArea {
@@ -203,9 +221,9 @@ export component InstancesScreenView inherits Rectangle {
                 horizontal-stretch: 1;
                 height: 38px;
                 border-radius: 10px;
-                background: #0b0f17e8;
+                background: #090c11eb;
                 border-width: 1px;
-                border-color: iq.has-focus ? #9b5cff : #ffffff1f;
+                border-color: iq.has-focus ? #5796dc : #ffffff18;
 
                 iq := TextInput {
                     x: 12px;
@@ -222,7 +240,7 @@ export component InstancesScreenView inherits Rectangle {
                     x: 12px;
                     width: parent.width - 44px;
                     height: 38px;
-                    text: "Поиск сборок по названию или версии...";
+                    text: I18n.instances-search-ph;
                     color: #64748b;
                     font-family: Theme.font-ui;
                     font-size: 12.5px;
@@ -241,7 +259,7 @@ export component InstancesScreenView inherits Rectangle {
             ObsidianButton {
                 width: 120px;
                 height: 38px;
-                text: "Импорт";
+                text: I18n.import-instance;
                 clicked => { InstancesActions.open-import-modal(); }
             }
 
@@ -249,7 +267,7 @@ export component InstancesScreenView inherits Rectangle {
                 width: 150px;
                 height: 38px;
                 primary: true;
-                text: "+ Создать";
+                text: I18n.create-instance;
                 clicked => { InstancesActions.open-create-modal(); }
             }
         }
@@ -265,7 +283,7 @@ export component InstancesScreenView inherits Rectangle {
                 if InstancesState.instances.length == 0 : Rectangle {
                     height: 160px;
                     Text {
-                        text: "Нет сборок. Нажмите '+ Создать' или 'Импорт'.";
+                        text: I18n.instances-empty;
                         color: #94a3b8;
                         font-family: Theme.font-ui;
                         font-size: 14px;
@@ -276,10 +294,10 @@ export component InstancesScreenView inherits Rectangle {
 
                 for inst in InstancesState.instances : Rectangle {
                     height: 82px;
-                    border-radius: 12px;
-                    background: inst.selected ? #192233f2 : (row-t.has-hover ? #131926f0 : #0d1117eb);
+                    border-radius: 14px;
+                    background: inst.selected ? #141821f5 : (row-t.has-hover ? #121722f0 : #0d1117eb);
                     border-width: 1px;
-                    border-color: inst.selected ? #9b5cffb0 : (row-t.has-hover ? #ffffff2c : #ffffff18);
+                    border-color: inst.selected ? #ffffff38 : (row-t.has-hover ? #ffffff2c : #ffffff14);
 
                     animate background { duration: 120ms; }
 
@@ -311,7 +329,7 @@ export component InstancesScreenView inherits Rectangle {
                                 alignment: start;
                                 Text {
                                     text: inst.name;
-                                    color: #ffffff;
+                                    color: #e6e8ec;
                                     font-family: Theme.font-ui;
                                     font-size: 15.5px;
                                     font-weight: 800;
@@ -320,12 +338,12 @@ export component InstancesScreenView inherits Rectangle {
                                     height: 20px;
                                     width: act-lbl.preferred-width + 14px;
                                     border-radius: 6px;
-                                    background: #9b5cff2e;
+                                    background: #252e40;
                                     border-width: 1px;
-                                    border-color: #9b5cff80;
+                                    border-color: #ffffff38;
                                     act-lbl := Text {
-                                        text: "Активна";
-                                        color: #ddd6fe;
+                                        text: I18n.active-badge;
+                                        color: #e6e8ec;
                                         font-family: Theme.font-ui;
                                         font-size: 10px;
                                         font-weight: 700;
@@ -380,7 +398,7 @@ export component InstancesScreenView inherits Rectangle {
 
                         // Quick Instance Action Buttons
                         HorizontalLayout {
-                            spacing: 8px;
+                            spacing: 7px;
                             padding-top: 9px;
 
                             ObsidianButton {
@@ -392,52 +410,31 @@ export component InstancesScreenView inherits Rectangle {
                             }
 
                             ObsidianButton {
-                                width: 104px;
+                                width: 96px;
                                 height: 34px;
-                                text: "Редактор";
+                                text: I18n.editor-btn;
                                 clicked => { InstancesActions.open-editor(inst.id); }
                             }
 
-                            Rectangle {
-                                width: 34px;
-                                height: 34px;
-                                border-radius: 9px;
-                                background: fbtn.has-hover ? #252f42 : #161b25;
-                                border-width: 1px;
-                                border-color: #ffffff1c;
-                                Image {
-                                    width: 15px;
-                                    height: 15px;
-                                    x: 9.5px;
-                                    y: 9.5px;
-                                    source: @image-url("../../assets/svg/folder.svg");
-                                    colorize: #cbd5e1;
-                                }
-                                fbtn := TouchArea {
-                                    mouse-cursor: pointer;
-                                    clicked => { InstancesActions.open-instance-folder(inst.id); }
-                                }
+                            ObsidianIconButton {
+                                icon-source: @image-url("../../assets/svg/folder.svg");
+                                clicked => { InstancesActions.open-instance-folder(inst.id); }
                             }
 
-                            Rectangle {
-                                width: 34px;
-                                height: 34px;
-                                border-radius: 9px;
-                                background: dbtn.has-hover ? #ef444429 : #161b25;
-                                border-width: 1px;
-                                border-color: dbtn.has-hover ? #f87171 : #ffffff1c;
-                                Image {
-                                    width: 15px;
-                                    height: 15px;
-                                    x: 9.5px;
-                                    y: 9.5px;
-                                    source: @image-url("../../assets/svg/trash.svg");
-                                    colorize: dbtn.has-hover ? #f87171 : #94a3b8;
-                                }
-                                dbtn := TouchArea {
-                                    mouse-cursor: pointer;
-                                    clicked => { InstancesActions.delete-instance(inst.id); }
-                                }
+                            ObsidianIconButton {
+                                icon-source: @image-url("../../assets/svg/upload.svg");
+                                clicked => { InstancesActions.open-export-modal(inst.id); }
+                            }
+
+                            ObsidianIconButton {
+                                icon-source: @image-url("../../assets/svg/external_link.svg");
+                                clicked => { InstancesActions.create-shortcut(inst.id); }
+                            }
+
+                            ObsidianIconButton {
+                                danger: true;
+                                icon-source: @image-url("../../assets/svg/trash.svg");
+                                clicked => { InstancesActions.delete-instance(inst.id); }
                             }
                         }
                     }
@@ -446,53 +443,65 @@ export component InstancesScreenView inherits Rectangle {
         }
     }
 
-    // Floating Custom Folder Dropdown
+    // Click-outside backdrop + Floating Custom Folder Dropdown
     if InstancesState.folder-dropdown-open : Rectangle {
-        x: 4px;
-        y: 48px;
-        width: 210px;
-        border-radius: 10px;
-        background: #0e1118f8;
-        border-width: 1px;
-        border-color: #ffffff28;
+        width: 100%;
+        height: 100%;
+        background: transparent;
 
-        VerticalLayout {
-            padding: 5px;
-            spacing: 4px;
-            for folder in InstancesState.folders : Rectangle {
-                height: 34px;
-                border-radius: 7px;
-                background: InstancesState.selected-folder-id == folder.id
-                    ? #9b5cff33
-                    : (ft.has-hover ? #ffffff14 : transparent);
+        TouchArea {
+            clicked => { InstancesState.folder-dropdown-open = false; }
+        }
 
-                HorizontalLayout {
-                    padding-left: 8px;
-                    padding-right: 8px;
-                    spacing: 8px;
-                    InstanceIconBadge {
-                        width: 20px;
-                        height: 20px;
-                        y: 7px;
-                        icon-id: folder.icon;
-                        icon-size: 14px;
-                        corner-radius: 4px;
+        Rectangle {
+            x: 4px;
+            y: 48px;
+            width: 210px;
+            border-radius: 10px;
+            background: #0d1117fa;
+            border-width: 1px;
+            border-color: #ffffff24;
+
+            TouchArea {}
+
+            VerticalLayout {
+                padding: 5px;
+                spacing: 4px;
+                for folder in InstancesState.folders : Rectangle {
+                    height: 34px;
+                    border-radius: 7px;
+                    background: InstancesState.selected-folder-id == folder.id
+                        ? #252e40
+                        : (ft.has-hover ? #ffffff14 : transparent);
+
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 8px;
+                        InstanceIconBadge {
+                            width: 20px;
+                            height: 20px;
+                            y: 7px;
+                            icon-id: folder.icon;
+                            icon-size: 14px;
+                            corner-radius: 4px;
+                        }
+                        Text {
+                            horizontal-stretch: 1;
+                            text: folder.name;
+                            color: #e6e8ec;
+                            font-family: Theme.font-ui;
+                            font-size: 12.5px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
                     }
-                    Text {
-                        horizontal-stretch: 1;
-                        text: folder.name;
-                        color: #f2f4f8;
-                        font-family: Theme.font-ui;
-                        font-size: 12.5px;
-                        font-weight: 600;
-                        vertical-alignment: center;
-                    }
-                }
-                ft := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => {
-                        InstancesState.folder-dropdown-open = false;
-                        InstancesActions.select-folder(folder.id);
+                    ft := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            InstancesState.folder-dropdown-open = false;
+                            InstancesActions.select-folder(folder.id);
+                        }
                     }
                 }
             }

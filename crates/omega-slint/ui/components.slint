@@ -4,14 +4,14 @@ import { Theme } from "globals.slint";
 export component ObsidianCard inherits Rectangle {
     in property <bool> interactive: false;
     in property <bool> active: false;
-    in property <length> corner-radius: 12px;
-    in property <color> custom-bg: #111621cc;
+    in property <length> corner-radius: 14px;
+    in property <color> custom-bg: #0d1117f0;
     callback clicked;
 
-    background: active ? #1b2436e6 : (interactive && touch.has-hover ? #181f2ee6 : custom-bg);
+    background: active ? #161c28f5 : (interactive && touch.has-hover ? #131822f2 : custom-bg);
     border-radius: corner-radius;
     border-width: active ? 1.5px : 1px;
-    border-color: active ? #9b5cffb0 : (interactive && touch.has-hover ? #ffffff36 : #ffffff18);
+    border-color: active ? #ffffff42 : (interactive && touch.has-hover ? #ffffff38 : #ffffff14);
 
     animate background { duration: 140ms; }
     animate border-color { duration: 140ms; }
@@ -25,6 +25,8 @@ export component ObsidianCard inherits Rectangle {
 
 export component ObsidianButton inherits Rectangle {
     in property <string> text: "";
+    in property <image> icon-source;
+    in property <bool> has-icon: false;
     in property <bool> primary: false;
     in property <bool> danger: false;
     in property <bool> active: false;
@@ -36,32 +38,132 @@ export component ObsidianButton inherits Rectangle {
     height: 36px;
     border-radius: corner-radius;
     background: !enabled ? #161b2488 :
-        danger ? (touch.pressed ? #9c3735 : touch.has-hover ? #c44e4b : #b3423f) :
-        primary ? (touch.pressed ? #7f44db : touch.has-hover ? #a870ff : #9b5cff) :
-        active ? #252f42 :
-        (touch.pressed ? #121722 : touch.has-hover ? #232c3d : #19202d);
+        danger ? (touch.pressed ? #9c3735 : touch.has-hover ? #ef44443d : #ef44441f) :
+        primary ? (touch.pressed ? #cfd4dc : touch.has-hover ? #ffffff : #e6e8ec) :
+        active ? #252e40 :
+        (touch.pressed ? #14171d : touch.has-hover ? #22262e : #1a1d24);
     border-width: 1px;
-    border-color: danger ? #d96b68 :
-        primary ? #c9a8ff88 :
-        active ? #ffffff42 : #ffffff1f;
+    border-color: !enabled ? #ffffff12 :
+        danger ? (touch.has-hover ? #ef4444 : #f8717140) :
+        primary ? #ffffff :
+        active ? #ffffff47 :
+        (touch.has-hover ? #ffffff38 : #ffffff14);
 
     animate background { duration: 120ms; }
     animate border-color { duration: 120ms; }
 
-    Text {
-        text: root.text;
-        color: !root.enabled ? #6e7787 : (root.primary || root.danger || root.active ? #ffffff : #e2e8f0);
-        font-family: Theme.font-ui;
-        font-size: root.font-size;
-        font-weight: 700;
-        horizontal-alignment: center;
-        vertical-alignment: center;
+    HorizontalLayout {
+        alignment: center;
+        spacing: 6px;
+        padding-left: 8px;
+        padding-right: 8px;
+
+        if root.has-icon : Image {
+            width: 14px;
+            height: 14px;
+            y: (parent.height - self.height) / 2;
+            source: root.icon-source;
+            colorize: !root.enabled ? #6e7787 :
+                root.primary ? #0d1117 :
+                root.danger ? (touch.has-hover ? #ffffff : #f87171) :
+                root.active ? #ffffff : #e6e8ec;
+        }
+
+        Text {
+            text: root.text;
+            color: !root.enabled ? #6e7787 :
+                root.primary ? #0d1117 :
+                root.danger ? (touch.has-hover ? #ffffff : #f87171) :
+                root.active ? #ffffff : #e6e8ec;
+            font-family: Theme.font-ui;
+            font-size: root.font-size;
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
     }
 
     touch := TouchArea {
         enabled: root.enabled;
         mouse-cursor: root.enabled ? pointer : default;
         clicked => { root.clicked(); }
+    }
+}
+
+export component ObsidianIconButton inherits Rectangle {
+    in property <image> icon-source;
+    in property <length> icon-size: 15px;
+    in property <bool> primary: false;
+    in property <bool> danger: false;
+    in property <bool> active: false;
+    in property <bool> enabled: true;
+    in property <length> corner-radius: 9px;
+    callback clicked;
+
+    width: 34px;
+    height: 34px;
+    border-radius: corner-radius;
+    background: !enabled ? #161b2488 :
+        danger ? (touch.pressed ? #9c3735 : touch.has-hover ? #ef44443d : #ef44441f) :
+        primary ? (touch.pressed ? #cfd4dc : touch.has-hover ? #ffffff : #e6e8ec) :
+        active ? #252e40 :
+        (touch.pressed ? #14171d : touch.has-hover ? #22262e : #1a1d24);
+    border-width: 1px;
+    border-color: !enabled ? #ffffff12 :
+        danger ? (touch.has-hover ? #ef4444 : #f8717140) :
+        primary ? #ffffff :
+        active ? #ffffff47 :
+        (touch.has-hover ? #ffffff38 : #ffffff14);
+
+    animate background { duration: 120ms; }
+    animate border-color { duration: 120ms; }
+
+    Image {
+        width: root.icon-size;
+        height: root.icon-size;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        source: root.icon-source;
+        colorize: !root.enabled ? #6e7787 :
+            root.primary ? #0d1117 :
+            root.danger ? (touch.has-hover ? #ffffff : #f87171) :
+            (touch.has-hover || root.active ? #ffffff : #94a3b8);
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component ModalShell inherits Rectangle {
+    in property <length> dialog-width: 560px;
+    in property <length> dialog-height: 440px;
+    callback backdrop-clicked;
+
+    width: 100%;
+    height: 100%;
+    background: #04070ed6;
+
+    TouchArea {
+        clicked => { root.backdrop-clicked(); }
+    }
+
+    Rectangle {
+        width: Math.min(root.dialog-width, parent.width - 40px);
+        height: Math.min(root.dialog-height, parent.height - 40px);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 16px;
+        background: #0d1117fa;
+        border-width: 1px;
+        border-color: #ffffff1f;
+
+        // Swallow inner clicks so backdrop does not dismiss when clicking inside the dialog
+        TouchArea {}
+
+        @children
     }
 }
 
@@ -98,9 +200,9 @@ export component ObsidianRow inherits Rectangle {
 
     height: 46px;
     border-radius: 10px;
-    background: selected ? #232e42 : (touch.has-hover && interactive ? #19202e : #121722);
+    background: selected ? #252e40 : (touch.has-hover && interactive ? #1a1d24 : #0d1117);
     border-width: 1px;
-    border-color: selected ? #9b5cff99 : (touch.has-hover && interactive ? #ffffff2c : #ffffff12);
+    border-color: selected ? #ffffff38 : (touch.has-hover && interactive ? #ffffff2c : #ffffff14);
 
     animate background { duration: 120ms; }
 
@@ -163,7 +265,7 @@ export component InstanceIconBadge inherits Rectangle {
 // Stepped pixel spinner (zero round circles, strict Minecraft aesthetic).
 export component PixelSpinner inherits Rectangle {
     in property <length> size: 22px;
-    in property <color> block-color: #9b5cff;
+    in property <color> block-color: #e6e8ec;
     in property <bool> running: true;
 
     width: size;

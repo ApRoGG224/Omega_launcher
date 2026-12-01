@@ -72,7 +72,7 @@ export component ConsoleScreenView inherits Rectangle {
                     pid-lbl := Text {
                         text: HudState.game-running
                             ? ("PID " + ConsoleState.game-pid + " · " + ConsoleState.elapsed-text)
-                            : "Idle";
+                            : I18n.idle-status;
                         color: HudState.game-running ? #34d399 : #94a3b8;
                         font-size: 11px;
                         font-weight: 700;
@@ -84,7 +84,7 @@ export component ConsoleScreenView inherits Rectangle {
                     width: 110px;
                     height: 32px;
                     danger: true;
-                    text: "Убить";
+                    text: I18n.kill-short;
                     clicked => { ConsoleActions.kill-game(); }
                 }
             }
@@ -115,7 +115,7 @@ export component ConsoleScreenView inherits Rectangle {
                     x: 10px;
                     width: parent.width - 20px;
                     height: 34px;
-                    text: "Фильтр по тексту лога...";
+                    text: I18n.console-filter-ph;
                     color: #64748b;
                     font-size: 12px;
                     vertical-alignment: center;
@@ -126,7 +126,7 @@ export component ConsoleScreenView inherits Rectangle {
                 width: 96px;
                 height: 34px;
                 font-size: 11.5px;
-                text: "# Номера";
+                text: I18n.line-nums-btn;
                 active: ConsoleState.show-line-numbers;
                 clicked => { ConsoleState.show-line-numbers = !ConsoleState.show-line-numbers; }
             }
@@ -134,21 +134,21 @@ export component ConsoleScreenView inherits Rectangle {
                 width: 96px;
                 height: 34px;
                 font-size: 11.5px;
-                text: "Копировать";
+                text: I18n.copy-btn;
                 clicked => { ConsoleActions.copy-logs(); }
             }
             ObsidianButton {
                 width: 96px;
                 height: 34px;
                 font-size: 11.5px;
-                text: "Экспорт";
+                text: I18n.export-btn;
                 clicked => { ConsoleActions.export-logs(); }
             }
             ObsidianButton {
                 width: 88px;
                 height: 34px;
                 font-size: 11.5px;
-                text: "Папка";
+                text: I18n.folder-btn;
                 clicked => { ConsoleActions.open-logs-folder(); }
             }
             ObsidianButton {
@@ -156,7 +156,7 @@ export component ConsoleScreenView inherits Rectangle {
                 height: 34px;
                 font-size: 11.5px;
                 danger: true;
-                text: "Очистить";
+                text: I18n.clear-btn;
                 clicked => { ConsoleActions.clear-logs(); }
             }
         }

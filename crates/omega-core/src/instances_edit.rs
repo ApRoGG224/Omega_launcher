@@ -800,17 +800,67 @@ pub fn open_instance_root_folder(data_dir: &Path, instance_id: &str) -> Result<(
 }
 
 pub fn create_desktop_shortcut(data_dir: &Path, instance_id: &str) -> Result<String, String> {
-    let instance_path = crate::validate::instance_root_dir(data_dir, instance_id)?;
-    let canonical = fs::canonicalize(&instance_path).unwrap_or(instance_path);
+    let exe_path = std::env::current_exe()
+        .map_err(|e| e.to_string())?
+        .to_string_lossy()
+        .to_string();
+    let inst_name = crate::db::init_db(data_dir)
+        .ok()
+        .and_then(|c| crate::db::load_instances(&c).ok())
+        .and_then(|list| list.into_iter().find(|i| i.id == instance_id))
+        .map(|i| i.name)
+        .unwrap_or_else(|| instance_id.to_string());
+    create_desktop_launch_shortcut(data_dir, instance_id, &inst_name, &exe_path)
+}
+
+/// Creates an executable `.desktop` launch shortcut on Desktop calling `<exe_path> --launch <instance_id>`.
+pub fn create_desktop_launch_shortcut(
+    data_dir: &Path,
+    instance_id: &str,
+    instance_name: &str,
+    exe_path: &str,
+) -> Result<String, String> {
+    let _ = crate::validate::validate_instance_id(instance_id)?;
     let desktop_dir = dirs::desktop_dir().ok_or_else(|| "Desktop directory not found".to_string())?;
     fs::create_dir_all(&desktop_dir).map_err(|e| e.to_string())?;
+
     let safe_id = crate::validate::sanitize_id(instance_id);
-    let shortcut_path = desktop_dir.join(format!("Omega Launcher - {safe_id}.desktop"));
+    let safe_file_name = crate::validate::sanitize_id(instance_name);
+    let shortcut_name = if safe_file_name.is_empty() {
+        safe_id.clone()
+    } else {
+        safe_file_name
+    };
+    let shortcut_path = desktop_dir.join(format!("Omega Launcher - {shortcut_name}.desktop"));
+
+    // Resolve optional launcher PNG icon path next to repo or data dir
+    let icon_line = [
+        PathBuf::from("public/icons/128x128.png"),
+        PathBuf::from("src-tauri/icons/128x128.png"),
+        data_dir.join("icon.png"),
+    ]
+    .into_iter()
+    .find(|p| p.exists())
+    .and_then(|p| fs::canonicalize(p).ok())
+    .map(|p| p.to_string_lossy().to_string())
+    .unwrap_or_else(|| "minecraft".to_string());
+
+    let clean_name = instance_name.replace(['\r', '\n'], " ");
     let content = format!(
-        "[Desktop Entry]\nType=Application\nName=Omega Launcher Instance {safe_id}\nExec=xdg-open \"{}\"\nTerminal=false\n",
-        canonical.to_string_lossy()
+        "[Desktop Entry]\nVersion=1.0\nType=Application\nName={clean_name} (Omega)\nComment=Launch {clean_name} in Omega Launcher\nExec=\"{exe_path}\" --launch \"{instance_id}\"\nIcon={icon_line}\nTerminal=false\nCategories=Game;\n"
     );
     fs::write(&shortcut_path, content).map_err(|e| e.to_string())?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = fs::metadata(&shortcut_path) {
+            let mut perms = meta.permissions();
+            perms.set_mode(0o755);
+            let _ = fs::set_permissions(&shortcut_path, perms);
+        }
+    }
+
     Ok(shortcut_path.to_string_lossy().to_string())
 }
 

@@ -2,25 +2,26 @@
 
 use futures_util::stream::{self, StreamExt};
 use omega_core::customization::{load_recent_skins, save_recent_skins, RecentSkinItem};
-use slint::{ComponentHandle, Model, ModelRc, VecModel};
+use slint::{ComponentHandle, Image as SlintImage, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::character_3d::{
-    render_cape_3d_preview, render_crown_3d_preview, render_wardrobe_3d_preview, SoftRasterizer,
-    StageCharacter,
+    render_cape_3d_preview, render_crown_3d_preview_into, render_wardrobe_3d_preview_into,
+    SoftRasterizer, StageCharacter,
 };
 use crate::state::{
-    extract_skin_head_avatar, load_or_init_settings, mutate_and_save_settings, pick_file_native,
-    resolve_cape_bytes, resolve_skin_bytes, rgba_to_slint_image, show_toast,
+    active_lang, extract_skin_head_avatar, load_or_init_settings, mutate_and_save_settings,
+    pick_file_native, resolve_cape_bytes, resolve_skin_bytes, rgba_to_slint_image, show_toast,
     sync_hud_accounts_and_shortcuts,
 };
 use crate::{
-    HudActions, HudState, InsideSkinEntry, MainWindow, MicrosoftCapeEntry, RecentSkinEntry,
-    StoreActions, StoreState,
+    HudActions, HudState, InsideSkinEntry, MainWindow, MicrosoftCapeEntry, ModalState,
+    RecentSkinEntry, StoreActions, StoreState,
 };
+use omega_core::i18n::{tr, Lang};
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -171,7 +172,13 @@ fn record_and_equip_skin(
             }
         });
     } else {
-        show_toast(ui, format!("Скин «{skin_name}» надет!"), false);
+        let lang = active_lang(data_dir);
+        let msg = match lang {
+            Lang::Uk => format!("Скін «{skin_name}» надіто!"),
+            Lang::En => format!("Skin \"{skin_name}\" equipped!"),
+            Lang::Ru => format!("Скин «{skin_name}» надет!"),
+        };
+        show_toast(ui, msg, false);
     }
 }
 
@@ -293,6 +300,13 @@ fn load_microsoft_capes_async(
                     }
                 }
 
+                let lang = active_lang(&data_dir);
+                let cape_desc = tr(
+                    lang,
+                    "Офіційний плащ облікового запису Microsoft Mojang",
+                    "Официальный плащ учётной записи Microsoft Mojang",
+                    "Official Microsoft Mojang account cape",
+                );
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(w) = ui_weak.upgrade() {
                         let st = w.global::<StoreState>();
@@ -304,7 +318,7 @@ fn load_microsoft_capes_async(
                                 id: c.id.into(),
                                 alias: c.alias.clone().into(),
                                 title: format!("{} Cape", c.alias).into(),
-                                desc: "Официальный плащ учётной записи Microsoft Mojang".into(),
+                                desc: cape_desc.into(),
                                 preview_image: preview
                                     .as_ref()
                                     .map(rgba_to_slint_image)
@@ -343,12 +357,15 @@ pub fn wire_store(
     }
     refresh_recent_ui(ui, &data_dir);
 
-    // Pre-render static Crown + Wardrobe initial snapshots once
+    // Pre-render static Crown + Wardrobe initial snapshots once using reused buffers
     {
         let g = stage.lock().unwrap();
-        let crown_img = render_crown_3d_preview(0.3, 180, 145, 0.0, 0.0);
+        let mut cras = SoftRasterizer::new(180, 145, 32.0);
+        let crown_bytes = render_crown_3d_preview_into(&mut cras, 0.3, 0.0, 0.0);
+        let crown_buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(crown_bytes, 180, 145);
+
         let mut wras = SoftRasterizer::new(360, 420, 38.0);
-        let ward_img = render_wardrobe_3d_preview(
+        let ward_bytes = render_wardrobe_3d_preview_into(
             &mut wras,
             &g.skin,
             g.is_alex,
@@ -356,55 +373,176 @@ pub fn wire_store(
             g.pose.crown_equipped,
             "full",
         );
+        let ward_buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(ward_bytes, 360, 420);
+
         let st = ui.global::<StoreState>();
-        st.set_crown_preview_image(rgba_to_slint_image(&crown_img));
-        st.set_wardrobe_preview_image(rgba_to_slint_image(&ward_img));
+        st.set_crown_preview_image(SlintImage::from_rgba8(crown_buf));
+        st.set_wardrobe_preview_image(SlintImage::from_rgba8(ward_buf));
     }
 
     let skins_loaded = Arc::new(AtomicBool::new(false));
     let current_page = Arc::new(AtomicU32::new(1));
 
-    // Wardrobe & Crown live 28 FPS preview loop ONLY while Store Cosmetics tab is open
+    // Crown live 24 FPS preview timer + single persistent worker thread (zero cross-thread buffer allocs)
+    struct CosTick {
+        elapsed: f32,
+        focus: u8,
+    }
+
     let ui_cos = ui.as_weak();
     let stage_cos = stage.clone();
-    tokio::spawn(async move {
-        let start = Instant::now();
-        let mut wras = SoftRasterizer::new(360, 420, 38.0);
-        loop {
-            let (is_cos_open, focus_zone) = match ui_cos.upgrade() {
-                Some(w) => (
-                    w.get_active_screen() == "store"
-                        && w.global::<StoreState>().get_active_tab() == "cos",
-                    w.global::<StoreState>().get_wardrobe_focus().to_string(),
-                ),
-                None => break,
-            };
+    let cos_in_flight = Arc::new(AtomicBool::new(false));
+    let cos_start = Instant::now();
+    let crown_front = Arc::new(StdMutex::new(vec![0u8; 180 * 145 * 4]));
+    let ward_front = Arc::new(StdMutex::new(vec![0u8; 360 * 420 * 4]));
+    let (cos_tx, cos_rx) = std::sync::mpsc::sync_channel::<CosTick>(1);
 
-            if !is_cos_open {
-                tokio::time::sleep(Duration::from_millis(200)).await;
-                continue;
+    thread_local! {
+        static STORE_COS_TIMER: std::cell::RefCell<Option<slint::Timer>> = const { std::cell::RefCell::new(None) };
+    }
+
+    fn compute_wardrobe_key(
+        skin: &[u8],
+        is_alex: bool,
+        cape: Option<&[u8]>,
+        crown: bool,
+        focus: &str,
+    ) -> u64 {
+        let mut h: u64 = 0xcbf29ce484222325;
+        for b in skin.iter().step_by(16) {
+            h ^= *b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        if let Some(cb) = cape {
+            for b in cb.iter().step_by(16) {
+                h ^= *b as u64;
+                h = h.wrapping_mul(0x100000001b3);
             }
+        }
+        for b in focus.as_bytes() {
+            h ^= *b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        h ^ ((is_alex as u64) << 1) ^ ((crown as u64) << 2) ^ 0x9e37
+    }
 
-            let elapsed = start.elapsed().as_secs_f32();
-            let (skin, is_alex, cape, crown) = {
-                let g = stage_cos.lock().unwrap();
-                (g.skin.clone(), g.is_alex, g.cape.clone(), g.pose.crown_equipped)
-            };
+    {
+        let st_ref = stage_cos.clone();
+        let crown_w = crown_front.clone();
+        let ward_w = ward_front.clone();
+        let ui_p = ui_cos.clone();
+        let done = cos_in_flight.clone();
+        let _ = std::thread::Builder::new()
+            .name("omega-store3d".to_string())
+            .spawn(move || {
+                let mut cras = SoftRasterizer::new(180, 145, 32.0);
+                let mut wras = SoftRasterizer::new(360, 420, 38.0);
+                let mut last_wardrobe_key = 0u64;
 
-            let crown_rgba = render_crown_3d_preview(elapsed, 180, 145, 0.0, 0.0);
-            let ward_rgba =
-                render_wardrobe_3d_preview(&mut wras, &skin, is_alex, cape.as_ref(), crown, &focus_zone);
+                while let Ok(tick) = cos_rx.recv() {
+                    let focus_zone = match tick.focus {
+                        1 => "head",
+                        2 => "back",
+                        _ => "full",
+                    };
+                    let crown_bytes = render_crown_3d_preview_into(&mut cras, tick.elapsed, 0.0, 0.0);
+                    {
+                        let mut dst = crown_w.lock().unwrap();
+                        if dst.len() == crown_bytes.len() {
+                            dst.copy_from_slice(crown_bytes);
+                        }
+                    }
 
-            let ui_p = ui_cos.clone();
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(w) = ui_p.upgrade() {
-                    let st = w.global::<StoreState>();
-                    st.set_crown_preview_image(rgba_to_slint_image(&crown_rgba));
-                    st.set_wardrobe_preview_image(rgba_to_slint_image(&ward_rgba));
+                    let ward_updated = {
+                        let g = st_ref.lock().unwrap();
+                        let key = compute_wardrobe_key(
+                            g.skin.as_raw(),
+                            g.is_alex,
+                            g.cape.as_ref().map(|c| c.as_raw().as_slice()),
+                            g.pose.crown_equipped,
+                            focus_zone,
+                        );
+                        if key != last_wardrobe_key {
+                            let bytes = render_wardrobe_3d_preview_into(
+                                &mut wras,
+                                &g.skin,
+                                g.is_alex,
+                                g.cape.as_ref(),
+                                g.pose.crown_equipped,
+                                focus_zone,
+                            );
+                            let mut wdst = ward_w.lock().unwrap();
+                            if wdst.len() == bytes.len() {
+                                wdst.copy_from_slice(bytes);
+                            }
+                            last_wardrobe_key = key;
+                            true
+                        } else {
+                            false
+                        }
+                    };
+
+                    let crown_ui = crown_w.clone();
+                    let ward_ui = ward_w.clone();
+                    let ui_c = ui_p.clone();
+                    let done_c = done.clone();
+                    if slint::invoke_from_event_loop(move || {
+                        if let Some(w) = ui_c.upgrade() {
+                            let cbuf = {
+                                let src = crown_ui.lock().unwrap();
+                                SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&src, 180, 145)
+                            };
+                            let st = w.global::<StoreState>();
+                            st.set_crown_preview_image(SlintImage::from_rgba8(cbuf));
+                            if ward_updated {
+                                let wbuf = {
+                                    let wsrc = ward_ui.lock().unwrap();
+                                    SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&wsrc, 360, 420)
+                                };
+                                st.set_wardrobe_preview_image(SlintImage::from_rgba8(wbuf));
+                            }
+                        }
+                        done_c.store(false, Ordering::Release);
+                    })
+                    .is_err()
+                    {
+                        done.store(false, Ordering::Release);
+                        break;
+                    }
                 }
             });
-            tokio::time::sleep(Duration::from_millis(36)).await;
-        }
+    }
+
+    STORE_COS_TIMER.with(|cell| {
+        let timer = slint::Timer::default();
+        timer.start(
+            slint::TimerMode::Repeated,
+            Duration::from_millis(42),
+            move || {
+                let Some(w) = ui_cos.upgrade() else {
+                    return;
+                };
+                if w.get_active_screen() != "store"
+                    || w.global::<StoreState>().get_active_tab() != "cos"
+                    || !w.window().is_visible()
+                {
+                    return;
+                }
+                if cos_in_flight.swap(true, Ordering::AcqRel) {
+                    return;
+                }
+                let focus = match w.global::<StoreState>().get_wardrobe_focus().as_str() {
+                    "head" => 1,
+                    "back" => 2,
+                    _ => 0,
+                };
+                let elapsed = cos_start.elapsed().as_secs_f32();
+                if cos_tx.try_send(CosTick { elapsed, focus }).is_err() {
+                    cos_in_flight.store(false, Ordering::Release);
+                }
+            },
+        );
+        *cell.borrow_mut() = Some(timer);
     });
 
     let actions = ui.global::<StoreActions>();
@@ -554,12 +692,17 @@ pub fn wire_store(
             let dir_u = dir_c.clone();
             let st_u = st_c.clone();
             tokio::spawn(async move {
-                let picked = tokio::task::spawn_blocking(|| {
-                    pick_file_native("Выберите PNG скин (64x64 / 64x32)", "*.png")
-                })
-                .await
-                .ok()
-                .flatten();
+                let lang = active_lang(&dir_u);
+                let dlg_title = tr(
+                    lang,
+                    "Оберіть PNG скін (64x64 / 64x32)",
+                    "Выберите PNG скин (64x64 / 64x32)",
+                    "Choose PNG skin (64x64 / 64x32)",
+                );
+                let picked = tokio::task::spawn_blocking(move || pick_file_native(dlg_title, "*.png"))
+                    .await
+                    .ok()
+                    .flatten();
                 if let Some(path) = picked {
                     if let Ok(bytes) = std::fs::read(&path) {
                         let name = path
@@ -582,9 +725,12 @@ pub fn wire_store(
     {
         let ui_w = ui.as_weak();
         actions.on_login_ely(move || {
-            let _ = omega_core::auth::open_ely_login_in_browser();
             if let Some(w) = ui_w.upgrade() {
-                show_toast(&w, "Открыт браузер Ely.by. Синхронизируйте ник в аккаунтах.", false);
+                let ms = w.global::<ModalState>();
+                ms.set_ely_nickname("".into());
+                ms.set_ely_error("".into());
+                ms.set_ely_busy(false);
+                ms.set_ely_login_open(true);
             }
         });
     }
@@ -724,12 +870,13 @@ pub fn wire_store(
             mutate_and_save_settings(&dir_c, None, |cfg| {
                 cfg.crown_equipped = next;
             });
+            let lang = active_lang(&dir_c);
             show_toast(
                 &w,
                 if next {
-                    "Корона Монарха надета!"
+                    tr(lang, "Корону Монарха надіто!", "Корона Монарха надета!", "Monarch Crown equipped!")
                 } else {
-                    "Корона снята"
+                    tr(lang, "Корону знято", "Корона снята", "Monarch Crown unequipped")
                 },
                 false,
             );
@@ -747,7 +894,12 @@ pub fn wire_store(
             mutate_and_save_settings(&dir_c, None, |cfg| {
                 cfg.crown_equipped = false;
             });
-            show_toast(&w, "Аксессуары сняты", false);
+            let lang = active_lang(&dir_c);
+            show_toast(
+                &w,
+                tr(lang, "Аксесуари знято", "Аксессуары сняты", "Cosmetics unequipped"),
+                false,
+            );
         });
     }
 

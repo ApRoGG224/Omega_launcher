@@ -2,6 +2,7 @@
 
 use futures_util::stream::{self, StreamExt};
 use omega_core::db::DbServer;
+use omega_core::i18n::{tr, Lang};
 use omega_core::network::{parse_minecraft_motd_spans, ping_server};
 use omega_core::supabase::{
     DirectChatMessage, FriendDirection, FriendsData, InviteInfo, OmegaProfile, PresenceState,
@@ -14,14 +15,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use tokio::sync::mpsc;
 
+use crate::character_3d::StageCharacter;
 use crate::state::{
-    copy_to_clipboard, decode_base64_or_data_url_image, extract_skin_head_avatar,
-    load_or_init_settings, mutate_and_save_settings, resolve_skin_bytes, show_toast,
-    sync_hud_accounts_and_shortcuts,
+    active_lang, copy_to_clipboard, decode_base64_or_data_url_image, extract_skin_head_avatar,
+    is_valid_mc_nickname, load_or_init_settings, mutate_and_save_settings, resolve_skin_bytes,
+    show_toast, sync_hud_accounts_and_shortcuts,
 };
 use crate::{
     AccountsActions, ChatMessageRow, FriendRequestRow, FriendRow, FriendsActions, FriendsState,
-    HudActions, HudState, MainWindow, ModalActions, ModalState, MotdSpanEntry, SearchUserRow,
+    HudActions, HudState, I18n, MainWindow, ModalActions, ModalState, MotdSpanEntry, SearchUserRow,
     ServerEntry, ServersActions, ServersState,
 };
 
@@ -209,6 +211,7 @@ fn start_supabase_session(
                 }
                 RealtimeEvent::Invite(inv) => {
                     let ui_c = ui_weak.clone();
+                    let lang = active_lang(&rt.data_dir);
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(w) = ui_c.upgrade() {
                             let fs = w.global::<FriendsState>();
@@ -216,20 +219,22 @@ fn start_supabase_session(
                             fs.set_invite_server_ip(inv.host_port.clone().into());
                             fs.set_invite_mc_version("Quick Play".into());
                             fs.set_invite_visible(true);
+                            let verb = tr(lang, "запрошує на сервер", "приглашает на сервер", "invites you to");
                             show_toast(
                                 &w,
-                                format!("{} приглашает на сервер {}", inv.from_name, inv.host_port),
+                                format!("{} {verb} {}", inv.from_name, inv.host_port),
                                 false,
                             );
                         }
                     });
                 }
                 RealtimeEvent::DirectMessage(dm) => {
+                    let lang = active_lang(&rt.data_dir);
                     let row = ChatMessageRow {
                         from_me: false,
                         sender_name: dm.from_name.clone().into(),
                         text: dm.text.clone().into(),
-                        time: "сейчас".into(),
+                        time: tr(lang, "щойно", "сейчас", "now").into(),
                     };
                     let mut hist = rt.dm_history.lock().unwrap();
                     hist.entry(dm.from_id.clone()).or_default().push(row);
@@ -243,7 +248,12 @@ fn start_supabase_session(
                             if fs.get_active_chat_user_id() == from_id {
                                 fs.set_chat_messages(ModelRc::new(VecModel::from(active_thread)));
                             }
-                            show_toast(&w, format!("Сообщение от {}", dm.from_name), false);
+                            let msg = match lang {
+                                Lang::Uk => format!("Повідомлення від {}", dm.from_name),
+                                Lang::En => format!("Message from {}", dm.from_name),
+                                Lang::Ru => format!("Сообщение от {}", dm.from_name),
+                            };
+                            show_toast(&w, msg, false);
                         }
                     });
                 }
@@ -253,11 +263,20 @@ fn start_supabase_session(
 }
 
 pub fn trigger_microsoft_device_flow(ui: &MainWindow, rt: Arc<SocialRuntime>) {
+    let lang = active_lang(&rt.data_dir);
     rt.ms_cancel.store(false, Ordering::SeqCst);
     ui.global::<HudState>().set_ms_auth_busy(true);
     let ms = ui.global::<ModalState>();
     ms.set_device_user_code("...".into());
-    ms.set_device_status("Получение одноразового кода Microsoft...".into());
+    ms.set_device_status(
+        tr(
+            lang,
+            "Отримання одноразового коду Microsoft...",
+            "Получение одноразового кода Microsoft...",
+            "Requesting Microsoft device code...",
+        )
+        .into(),
+    );
     ms.set_device_modal_open(true);
 
     let ui_weak = ui.as_weak();
@@ -280,7 +299,15 @@ pub fn trigger_microsoft_device_flow(ui: &MainWindow, rt: Arc<SocialRuntime>) {
                         let ms = w.global::<ModalState>();
                         ms.set_device_user_code(code_ui.into());
                         ms.set_device_verify_url(url_ui.into());
-                        ms.set_device_status("Ожидание подтверждения в браузере...".into());
+                        ms.set_device_status(
+                            tr(
+                                lang,
+                                "Очікування підтвердження у браузері...",
+                                "Ожидание подтверждения в браузере...",
+                                "Waiting for browser confirmation...",
+                            )
+                            .into(),
+                        );
                     }
                 });
 
@@ -338,11 +365,12 @@ pub fn trigger_microsoft_device_flow(ui: &MainWindow, rt: Arc<SocialRuntime>) {
                                                 &s.active_instance_id,
                                                 &s.active_account_name,
                                             );
-                                            show_toast(
-                                                &w,
-                                                format!("Microsoft вход выполнен: {}", s.active_account_name),
-                                                false,
-                                            );
+                                            let msg = match active_lang(&dir_ok) {
+                                                Lang::Uk => format!("Microsoft вхід виконано: {}", s.active_account_name),
+                                                Lang::En => format!("Microsoft signed in: {}", s.active_account_name),
+                                                Lang::Ru => format!("Microsoft вход выполнен: {}", s.active_account_name),
+                                            };
+                                            show_toast(&w, msg, false);
                                         }
                                     });
                                 }
@@ -438,6 +466,9 @@ pub fn refresh_and_ping_servers(ui: &MainWindow, data_dir: PathBuf) {
         }
     }
 
+    let lang = active_lang(&data_dir);
+    let ping_pending_txt = tr(lang, "Перевірка статусу...", "Проверка статуса...", "Checking status...");
+    let offline_err_txt = tr(lang, "Сервер недоступний", "Сервер недоступен", "Server unreachable");
     let initial_ui: Vec<ServerEntry> = list
         .iter()
         .map(|s| {
@@ -455,7 +486,7 @@ pub fn refresh_and_ping_servers(ui: &MainWindow, data_dir: PathBuf) {
                 has_favicon: fav.is_some(),
                 favicon: fav.unwrap_or_default(),
                 motd_spans: ModelRc::new(VecModel::from(vec![MotdSpanEntry {
-                    text: "Проверка статуса...".into(),
+                    text: ping_pending_txt.into(),
                     text_color: Color::from_rgb_u8(148, 163, 184),
                     bold: false,
                     italic: false,
@@ -531,7 +562,7 @@ pub fn refresh_and_ping_servers(ui: &MainWindow, data_dir: PathBuf) {
                             has_favicon: false,
                             favicon: Default::default(),
                             motd_spans: ModelRc::new(VecModel::from(vec![MotdSpanEntry {
-                                text: "Сервер недоступен".into(),
+                                text: offline_err_txt.into(),
                                 text_color: Color::from_rgb_u8(248, 113, 113),
                                 bold: false,
                                 italic: false,
@@ -548,7 +579,11 @@ pub fn refresh_and_ping_servers(ui: &MainWindow, data_dir: PathBuf) {
     });
 }
 
-pub fn wire_social(ui: &MainWindow, rt: Arc<SocialRuntime>) {
+pub fn wire_social(
+    ui: &MainWindow,
+    rt: Arc<SocialRuntime>,
+    stage: Arc<StdMutex<StageCharacter>>,
+) {
     // Auto-restore cached Supabase Omega session cleanly on startup
     if let Some(cfg) = rt.supabase_cfg.clone() {
         let client = SupabaseClient::new(cfg.clone());
@@ -594,11 +629,17 @@ pub fn wire_social(ui: &MainWindow, rt: Arc<SocialRuntime>) {
     let acc_acts = ui.global::<AccountsActions>();
     {
         let ui_w = ui.as_weak();
+        let rt_c = rt.clone();
         acc_acts.on_copy_friend_code(move || {
             if let Some(w) = ui_w.upgrade() {
                 let code = w.global::<HudState>().get_omega_friend_code().to_string();
                 if !code.is_empty() && copy_to_clipboard(&code) {
-                    show_toast(&w, format!("Код {code} скопирован!"), false);
+                    let msg = match active_lang(&rt_c.data_dir) {
+                        Lang::Uk => format!("Код {code} скопійовано!"),
+                        Lang::En => format!("Code {code} copied!"),
+                        Lang::Ru => format!("Код {code} скопирован!"),
+                    };
+                    show_toast(&w, msg, false);
                 }
             }
         });
@@ -622,12 +663,17 @@ pub fn wire_social(ui: &MainWindow, rt: Arc<SocialRuntime>) {
                 hud.set_omega_username("".into());
                 hud.set_omega_friend_code("".into());
                 hud.set_friends_online_count(0);
-                show_toast(&w, "Аккаунт Omega отвязан", false);
+                let lang = active_lang(&rt_c.data_dir);
+                show_toast(
+                    &w,
+                    tr(lang, "Акаунт Omega відв'язано", "Аккаунт Omega отвязан", "Omega account unlinked"),
+                    false,
+                );
             }
         });
     }
 
-    // Modal Actions (Omega Login + MS Device Code)
+    // Modal Actions (Omega Login + Ely.by Auth + MS Device Code)
     let mod_acts = ui.global::<ModalActions>();
     {
         let ui_w = ui.as_weak();
@@ -643,9 +689,16 @@ pub fn wire_social(ui: &MainWindow, rt: Arc<SocialRuntime>) {
         mod_acts.on_submit_omega_auth(move || {
             let Some(w) = ui_w.upgrade() else { return };
             let ms = w.global::<ModalState>();
+            let lang = active_lang(&rt_c.data_dir);
             let Some(cfg) = rt_c.supabase_cfg.clone() else {
                 ms.set_omega_error(
-                    "Не задан VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY в .env".into(),
+                    tr(
+                        lang,
+                        "Не задано VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY у .env",
+                        "Не задан VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY в .env",
+                        "Missing VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY in .env",
+                    )
+                    .into(),
                 );
                 return;
             };
@@ -654,7 +707,15 @@ pub fn wire_social(ui: &MainWindow, rt: Arc<SocialRuntime>) {
             let nick = ms.get_omega_username().trim().to_string();
             let is_signup = ms.get_omega_is_signup();
             if email.is_empty() || pass.len() < 6 {
-                ms.set_omega_error("Введите email и пароль (мин. 6 символов)".into());
+                ms.set_omega_error(
+                    tr(
+                        lang,
+                        "Введіть email та пароль (мін. 6 символів)",
+                        "Введите email и пароль (мин. 6 символов)",
+                        "Enter email and password (min. 6 characters)",
+                    )
+                    .into(),
+                );
                 return;
             }
             ms.set_omega_busy(true);
@@ -678,7 +739,16 @@ pub fn wire_social(ui: &MainWindow, rt: Arc<SocialRuntime>) {
                                 let ms = win.global::<ModalState>();
                                 ms.set_omega_busy(false);
                                 ms.set_omega_login_open(false);
-                                show_toast(&win, "Добро пожаловать в Omega Network!", false);
+                                show_toast(
+                                    &win,
+                                    tr(
+                                        lang,
+                                        "Ласкаво просимо до Omega Network!",
+                                        "Добро пожаловать в Omega Network!",
+                                        "Welcome to Omega Network!",
+                                    ),
+                                    false,
+                                );
                             }
                         });
                     }
@@ -697,6 +767,108 @@ pub fn wire_social(ui: &MainWindow, rt: Arc<SocialRuntime>) {
     }
     {
         let ui_w = ui.as_weak();
+        mod_acts.on_close_ely_login(move || {
+            if let Some(w) = ui_w.upgrade() {
+                let ms = w.global::<ModalState>();
+                ms.set_ely_login_open(false);
+                ms.set_ely_error("".into());
+            }
+        });
+    }
+    mod_acts.on_open_ely_website(move || {
+        let _ = omega_core::auth::open_ely_login_in_browser();
+    });
+    {
+        let ui_w = ui.as_weak();
+        let rt_c = rt.clone();
+        let st_c = stage;
+        mod_acts.on_submit_ely_auth(move || {
+            let Some(w) = ui_w.upgrade() else { return };
+            let ms = w.global::<ModalState>();
+            let nick = ms.get_ely_nickname().trim().to_string();
+            if !is_valid_mc_nickname(&nick) {
+                ms.set_ely_error(w.global::<I18n>().get_nick_validation_err());
+                return;
+            }
+            ms.set_ely_busy(true);
+            ms.set_ely_error("".into());
+
+            let dir_u = rt_c.data_dir.clone();
+            let ui_inner = w.as_weak();
+            let st_u = st_c.clone();
+            tokio::spawn(async move {
+                let cache_path = dir_u
+                    .join("skins_cache")
+                    .join(format!("{}.png", nick.to_lowercase()));
+                let fetch_res = omega_core::auth::fetch_ely_skin(&nick, &cache_path).await;
+                let has_skin_file = matches!(fetch_res, Ok(true)) && cache_path.exists();
+                let lang = active_lang(&dir_u);
+
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(win) = ui_inner.upgrade() {
+                        {
+                            if let Ok(conn) = omega_core::db::init_db(&dir_u) {
+                                let _ = omega_core::db::add_account(
+                                    &conn,
+                                    &omega_core::db::DbAccount {
+                                        name: nick.clone(),
+                                        account_type: "ely".to_string(),
+                                    },
+                                );
+                            }
+                        }
+
+                        let bytes = if has_skin_file {
+                            std::fs::read(&cache_path).unwrap_or_else(|_| resolve_skin_bytes(&nick))
+                        } else {
+                            resolve_skin_bytes(&nick)
+                        };
+                        if let Ok(img) = image::load_from_memory(&bytes) {
+                            st_u.lock().unwrap().skin = img.to_rgba8();
+                        }
+                        if let Some(head) = extract_skin_head_avatar(&bytes) {
+                            win.global::<HudState>().set_active_skin_head(head);
+                        }
+
+                        let s = mutate_and_save_settings(&dir_u, None, |cfg| {
+                            cfg.active_account_name = nick.clone();
+                            cfg.active_skin_name = nick.clone();
+                            if has_skin_file {
+                                cfg.active_skin_url = cache_path.to_string_lossy().to_string();
+                            }
+                        });
+                        sync_hud_accounts_and_shortcuts(
+                            &win,
+                            &dir_u,
+                            &s.active_instance_id,
+                            &s.active_account_name,
+                        );
+                        let ms = win.global::<ModalState>();
+                        ms.set_ely_busy(false);
+                        ms.set_ely_login_open(false);
+
+                        let msg = if has_skin_file {
+                            match lang {
+                                Lang::Uk => format!("Ely.by профіль «{nick}» додано, скін завантажено!"),
+                                Lang::En => format!("Ely.by profile \"{nick}\" saved & skin synced!"),
+                                Lang::Ru => format!("Профиль Ely.by «{nick}» добавлен, скин загружен!"),
+                            }
+                        } else {
+                            match lang {
+                                Lang::Uk => format!("Ely.by профіль «{nick}» додано (стандартний скін)"),
+                                Lang::En => format!("Ely.by profile \"{nick}\" saved (default skin)"),
+                                Lang::Ru => format!("Профиль Ely.by «{nick}» добавлен (стандартный скин)"),
+                            }
+                        };
+                        show_toast(&win, msg, false);
+                    }
+                });
+            });
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let rt_c = rt.clone();
         mod_acts.on_copy_and_open_device_url(move || {
             if let Some(w) = ui_w.upgrade() {
                 let ms = w.global::<ModalState>();
@@ -704,7 +876,12 @@ pub fn wire_social(ui: &MainWindow, rt: Arc<SocialRuntime>) {
                 let url = ms.get_device_verify_url().to_string();
                 let _ = copy_to_clipboard(&code);
                 let _ = omega_core::util::open_url_in_os(&url);
-                show_toast(&w, format!("Код {code} скопирован!"), false);
+                let msg = match active_lang(&rt_c.data_dir) {
+                    Lang::Uk => format!("Код {code} скопійовано!"),
+                    Lang::En => format!("Code {code} copied!"),
+                    Lang::Ru => format!("Код {code} скопирован!"),
+                };
+                show_toast(&w, msg, false);
             }
         });
     }
@@ -833,11 +1010,17 @@ pub fn wire_social(ui: &MainWindow, rt: Arc<SocialRuntime>) {
     }
     {
         let ui_w = ui.as_weak();
+        let rt_c = rt.clone();
         fr_acts.on_copy_my_code(move || {
             if let Some(w) = ui_w.upgrade() {
                 let c = w.global::<HudState>().get_omega_friend_code().to_string();
                 if !c.is_empty() && copy_to_clipboard(&c) {
-                    show_toast(&w, format!("Код {c} скопирован!"), false);
+                    let msg = match active_lang(&rt_c.data_dir) {
+                        Lang::Uk => format!("Код {c} скопійовано!"),
+                        Lang::En => format!("Code {c} copied!"),
+                        Lang::Ru => format!("Код {c} скопирован!"),
+                    };
+                    show_toast(&w, msg, false);
                 }
             }
         });
@@ -906,7 +1089,12 @@ pub fn wire_social(ui: &MainWindow, rt: Arc<SocialRuntime>) {
                     host_port,
                     to_id: row.user_id.to_string(),
                 }));
-                show_toast(&w, format!("Приглашение отправлено {}", row.username), false);
+                let msg = match active_lang(&rt_c.data_dir) {
+                    Lang::Uk => format!("Запрошення надіслано {}", row.username),
+                    Lang::En => format!("Invite sent to {}", row.username),
+                    Lang::Ru => format!("Приглашение отправлено {}", row.username),
+                };
+                show_toast(&w, msg, false);
             }
         });
     }
@@ -947,11 +1135,12 @@ pub fn wire_social(ui: &MainWindow, rt: Arc<SocialRuntime>) {
             let Some(prof) = rt_c.profile.lock().unwrap().clone() else {
                 return;
             };
+            let lang = active_lang(&rt_c.data_dir);
             let row = ChatMessageRow {
                 from_me: true,
                 sender_name: prof.username.clone().into(),
                 text: clean.clone().into(),
-                time: "сейчас".into(),
+                time: tr(lang, "щойно", "сейчас", "now").into(),
             };
             let mut hist = rt_c.dm_history.lock().unwrap();
             let list = hist.entry(to_id.clone()).or_default();

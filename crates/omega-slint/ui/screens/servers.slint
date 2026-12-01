@@ -1,7 +1,7 @@
 // Servers Screen: Instance servers.dat, Saved DB Servers, Live Ping + Multi-Color MOTD Spans + Quick Play.
 import { ScrollView } from "std-widgets.slint";
 import { Theme, I18n, HudState } from "../globals.slint";
-import { ObsidianButton, PixelSpinner } from "../components.slint";
+import { ObsidianButton, ObsidianIconButton, ModalShell, PixelSpinner } from "../components.slint";
 
 export struct MotdSpanEntry {
     text: string,
@@ -85,9 +85,9 @@ export component ServersScreenView inherits Rectangle {
                 horizontal-stretch: 1;
                 height: 38px;
                 border-radius: 10px;
-                background: #0b0f17e8;
+                background: #090c11eb;
                 border-width: 1px;
-                border-color: qip.has-focus ? #9b5cff : #ffffff1f;
+                border-color: qip.has-focus ? #5796dc : #ffffff18;
 
                 qip := TextInput {
                     x: 12px;
@@ -104,7 +104,7 @@ export component ServersScreenView inherits Rectangle {
                     x: 12px;
                     width: parent.width - 24px;
                     height: 38px;
-                    text: "Quick Play: play.hypixel.net или ip:port...";
+                    text: I18n.quick-play-ph;
                     color: #64748b;
                     font-family: Theme.font-ui;
                     font-size: 12.5px;
@@ -116,14 +116,14 @@ export component ServersScreenView inherits Rectangle {
                 width: 138px;
                 height: 38px;
                 primary: true;
-                text: "Подключиться";
+                text: I18n.connect-btn;
                 clicked => { ServersActions.quick-connect(ServersState.quick-connect-host); }
             }
 
             ObsidianButton {
                 width: 120px;
                 height: 38px;
-                text: ServersState.refreshing ? "..." : "Обновить";
+                text: ServersState.refreshing ? "..." : I18n.refresh-btn;
                 enabled: !ServersState.refreshing;
                 clicked => { ServersActions.refresh-all(); }
             }
@@ -131,7 +131,7 @@ export component ServersScreenView inherits Rectangle {
             ObsidianButton {
                 width: 148px;
                 height: 38px;
-                text: "+ Сервер";
+                text: I18n.add-server-short;
                 clicked => { ServersActions.open-add-modal(); }
             }
         }
@@ -146,7 +146,7 @@ export component ServersScreenView inherits Rectangle {
                 if ServersState.servers.length == 0 : Rectangle {
                     height: 150px;
                     Text {
-                        text: "Нет серверов в текущей сборке (" + HudState.active-instance-name + "). Нажмите '+ Сервер'.";
+                        text: I18n.servers-empty + " (" + HudState.active-instance-name + ")";
                         color: #94a3b8;
                         font-family: Theme.font-ui;
                         font-size: 13.5px;
@@ -222,10 +222,10 @@ export component ServersScreenView inherits Rectangle {
                                     height: 18px;
                                     width: stg.preferred-width + 12px;
                                     border-radius: 5px;
-                                    background: #9b5cff24;
+                                    background: #252e40;
                                     stg := Text {
                                         text: "servers.dat";
-                                        color: #c4b5fd;
+                                        color: #e6e8ec;
                                         font-size: 9.5px;
                                         font-weight: 700;
                                         horizontal-alignment: center;
@@ -267,7 +267,7 @@ export component ServersScreenView inherits Rectangle {
                                 }
                                 Text {
                                     text: srv.pinging ? "..."
-                                        : (srv.online ? (srv.players-online + "/" + srv.players-max + " · " + srv.ping-ms + "ms") : "Офлайн");
+                                        : (srv.online ? (srv.players-online + "/" + srv.players-max + " · " + srv.ping-ms + "ms") : I18n.offline-status);
                                     color: srv.online ? #cbd5e1 : #f87171;
                                     font-family: Theme.font-ui;
                                     font-size: 11px;
@@ -285,26 +285,11 @@ export component ServersScreenView inherits Rectangle {
                                 clicked => { ServersActions.quick-connect(srv.host); }
                             }
 
-                            Rectangle {
-                                width: 34px;
-                                height: 34px;
+                            ObsidianIconButton {
                                 y: 15px;
-                                border-radius: 9px;
-                                background: dt.has-hover ? #ef444429 : #161b25;
-                                border-width: 1px;
-                                border-color: dt.has-hover ? #f87171 : #ffffff1c;
-                                Image {
-                                    width: 15px;
-                                    height: 15px;
-                                    x: 9.5px;
-                                    y: 9.5px;
-                                    source: @image-url("../../assets/svg/trash.svg");
-                                    colorize: dt.has-hover ? #f87171 : #94a3b8;
-                                }
-                                dt := TouchArea {
-                                    mouse-cursor: pointer;
-                                    clicked => { ServersActions.delete-server(idx); }
-                                }
+                                danger: true;
+                                icon-source: @image-url("../../assets/svg/trash.svg");
+                                clicked => { ServersActions.delete-server(idx); }
                             }
                         }
                     }
@@ -313,112 +298,113 @@ export component ServersScreenView inherits Rectangle {
         }
     }
 
-    // Add Server Dialog Overlay
-    if ServersState.add-modal-open : Rectangle {
-        width: 100%;
-        height: 100%;
-        background: #04060ac4;
-        TouchArea { clicked => { ServersActions.close-add-modal(); } }
+    // Add Server Dialog Overlay using unified ModalShell (backdrop click + Esc support)
+    if ServersState.add-modal-open : ModalShell {
+        dialog-width: 420px;
+        dialog-height: 290px;
+        backdrop-clicked => { ServersActions.close-add-modal(); }
 
-        Rectangle {
-            width: 420px;
-            height: 290px;
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-            border-radius: 14px;
-            background: #0d1117fa;
-            border-width: 1px;
-            border-color: #ffffff24;
-            TouchArea {}
+        VerticalLayout {
+            padding: 20px;
+            spacing: 12px;
 
-            VerticalLayout {
-                padding: 20px;
-                spacing: 12px;
-
+            HorizontalLayout {
+                alignment: space-between;
                 Text {
-                    text: "Добавить сервер Minecraft";
+                    text: I18n.add-server-title;
                     color: #ffffff;
                     font-family: Theme.font-ui;
                     font-size: 16px;
                     font-weight: 800;
+                    vertical-alignment: center;
                 }
+                ObsidianIconButton {
+                    width: 32px;
+                    height: 32px;
+                    icon-source: @image-url("../../assets/svg/close.svg");
+                    clicked => { ServersActions.close-add-modal(); }
+                }
+            }
 
-                Rectangle {
+            Rectangle {
+                height: 38px;
+                border-radius: 9px;
+                background: #070a0f;
+                border-width: 1px;
+                border-color: #ffffff22;
+                TextInput {
+                    x: 10px;
+                    width: parent.width - 20px;
                     height: 38px;
-                    border-radius: 9px;
-                    background: #070a0f;
-                    border-width: 1px;
-                    border-color: #ffffff22;
-                    TextInput {
-                        x: 10px;
-                        width: parent.width - 20px;
-                        height: 38px;
-                        text <=> ServersState.add-name;
-                        color: #ffffff;
-                        font-size: 13px;
-                        vertical-alignment: center;
-                    }
-                    if ServersState.add-name == "" : Text {
-                        x: 10px;
-                        width: parent.width - 20px;
-                        height: 38px;
-                        text: "Название (например Hypixel)";
-                        color: #64748b;
-                        font-size: 12.5px;
-                        vertical-alignment: center;
-                    }
+                    text <=> ServersState.add-name;
+                    color: #ffffff;
+                    font-family: Theme.font-ui;
+                    font-size: 13px;
+                    vertical-alignment: center;
                 }
-
-                Rectangle {
+                if ServersState.add-name == "" : Text {
+                    x: 10px;
+                    width: parent.width - 20px;
                     height: 38px;
-                    border-radius: 9px;
-                    background: #070a0f;
-                    border-width: 1px;
-                    border-color: #ffffff22;
-                    TextInput {
-                        x: 10px;
-                        width: parent.width - 20px;
-                        height: 38px;
-                        text <=> ServersState.add-host;
-                        color: #ffffff;
-                        font-size: 13px;
-                        vertical-alignment: center;
-                        accepted => { ServersActions.submit-add-server(); }
-                    }
-                    if ServersState.add-host == "" : Text {
-                        x: 10px;
-                        width: parent.width - 20px;
-                        height: 38px;
-                        text: "Адрес: play.hypixel.net или ip:25565";
-                        color: #64748b;
-                        font-size: 12.5px;
-                        vertical-alignment: center;
-                    }
+                    text: I18n.server-name-ph;
+                    color: #64748b;
+                    font-family: Theme.font-ui;
+                    font-size: 12.5px;
+                    vertical-alignment: center;
                 }
+            }
 
+            Rectangle {
+                height: 38px;
+                border-radius: 9px;
+                background: #070a0f;
+                border-width: 1px;
+                border-color: #ffffff22;
+                TextInput {
+                    x: 10px;
+                    width: parent.width - 20px;
+                    height: 38px;
+                    text <=> ServersState.add-host;
+                    color: #ffffff;
+                    font-family: Theme.font-ui;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                    accepted => { ServersActions.submit-add-server(); }
+                }
+                if ServersState.add-host == "" : Text {
+                    x: 10px;
+                    width: parent.width - 20px;
+                    height: 38px;
+                    text: I18n.server-host-ph;
+                    color: #64748b;
+                    font-family: Theme.font-ui;
+                    font-size: 12.5px;
+                    vertical-alignment: center;
+                }
+            }
+
+            ObsidianButton {
+                height: 34px;
+                text: ServersState.add-to-instance
+                    ? (I18n.save-servers-dat + " (" + HudState.active-instance-name + ")")
+                    : I18n.save-global-db;
+                active: ServersState.add-to-instance;
+                clicked => { ServersState.add-to-instance = !ServersState.add-to-instance; }
+            }
+
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
                 ObsidianButton {
-                    height: 34px;
-                    text: ServersState.add-to-instance
-                        ? ("Сохранить в servers.dat (" + HudState.active-instance-name + ")")
-                        : "Сохранить глобально в БД";
-                    active: ServersState.add-to-instance;
-                    clicked => { ServersState.add-to-instance = !ServersState.add-to-instance; }
+                    width: 100px;
+                    text: I18n.cancel;
+                    clicked => { ServersActions.close-add-modal(); }
                 }
-
-                HorizontalLayout {
-                    alignment: end;
-                    spacing: 8px;
-                    ObsidianButton {
-                        width: 100px;
-                        text: I18n.cancel;
-                        clicked => { ServersActions.close-add-modal(); }
-                    }
-                    ObsidianButton {
-                        width: 130px;
-                        primary: true;
-                        text: "Добавить";
-                        clicked => { ServersActions.submit-add-server(); }
-                    }
+                ObsidianButton {
+                    width: 130px;
+                    primary: true;
+                    text: I18n.add-btn;
+                    clicked => { ServersActions.submit-add-server(); }
                 }
             }
         }

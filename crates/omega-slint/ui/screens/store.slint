@@ -1,7 +1,7 @@
 // Store Screen: Minecraft-Inside 54k+ Skins, Recent Skins (30), Mojang Official Capes 3D, Monarch Crown & 3D Wardrobe.
 import { ScrollView } from "std-widgets.slint";
 import { Theme, I18n, HudState } from "../globals.slint";
-import { ObsidianButton, PixelSpinner } from "../components.slint";
+import { ObsidianButton, ObsidianIconButton, PixelSpinner } from "../components.slint";
 
 export struct InsideSkinEntry {
     nickname: string,
@@ -100,9 +100,9 @@ component StoreTabPill inherits Rectangle {
     height: 36px;
     width: txt.preferred-width + 30px;
     border-radius: Theme.button-radius;
-    background: active ? #252f42 : (t.has-hover ? #1d2536 : #121722cc);
+    background: active ? #252e40 : (t.has-hover ? #1c2230 : #121620cc);
     border-width: 1px;
-    border-color: active ? #9b5cffb0 : (t.has-hover ? #ffffff2c : #ffffff18);
+    border-color: active ? #ffffff47 : (t.has-hover ? #ffffff2e : #ffffff14);
 
     animate background { duration: 120ms; }
 
@@ -138,22 +138,22 @@ export component StoreScreenView inherits Rectangle {
                 spacing: 8px;
 
                 StoreTabPill {
-                    label: StoreState.tab-skins;
+                    label: I18n.tab-skins;
                     active: StoreState.active-tab == "skins";
                     clicked => { StoreActions.switch-tab("skins"); }
                 }
                 StoreTabPill {
-                    label: StoreState.tab-recent + " (" + StoreState.recent-skins.length + ")";
+                    label: I18n.tab-recent + " (" + StoreState.recent-skins.length + ")";
                     active: StoreState.active-tab == "recent";
                     clicked => { StoreActions.switch-tab("recent"); }
                 }
                 StoreTabPill {
-                    label: StoreState.tab-capes;
+                    label: I18n.tab-capes;
                     active: StoreState.active-tab == "capes";
                     clicked => { StoreActions.switch-tab("capes"); }
                 }
                 StoreTabPill {
-                    label: StoreState.tab-cosmetics;
+                    label: I18n.tab-cosmetics;
                     active: StoreState.active-tab == "cos";
                     clicked => { StoreActions.switch-tab("cos"); }
                 }
@@ -167,9 +167,9 @@ export component StoreScreenView inherits Rectangle {
                     width: 220px;
                     height: 36px;
                     border-radius: 9px;
-                    background: #0b0f17e6;
+                    background: #090c11eb;
                     border-width: 1px;
-                    border-color: skin-in.has-focus ? #9b5cff : #ffffff22;
+                    border-color: skin-in.has-focus ? #5796dc : #ffffff18;
 
                     skin-in := TextInput {
                         x: 10px;
@@ -187,7 +187,7 @@ export component StoreScreenView inherits Rectangle {
                         x: 10px;
                         width: parent.width - 42px;
                         height: 36px;
-                        text: StoreState.search-placeholder;
+                        text: I18n.skin-search-ph;
                         color: #64748b;
                         font-family: Theme.font-ui;
                         font-size: 12px;
@@ -229,14 +229,14 @@ export component StoreScreenView inherits Rectangle {
 
                 ObsidianButton {
                     width: 132px;
-                    text: StoreState.upload-png-label;
+                    text: I18n.upload-png;
                     clicked => { StoreActions.upload-custom-skin(); }
                 }
 
                 ObsidianButton {
                     width: 124px;
                     primary: true;
-                    text: StoreState.login-ely-label;
+                    text: I18n.login-ely;
                     clicked => { StoreActions.login-ely(); }
                 }
             }
@@ -253,10 +253,10 @@ export component StoreScreenView inherits Rectangle {
                 PixelSpinner {
                     size: 32px;
                     x: (parent.width - self.width) / 2;
-                    block-color: #34d399;
+                    block-color: #e6e8ec;
                 }
                 Text {
-                    text: "Loading skins catalog...";
+                    text: I18n.loading-skins;
                     color: #94a3b8;
                     font-family: Theme.font-ui;
                     font-size: 13px;
@@ -290,7 +290,7 @@ export component StoreScreenView inherits Rectangle {
                             border-radius: 12px;
                             border-width: item-idx < StoreState.inside-skins.length ? 1px : 0px;
                             border-color: item-idx < StoreState.inside-skins.length && StoreState.inside-skins[item-idx].equipped
-                                ? #9b5cffb0 : #ffffff1a;
+                                ? #ffffff47 : #ffffff14;
 
                             if item-idx < StoreState.inside-skins.length : VerticalLayout {
                                 padding: 10px;
@@ -325,7 +325,7 @@ export component StoreScreenView inherits Rectangle {
                                 ObsidianButton {
                                     height: 32px;
                                     text: StoreState.inside-skins[item-idx].applying ? "..."
-                                        : (StoreState.inside-skins[item-idx].equipped ? StoreState.equipped-label : StoreState.try-on-label);
+                                        : (StoreState.inside-skins[item-idx].equipped ? I18n.equipped-badge : I18n.try-on);
                                     primary: !StoreState.inside-skins[item-idx].equipped;
                                     active: StoreState.inside-skins[item-idx].equipped;
                                     enabled: !StoreState.inside-skins[item-idx].applying;
@@ -340,7 +340,7 @@ export component StoreScreenView inherits Rectangle {
                         padding-top: 6px;
                         ObsidianButton {
                             width: 220px;
-                            text: StoreState.skins-loading-more ? "..." : StoreState.load-more-label;
+                            text: StoreState.skins-loading-more ? "..." : I18n.load-more;
                             enabled: !StoreState.skins-loading-more;
                             clicked => { StoreActions.load-more-skins(); }
                         }
@@ -357,7 +357,7 @@ export component StoreScreenView inherits Rectangle {
             HorizontalLayout {
                 alignment: space-between;
                 Text {
-                    text: StoreState.tab-recent + " (" + StoreState.recent-skins.length + " / 30)";
+                    text: I18n.tab-recent + " (" + StoreState.recent-skins.length + " / 30)";
                     color: #94a3b8;
                     font-family: Theme.font-ui;
                     font-size: 12.5px;
@@ -368,7 +368,7 @@ export component StoreScreenView inherits Rectangle {
                     width: 150px;
                     height: 30px;
                     danger: true;
-                    text: "Clear History";
+                    text: I18n.clear-btn;
                     clicked => { StoreActions.clear-recent-skins(); }
                 }
             }
@@ -399,7 +399,7 @@ export component StoreScreenView inherits Rectangle {
                             background: idx < StoreState.recent-skins.length ? #0d1117eb : transparent;
                             border-width: idx < StoreState.recent-skins.length ? 1px : 0px;
                             border-color: idx < StoreState.recent-skins.length && StoreState.recent-skins[idx].equipped
-                                ? #9b5cffb0 : #ffffff1a;
+                                ? #ffffff47 : #ffffff14;
 
                             if idx < StoreState.recent-skins.length : VerticalLayout {
                                 padding: 10px;
@@ -446,30 +446,17 @@ export component StoreScreenView inherits Rectangle {
                                     ObsidianButton {
                                         horizontal-stretch: 1;
                                         height: 34px;
-                                        text: StoreState.recent-skins[idx].equipped ? StoreState.equipped-label : StoreState.try-on-label;
+                                        text: StoreState.recent-skins[idx].equipped ? I18n.equipped-badge : I18n.try-on;
                                         active: StoreState.recent-skins[idx].equipped;
                                         primary: !StoreState.recent-skins[idx].equipped;
                                         clicked => { StoreActions.equip-recent-skin(idx); }
                                     }
-                                    Rectangle {
-                                        width: 34px;
-                                        height: 34px;
-                                        border-radius: 8px;
-                                        background: rdel.has-hover ? #ef444429 : #161b25;
-                                        border-width: 1px;
-                                        border-color: rdel.has-hover ? #f87171 : #ffffff1a;
-                                        Image {
-                                            width: 14px;
-                                            height: 14px;
-                                            x: 10px;
-                                            y: 10px;
-                                            source: @image-url("../../assets/svg/trash.svg");
-                                            colorize: rdel.has-hover ? #f87171 : #94a3b8;
-                                        }
-                                        rdel := TouchArea {
-                                            mouse-cursor: pointer;
-                                            clicked => { StoreActions.remove-recent-skin(idx); }
-                                        }
+                                    ObsidianIconButton {
+                                        danger: true;
+                                        corner-radius: 8px;
+                                        icon-source: @image-url("../../assets/svg/trash.svg");
+                                        icon-size: 14px;
+                                        clicked => { StoreActions.remove-recent-skin(idx); }
                                     }
                                 }
                             }
@@ -519,7 +506,7 @@ export component StoreScreenView inherits Rectangle {
                     }
 
                     Text {
-                        text: StoreState.ms-guard-title;
+                        text: I18n.ms-guard-title;
                         color: #ffffff;
                         font-family: Theme.font-ui;
                         font-size: 16px;
@@ -528,7 +515,7 @@ export component StoreScreenView inherits Rectangle {
                     }
 
                     Text {
-                        text: StoreState.ms-guard-desc;
+                        text: I18n.ms-guard-desc;
                         color: #94a3b8;
                         font-family: Theme.font-ui;
                         font-size: 12.5px;
@@ -562,7 +549,7 @@ export component StoreScreenView inherits Rectangle {
                             background: cidx < StoreState.capes.length ? #0d1117eb : transparent;
                             border-width: cidx < StoreState.capes.length ? 1px : 0px;
                             border-color: cidx < StoreState.capes.length && StoreState.capes[cidx].active
-                                ? #9b5cffb0 : #ffffff1a;
+                                ? #ffffff47 : #ffffff14;
 
                             if cidx < StoreState.capes.length : VerticalLayout {
                                 padding: 12px;
@@ -602,7 +589,7 @@ export component StoreScreenView inherits Rectangle {
 
                                 ObsidianButton {
                                     height: 34px;
-                                    text: StoreState.capes[cidx].active ? "✓ Active (Unequip)" : "Equip Cape";
+                                    text: StoreState.capes[cidx].active ? I18n.unequip-cape : I18n.equip-cape;
                                     active: StoreState.capes[cidx].active;
                                     primary: !StoreState.capes[cidx].active;
                                     enabled: !StoreState.capes[cidx].busy;
@@ -633,7 +620,7 @@ export component StoreScreenView inherits Rectangle {
                     ObsidianButton {
                         width: 180px;
                         height: 32px;
-                        text: StoreState.remove-accessories-label;
+                        text: I18n.remove-accessories;
                         enabled: StoreState.crown-equipped;
                         clicked => { StoreActions.unequip-cosmetics(); }
                     }
@@ -648,7 +635,7 @@ export component StoreScreenView inherits Rectangle {
                         border-radius: 12px;
                         background: #0d1117eb;
                         border-width: 1px;
-                        border-color: StoreState.crown-equipped ? #9b5cffb0 : #ffffff1a;
+                        border-color: StoreState.crown-equipped ? #ffffff47 : #ffffff14;
 
                         VerticalLayout {
                             padding: 14px;
@@ -669,7 +656,7 @@ export component StoreScreenView inherits Rectangle {
                             }
 
                             Text {
-                                text: StoreState.crown-title;
+                                text: I18n.crown-title;
                                 color: #f8fafc;
                                 font-family: Theme.font-ui;
                                 font-size: 14.5px;
@@ -679,7 +666,7 @@ export component StoreScreenView inherits Rectangle {
 
                             ObsidianButton {
                                 height: 36px;
-                                text: StoreState.crown-equipped ? StoreState.equipped-label : StoreState.try-on-label;
+                                text: StoreState.crown-equipped ? I18n.equipped-badge : I18n.try-on;
                                 active: StoreState.crown-equipped;
                                 primary: !StoreState.crown-equipped;
                                 clicked => { StoreActions.toggle-crown(); }
@@ -699,7 +686,7 @@ export component StoreScreenView inherits Rectangle {
                     alignment: space-between;
 
                     Text {
-                        text: StoreState.wardrobe-title;
+                        text: I18n.wardrobe-title;
                         color: #f8fafc;
                         font-family: Theme.font-ui;
                         font-size: 14px;
@@ -713,15 +700,15 @@ export component StoreScreenView inherits Rectangle {
                             height: 30px;
                             width: 78px;
                             font-size: 11.5px;
-                            text: StoreState.focus-head;
+                            text: I18n.focus-head;
                             active: StoreState.wardrobe-focus == "head";
                             clicked => { StoreActions.set-wardrobe-focus("head"); }
                         }
                         ObsidianButton {
                             height: 30px;
-                            width: 106px;
+                            width: 112px;
                             font-size: 11.5px;
-                            text: StoreState.focus-full;
+                            text: I18n.focus-full;
                             active: StoreState.wardrobe-focus == "full";
                             clicked => { StoreActions.set-wardrobe-focus("full"); }
                         }
@@ -729,7 +716,7 @@ export component StoreScreenView inherits Rectangle {
                             height: 30px;
                             width: 72px;
                             font-size: 11.5px;
-                            text: StoreState.focus-back;
+                            text: I18n.focus-back;
                             active: StoreState.wardrobe-focus == "back";
                             clicked => { StoreActions.set-wardrobe-focus("back"); }
                         }

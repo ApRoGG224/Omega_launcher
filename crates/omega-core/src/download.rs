@@ -260,6 +260,32 @@ pub async fn download_mod(
     world_name: Option<&str>,
     on_log: LogCb<'_>,
 ) -> Result<String, String> {
+    download_mod_version(
+        data_dir,
+        mod_id,
+        None,
+        mc_version,
+        loader,
+        instance_id,
+        project_type,
+        world_name,
+        on_log,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn download_mod_version(
+    data_dir: &Path,
+    mod_id: &str,
+    version_id: Option<&str>,
+    mc_version: &str,
+    loader: &str,
+    instance_id: &str,
+    project_type: Option<&str>,
+    world_name: Option<&str>,
+    on_log: LogCb<'_>,
+) -> Result<String, String> {
     let instance_dir = crate::validate::instance_minecraft_dir(data_dir, instance_id)?;
     let p_type = project_type.unwrap_or("mod").to_lowercase();
     let loader_lower = loader.to_lowercase();
@@ -282,13 +308,17 @@ pub async fn download_mod(
     if !is_numeric {
         emit_log(on_log, &format!("[DOWNLOADER] Fetching Modrinth versions for {mod_id}..."));
         if let Ok(versions) = fetch_versions(&client, mod_id).await {
-            let valid = versions
-                .iter()
-                .find(|v| {
-                    v.game_versions.iter().any(|g| g == mc_version)
-                        && (is_asset_pack || v.loaders.iter().any(|l| l.eq_ignore_ascii_case(&loader_lower)))
-                })
-                .or_else(|| if is_asset_pack { versions.first() } else { None });
+            let valid = if let Some(vid) = version_id {
+                versions.iter().find(|v| v.id == vid)
+            } else {
+                versions
+                    .iter()
+                    .find(|v| {
+                        v.game_versions.iter().any(|g| g == mc_version)
+                            && (is_asset_pack || v.loaders.iter().any(|l| l.eq_ignore_ascii_case(&loader_lower)))
+                    })
+                    .or_else(|| if is_asset_pack { versions.first() } else { None })
+            };
 
             if let Some(valid) = valid {
                 let file = pick_file(valid).ok_or("Mod has no downloadable files")?;
@@ -331,21 +361,27 @@ pub async fn download_mod(
     } else {
         emit_log(on_log, &format!("[DOWNLOADER] Fetching CurseForge files for {mod_id}..."));
         let files = fetch_curseforge_files(&client, mod_id).await?;
-        let valid = files
-            .iter()
-            .find(|f| {
-                f.download_url.is_some()
-                    && (is_asset_pack
-                        || (f.game_versions.iter().any(|g| g == mc_version)
-                            && (loader_lower.is_empty()
-                                || f.game_versions.iter().any(|g| g.eq_ignore_ascii_case(&loader_lower)))))
-            })
-            .or_else(|| {
-                files.iter().find(|f| {
-                    f.download_url.is_some() && f.game_versions.iter().any(|g| g == mc_version)
+        let valid = if let Some(vid) = version_id {
+            files
+                .iter()
+                .find(|f| f.id.to_string() == vid && f.download_url.is_some())
+        } else {
+            files
+                .iter()
+                .find(|f| {
+                    f.download_url.is_some()
+                        && (is_asset_pack
+                            || (f.game_versions.iter().any(|g| g == mc_version)
+                                && (loader_lower.is_empty()
+                                    || f.game_versions.iter().any(|g| g.eq_ignore_ascii_case(&loader_lower)))))
                 })
-            })
-            .or_else(|| files.iter().find(|f| f.download_url.is_some()));
+                .or_else(|| {
+                    files.iter().find(|f| {
+                        f.download_url.is_some() && f.game_versions.iter().any(|g| g == mc_version)
+                    })
+                })
+                .or_else(|| files.iter().find(|f| f.download_url.is_some()))
+        };
 
         if let Some(cf) = valid {
             let url = cf.download_url.as_deref().ok_or("No download URL from CurseForge")?;

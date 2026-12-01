@@ -11,11 +11,11 @@ component DockPlayButton inherits Rectangle {
     background: HudState.game-running
                 ? (play-touch.pressed ? #9c3735 : (play-touch.has-hover ? #c44e4b : #b3423f))
                 : HudState.game-launching
-                ? #322449
+                ? #252e40
                 : (play-touch.pressed ? #b8bdc8 : (play-touch.has-hover ? #d6dae2 : #c9ced8));
     border-width: 1px;
     border-color: HudState.game-running ? #c44e4b
-                : (HudState.game-launching ? #9b5cff : #c9ced8);
+                : (HudState.game-launching ? #ffffff47 : #c9ced8);
 
     animate background { duration: 140ms; }
     animate border-color { duration: 140ms; }
@@ -27,7 +27,7 @@ component DockPlayButton inherits Rectangle {
         if HudState.game-launching : PixelSpinner {
             size: 20px;
             y: 22px;
-            block-color: #ddd6fe;
+            block-color: #e6e8ec;
         }
         if !HudState.game-launching : Image {
             width: 22px;

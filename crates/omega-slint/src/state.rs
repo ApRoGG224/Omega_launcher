@@ -9,13 +9,24 @@ use omega_core::db;
 use omega_core::i18n::{strings, tr, Lang};
 use slint::{Color, Image as SlintImage, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
 use std::path::PathBuf;
-use std::rc::Rc;
 
 use crate::character_3d::{RoamState, StageCharacter};
-use crate::{AccountEntry, DockShortcutEntry, HudActions, HudState, I18n, MainWindow, Theme};
-use slint::{ComponentHandle, Model};
+use crate::{
+    AccountEntry, DockShortcutEntry, FolderEntry, HudActions, HudState, I18n, InstancesState,
+    MainWindow, ModalState, Theme,
+};
+use slint::{ComponentHandle, Model, Timer, TimerMode};
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
+
+static TOAST_GEN: AtomicU64 = AtomicU64::new(0);
+
+thread_local! {
+    static TOAST_TIMER: RefCell<Option<Timer>> = const { RefCell::new(None) };
+    static STAGE_TIMER: RefCell<Option<Timer>> = const { RefCell::new(None) };
+}
 
 const DEFAULT_SKIN_APROGG: &[u8] = include_bytes!("../assets/skins/aprogg.png");
 const DEFAULT_SKIN_STEVE: &[u8] = include_bytes!("../assets/skins/steve.png");
@@ -145,16 +156,16 @@ pub fn prepare_wallpaper_images(bg_index: usize) -> Option<(RgbaImage, RgbaImage
         Err(_) => image::load_from_memory(DEFAULT_BG_MOUNTAINS).ok()?,
     };
 
-    // Cap sharp wallpaper to max 1366x768 so idle RAM stays ultra-low (~4 MB instead of 10+ MB)
+    // Cap sharp wallpaper to max 1280x720 so idle RAM stays ultra-low (~3.6 MB instead of 10+ MB)
     let (w, h) = dyn_img.dimensions();
-    let sharp = if w > 1366 || h > 768 {
-        dyn_img.resize(1366, 768, FilterType::Triangle).to_rgba8()
+    let sharp = if w > 1280 || h > 720 {
+        dyn_img.resize(1280, 720, FilterType::Triangle).to_rgba8()
     } else {
         dyn_img.to_rgba8()
     };
 
     // Pre-blur wallpaper once on CPU for sub-screens / modals (60 FPS smooth transitions on Software Renderer)
-    let blurred = omega_core::cache::build_blurred_wallpaper(raw_ref, 426, 240)
+    let blurred = omega_core::cache::build_blurred_wallpaper(raw_ref, 320, 180)
         .unwrap_or_else(|| sharp.clone());
     Some((sharp, blurred))
 }
@@ -167,6 +178,11 @@ fn slint_color((r, g, b): (u8, u8, u8)) -> Color {
 #[inline]
 fn slint_color_alpha((r, g, b, a): (u8, u8, u8, u8)) -> Color {
     Color::from_argb_u8(a, r, g, b)
+}
+
+/// Returns currently persisted interface language.
+pub fn active_lang(data_dir: &std::path::Path) -> Lang {
+    Lang::from_code(&load_or_init_settings(data_dir).lang)
 }
 
 /// Synchronizes `LauncherSettings`, localized strings, and customizer themes to Slint globals.
@@ -194,36 +210,283 @@ pub fn apply_settings_to_ui(ui: &MainWindow, settings: &LauncherSettings) {
     i18n.set_minutes_short(s.minutes_short.into());
     i18n.set_back_btn(s.back_btn.into());
 
-    i18n.set_my_accounts(tr(lang, "МОЇ АКАУНТИ", "МОИ АККАУНТЫ", "MY ACCOUNTS").into());
-    i18n.set_offline_account(
-        tr(lang, "Офлайн профіль", "Офлайн профиль", "Offline profile").into(),
-    );
+    i18n.set_my_accounts(s.my_accounts.into());
+    i18n.set_offline_account(s.offline_account.into());
     i18n.set_login_microsoft(s.login_microsoft.into());
     i18n.set_login_ely(s.login_ely.into());
-    i18n.set_authorizing(tr(lang, "Авторизація...", "Авторизация...", "Authorizing...").into());
-    i18n.set_add_offline(tr(lang, "Офлайн вхід", "Офлайн вход", "Offline login").into());
-    i18n.set_enter_nickname(tr(lang, "Введіть нікнейм...", "Введите никнейм...", "Nickname...").into());
-    i18n.set_cancel(tr(lang, "Скасувати", "Отмена", "Cancel").into());
-    i18n.set_nick_validation_err(
-        tr(
-            lang,
-            "Від 3 до 16 символів",
-            "От 3 до 16 символов",
-            "3-16 valid characters",
-        )
-        .into(),
-    );
-    i18n.set_omega_network_account(tr(lang, "Акаунт Omega", "Аккаунт Omega", "Omega Account").into());
-    i18n.set_omega_sign_in(
-        tr(
-            lang,
-            "Увійти в Omega (Друзі)",
-            "Войти в Omega (Друзья)",
-            "Sign in to Omega",
-        )
-        .into(),
-    );
-    i18n.set_guest_label(tr(lang, "Гість", "Гость", "Guest").into());
+    i18n.set_authorizing(s.authorizing.into());
+    i18n.set_add_offline(s.add_offline.into());
+    i18n.set_enter_nickname(s.enter_nickname.into());
+    i18n.set_cancel(s.cancel.into());
+    i18n.set_nick_validation_err(s.nick_validation_err.into());
+    i18n.set_omega_network_account(s.omega_network_account.into());
+    i18n.set_omega_sign_in(s.omega_sign_in.into());
+    i18n.set_guest_label(s.guest_label.into());
+    i18n.set_total_word(s.total_word.into());
+    i18n.set_active_badge(s.active_badge.into());
+    i18n.set_active_check(s.active_check.into());
+    i18n.set_cloud_omega_desc(s.cloud_omega_desc.into());
+    i18n.set_friend_code_label(s.friend_code_label.into());
+    i18n.set_copy_friend_code(s.copy_friend_code.into());
+    i18n.set_unlink_omega(s.unlink_omega.into());
+    i18n.set_delete_btn(s.delete_btn.into());
+    i18n.set_close_btn(s.close_btn.into());
+    i18n.set_done_btn(s.done_btn.into());
+    i18n.set_reset_btn(s.reset_btn.into());
+    i18n.set_on_word(s.on_word.into());
+    i18n.set_off_word(s.off_word.into());
+
+    i18n.set_store_title(s.store_title.into());
+    i18n.set_tab_skins(s.tab_skins.into());
+    i18n.set_tab_recent(s.tab_recent.into());
+    i18n.set_tab_capes(s.tab_capes.into());
+    i18n.set_tab_cosmetics(s.tab_cosmetics.into());
+    i18n.set_skin_search_ph(s.skin_search_ph.into());
+    i18n.set_upload_png(s.upload_png.into());
+    i18n.set_load_more(s.load_more.into());
+    i18n.set_loading_skins(s.loading_skins.into());
+    i18n.set_try_on(s.try_on.into());
+    i18n.set_equipped_badge(s.equipped_badge.into());
+    i18n.set_ms_guard_title(s.ms_guard_title.into());
+    i18n.set_ms_guard_desc(s.ms_guard_desc.into());
+    i18n.set_equip_cape(s.equip_cape.into());
+    i18n.set_unequip_cape(s.unequip_cape.into());
+    i18n.set_remove_accessories(s.remove_accessories.into());
+    i18n.set_crown_title(s.crown_title.into());
+    i18n.set_wardrobe_title(s.wardrobe_title.into());
+    i18n.set_focus_head(s.focus_head.into());
+    i18n.set_focus_full(s.focus_full.into());
+    i18n.set_focus_back(s.focus_back.into());
+
+    i18n.set_tab_mods(s.tab_mods.into());
+    i18n.set_tab_shaders(s.tab_shaders.into());
+    i18n.set_tab_textures(s.tab_textures.into());
+    i18n.set_tab_modpacks(s.tab_modpacks.into());
+    i18n.set_search_btn(s.search_btn.into());
+    i18n.set_queue_btn(s.queue_btn.into());
+    i18n.set_catalog_search_ph(s.catalog_search_ph.into());
+    i18n.set_install_btn(s.install_btn.into());
+    i18n.set_in_cart_badge(s.in_cart_badge.into());
+    i18n.set_installed_badge(s.installed_badge.into());
+    i18n.set_loader_prefix(s.loader_prefix.into());
+    i18n.set_all_loaders(s.all_loaders.into());
+    i18n.set_sort_popular(s.sort_popular.into());
+    i18n.set_sort_relevance(s.sort_relevance.into());
+    i18n.set_sort_updated(s.sort_updated.into());
+    i18n.set_searching_word(s.searching_word.into());
+    i18n.set_cart_title(s.cart_title.into());
+    i18n.set_cart_target(s.cart_target.into());
+    i18n.set_cart_empty(s.cart_empty.into());
+    i18n.set_downloading_dot(s.downloading_dot.into());
+    i18n.set_installing_dot(s.installing_dot.into());
+    i18n.set_install_all(s.install_all.into());
+    i18n.set_detail_versions(s.detail_versions.into());
+    i18n.set_detail_description(s.detail_description.into());
+    i18n.set_detail_install_ver(s.detail_install_ver.into());
+    i18n.set_detail_loading(s.detail_loading.into());
+    i18n.set_detail_no_versions(s.detail_no_versions.into());
+
+    i18n.set_create_instance(s.create_instance.into());
+    i18n.set_import_instance(s.import_instance.into());
+    i18n.set_folder_all(s.folder_all.into());
+    i18n.set_folder_survival(s.folder_survival.into());
+    i18n.set_folder_pvp(s.folder_pvp.into());
+    i18n.set_folder_modpacks(s.folder_modpacks.into());
+    i18n.set_instances_search_ph(s.instances_search_ph.into());
+    i18n.set_instances_empty(s.instances_empty.into());
+    i18n.set_editor_btn(s.editor_btn.into());
+    i18n.set_export_pack_btn(s.export_pack_btn.into());
+    i18n.set_shortcut_btn(s.shortcut_btn.into());
+    i18n.set_create_modal_title(s.create_modal_title.into());
+    i18n.set_name_label(s.name_label.into());
+    i18n.set_icon_label(s.icon_label.into());
+    i18n.set_loader_label(s.loader_label.into());
+    i18n.set_popular_tab(s.popular_tab.into());
+    i18n.set_releases_tab(s.releases_tab.into());
+    i18n.set_snapshots_tab(s.snapshots_tab.into());
+    i18n.set_version_filter_ph(s.version_filter_ph.into());
+    i18n.set_show_more(s.show_more.into());
+    i18n.set_selected_prefix(s.selected_prefix.into());
+    i18n.set_create_submit(s.create_submit.into());
+    i18n.set_import_modal_title(s.import_modal_title.into());
+    i18n.set_archive_path_ph(s.archive_path_ph.into());
+    i18n.set_choose_file(s.choose_file.into());
+    i18n.set_inspecting_archive(s.inspecting_archive.into());
+    i18n.set_mods_files_label(s.mods_files_label.into());
+    i18n.set_import_hint(s.import_hint.into());
+    i18n.set_importing_dot(s.importing_dot.into());
+    i18n.set_import_submit(s.import_submit.into());
+    i18n.set_editor_mods(s.editor_mods.into());
+    i18n.set_editor_res(s.editor_res.into());
+    i18n.set_editor_shaders(s.editor_shaders.into());
+    i18n.set_editor_worlds(s.editor_worlds.into());
+    i18n.set_editor_screens(s.editor_screens.into());
+    i18n.set_editor_notes(s.editor_notes.into());
+    i18n.set_editor_logs(s.editor_logs.into());
+    i18n.set_editor_config(s.editor_config.into());
+    i18n.set_open_folder(s.open_folder.into());
+    i18n.set_add_file(s.add_file.into());
+    i18n.set_update_all_mods(s.update_all_mods.into());
+    i18n.set_updating_mods(s.updating_mods.into());
+    i18n.set_enabled_short(s.enabled_short.into());
+    i18n.set_disabled_short(s.disabled_short.into());
+    i18n.set_save_notes(s.save_notes.into());
+    i18n.set_jvm_args_label(s.jvm_args_label.into());
+    i18n.set_pre_launch_label(s.pre_launch_label.into());
+    i18n.set_post_exit_label(s.post_exit_label.into());
+    i18n.set_save_config(s.save_config.into());
+    i18n.set_export_modal_title(s.export_modal_title.into());
+    i18n.set_export_format_label(s.export_format_label.into());
+    i18n.set_export_mrpack_desc(s.export_mrpack_desc.into());
+    i18n.set_export_omega_desc(s.export_omega_desc.into());
+    i18n.set_export_dir_label(s.export_dir_label.into());
+    i18n.set_choose_folder(s.choose_folder.into());
+    i18n.set_export_submit(s.export_submit.into());
+    i18n.set_ely_modal_title(s.ely_modal_title.into());
+    i18n.set_ely_modal_desc(s.ely_modal_desc.into());
+    i18n.set_ely_open_site(s.ely_open_site.into());
+    i18n.set_ely_submit(s.ely_submit.into());
+
+    i18n.set_quick_play_ph(s.quick_play_ph.into());
+    i18n.set_connect_btn(s.connect_btn.into());
+    i18n.set_refresh_btn(s.refresh_btn.into());
+    i18n.set_add_server_short(s.add_server_short.into());
+    i18n.set_servers_empty(s.servers_empty.into());
+    i18n.set_offline_status(s.offline_status.into());
+    i18n.set_add_server_title(s.add_server_title.into());
+    i18n.set_server_name_ph(s.server_name_ph.into());
+    i18n.set_server_host_ph(s.server_host_ph.into());
+    i18n.set_save_servers_dat(s.save_servers_dat.into());
+    i18n.set_save_global_db(s.save_global_db.into());
+    i18n.set_add_btn(s.add_btn.into());
+
+    i18n.set_friends_guard_desc(s.friends_guard_desc.into());
+    i18n.set_invite_verb(s.invite_verb.into());
+    i18n.set_join_btn(s.join_btn.into());
+    i18n.set_friends_tab_friends(s.friends_tab_friends.into());
+    i18n.set_friends_tab_requests(s.friends_tab_requests.into());
+    i18n.set_friends_tab_chats(s.friends_tab_chats.into());
+    i18n.set_find_players(s.find_players.into());
+    i18n.set_friends_empty(s.friends_empty.into());
+    i18n.set_in_game_prefix(s.in_game_prefix.into());
+    i18n.set_online_menu(s.online_menu.into());
+    i18n.set_offline_label(s.offline_label.into());
+    i18n.set_invite_btn(s.invite_btn.into());
+    i18n.set_message_btn(s.message_btn.into());
+    i18n.set_no_requests(s.no_requests.into());
+    i18n.set_incoming_req(s.incoming_req.into());
+    i18n.set_outgoing_req(s.outgoing_req.into());
+    i18n.set_accept_btn(s.accept_btn.into());
+    i18n.set_decline_btn(s.decline_btn.into());
+    i18n.set_cancel_req_btn(s.cancel_req_btn.into());
+    i18n.set_chat_with_prefix(s.chat_with_prefix.into());
+    i18n.set_select_friend_chat(s.select_friend_chat.into());
+    i18n.set_msg_placeholder(s.msg_placeholder.into());
+    i18n.set_send_btn(s.send_btn.into());
+    i18n.set_search_player_ph(s.search_player_ph.into());
+    i18n.set_sent_check(s.sent_check.into());
+    i18n.set_add_friend_plus(s.add_friend_plus.into());
+
+    i18n.set_kill_short(s.kill_short.into());
+    i18n.set_console_filter_ph(s.console_filter_ph.into());
+    i18n.set_line_nums_btn(s.line_nums_btn.into());
+    i18n.set_copy_btn(s.copy_btn.into());
+    i18n.set_export_btn(s.export_btn.into());
+    i18n.set_folder_btn(s.folder_btn.into());
+    i18n.set_clear_btn(s.clear_btn.into());
+    i18n.set_idle_status(s.idle_status.into());
+
+    i18n.set_settings_tab_memory(s.settings_tab_memory.into());
+    i18n.set_settings_tab_launch(s.settings_tab_launch.into());
+    i18n.set_settings_tab_appearance(s.settings_tab_appearance.into());
+    i18n.set_settings_tab_language(s.settings_tab_language.into());
+    i18n.set_settings_tab_optimization(s.settings_tab_optimization.into());
+    i18n.set_ram_section_title(s.ram_section_title.into());
+    i18n.set_sys_avail_prefix(s.sys_avail_prefix.into());
+    i18n.set_auto_ram_btn(s.auto_ram_btn.into());
+    i18n.set_gc_section_title(s.gc_section_title.into());
+    i18n.set_java_path_title(s.java_path_title.into());
+    i18n.set_find_java_btn(s.find_java_btn.into());
+    i18n.set_browse_btn(s.browse_btn.into());
+    i18n.set_launch_behavior_title(s.launch_behavior_title.into());
+    i18n.set_mode_hibernate(s.mode_hibernate.into());
+    i18n.set_hib_desc(s.hib_desc.into());
+    i18n.set_mode_keep_open(s.mode_keep_open.into());
+    i18n.set_keep_desc(s.keep_desc.into());
+    i18n.set_mode_close(s.mode_close.into());
+    i18n.set_close_desc(s.close_desc.into());
+    i18n.set_fullscreen_prefix(s.fullscreen_prefix.into());
+    i18n.set_resolution_label(s.resolution_label.into());
+    i18n.set_res_default(s.res_default.into());
+    i18n.set_subtab_bg_shapes(s.subtab_bg_shapes.into());
+    i18n.set_subtab_topbar(s.subtab_topbar.into());
+    i18n.set_subtab_bottombar(s.subtab_bottombar.into());
+    i18n.set_current_bg_prefix(s.current_bg_prefix.into());
+    i18n.set_autoplay_prefix(s.autoplay_prefix.into());
+    i18n.set_color_pattern_btn(s.color_pattern_btn.into());
+    i18n.set_btn_shape_label(s.btn_shape_label.into());
+    i18n.set_topbar_order_label(s.topbar_order_label.into());
+    i18n.set_bottombar_order_label(s.bottombar_order_label.into());
+    i18n.set_align_center(s.align_center.into());
+    i18n.set_align_left(s.align_left.into());
+    i18n.set_align_right(s.align_right.into());
+    i18n.set_align_stretch(s.align_stretch.into());
+    i18n.set_lang_heading(s.lang_heading.into());
+    i18n.set_cache_label(s.cache_label.into());
+    i18n.set_sqlite_label(s.sqlite_label.into());
+    i18n.set_opt_section_title(s.opt_section_title.into());
+    i18n.set_clear_cache_btn(s.clear_cache_btn.into());
+    i18n.set_clear_logs_btn(s.clear_logs_btn.into());
+    i18n.set_optimize_db_btn(s.optimize_db_btn.into());
+    i18n.set_customizer_title(s.customizer_title.into());
+    i18n.set_cust_background(s.cust_background.into());
+    i18n.set_effect_prefix(s.effect_prefix.into());
+    i18n.set_enabled_word(s.enabled_word.into());
+    i18n.set_disabled_word(s.disabled_word.into());
+    i18n.set_reset_zone_btn(s.reset_zone_btn.into());
+    i18n.set_color_label(s.color_label.into());
+    i18n.set_intensity_color_label(s.intensity_color_label.into());
+    i18n.set_intensity_pattern_label(s.intensity_pattern_label.into());
+
+    i18n.set_omega_modal_title(s.omega_modal_title.into());
+    i18n.set_sign_in_tab(s.sign_in_tab.into());
+    i18n.set_sign_up_tab(s.sign_up_tab.into());
+    i18n.set_omega_nick_ph(s.omega_nick_ph.into());
+    i18n.set_omega_pass_ph(s.omega_pass_ph.into());
+    i18n.set_create_account_btn(s.create_account_btn.into());
+    i18n.set_ms_device_title(s.ms_device_title.into());
+    i18n.set_ms_device_desc(s.ms_device_desc.into());
+    i18n.set_copy_open_site(s.copy_open_site.into());
+
+    // Keep Instances folder dropdown translated cleanly in sync with active language
+    let inst_st = ui.global::<InstancesState>();
+    let folders = vec![
+        FolderEntry {
+            id: "all".into(),
+            name: s.folder_all.into(),
+            icon: "diamond_sword".into(),
+        },
+        FolderEntry {
+            id: "folder_survival".into(),
+            name: s.folder_survival.into(),
+            icon: "diamond_pickaxe".into(),
+        },
+        FolderEntry {
+            id: "folder_pvp".into(),
+            name: s.folder_pvp.into(),
+            icon: "netherite_sword".into(),
+        },
+        FolderEntry {
+            id: "folder_mods".into(),
+            name: s.folder_modpacks.into(),
+            icon: "end_crystal".into(),
+        },
+    ];
+    let cur_folder = inst_st.get_selected_folder_id().to_string();
+    if let Some(f) = folders.iter().find(|f| f.id == cur_folder) {
+        inst_st.set_selected_folder_name(f.name.clone());
+    }
+    inst_st.set_folders(ModelRc::new(VecModel::from(folders)));
 
     // Apply Theme + Menu Customizer
     let theme = ui.global::<Theme>();
@@ -407,11 +670,55 @@ pub fn mutate_and_save_settings<F: FnOnce(&mut LauncherSettings)>(
     LauncherSettings::default()
 }
 
+/// Displays a HUD toast notification and schedules automatic dismissal after 3.5 seconds,
+/// cancelling any prior toast timer cleanly.
 pub fn show_toast(ui: &MainWindow, msg: impl Into<String>, is_error: bool) {
     let hud = ui.global::<HudState>();
     hud.set_toast_message(msg.into().into());
     hud.set_toast_is_error(is_error);
     hud.set_toast_visible(true);
+
+    let gen = TOAST_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    let ui_w = ui.as_weak();
+    TOAST_TIMER.with(|cell| {
+        let timer = Timer::default();
+        timer.start(TimerMode::SingleShot, Duration::from_millis(3500), move || {
+            if TOAST_GEN.load(Ordering::SeqCst) == gen {
+                if let Some(w) = ui_w.upgrade() {
+                    w.global::<HudState>().set_toast_visible(false);
+                }
+            }
+        });
+        *cell.borrow_mut() = Some(timer);
+    });
+}
+
+/// Opens a native Linux folder picker (`zenity` fallback `kdialog`) safely without GTK library bloat.
+pub fn pick_folder_native(title: &str) -> Option<PathBuf> {
+    if let Ok(out) = std::process::Command::new("zenity")
+        .args(["--file-selection", "--directory", "--title", title])
+        .output()
+    {
+        if out.status.success() {
+            let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !p.is_empty() {
+                return Some(PathBuf::from(p));
+            }
+        }
+        return None;
+    }
+    if let Ok(out) = std::process::Command::new("kdialog")
+        .args(["--getexistingdirectory", ".", "--title", title])
+        .output()
+    {
+        if out.status.success() {
+            let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !p.is_empty() {
+                return Some(PathBuf::from(p));
+            }
+        }
+    }
+    None
 }
 
 /// Opens a native Linux file picker (`zenity` fallback `kdialog`) safely without GTK library bloat.
@@ -667,13 +974,14 @@ pub fn wire_hud(ui: &MainWindow, data_dir: PathBuf, stage: Arc<StdMutex<StageCha
                 let accounts = hud.get_accounts();
                 if let Some(entry) = accounts.row_data(idx as usize) {
                     let name = entry.name.to_string();
+                    let acc_type = entry.acc_type.to_string();
                     let bytes = resolve_skin_bytes(&name);
                     if let Ok(img) = image::load_from_memory(&bytes) {
                         st_c.lock().unwrap().skin = img.to_rgba8();
                     }
                     let s = mutate_and_save_settings(&dir_c, None, |cfg| {
                         cfg.active_account_name = name.clone();
-                        cfg.active_skin_name = name;
+                        cfg.active_skin_name = name.clone();
                     });
                     sync_hud_accounts_and_shortcuts(
                         &w,
@@ -681,7 +989,47 @@ pub fn wire_hud(ui: &MainWindow, data_dir: PathBuf, stage: Arc<StdMutex<StageCha
                         &s.active_instance_id,
                         &s.active_account_name,
                     );
-                    show_toast(&w, format!("Профиль «{}» выбран", s.active_account_name), false);
+                    let lang = active_lang(&dir_c);
+                    let msg = match lang {
+                        Lang::Uk => format!("Профіль «{}» обрано", s.active_account_name),
+                        Lang::En => format!("Profile \"{}\" selected", s.active_account_name),
+                        Lang::Ru => format!("Профиль «{}» выбран", s.active_account_name),
+                    };
+                    show_toast(&w, msg, false);
+
+                    // Auto-refresh cached Ely.by skin in background when switching to an Ely profile
+                    if acc_type == "ely" {
+                        let cache_path = dir_c
+                            .join("skins_cache")
+                            .join(format!("{}.png", name.to_lowercase()));
+                        let nick = name;
+                        let st_u = st_c.clone();
+                        let dir_u = dir_c.clone();
+                        let ui_u = w.as_weak();
+                        tokio::spawn(async move {
+                            if let Ok(true) = omega_core::auth::fetch_ely_skin(&nick, &cache_path).await {
+                                if let Ok(fresh) = std::fs::read(&cache_path) {
+                                    let _ = slint::invoke_from_event_loop(move || {
+                                        if let Some(win) = ui_u.upgrade() {
+                                            if let Ok(img) = image::load_from_memory(&fresh) {
+                                                st_u.lock().unwrap().skin = img.to_rgba8();
+                                            }
+                                            if let Some(head) = extract_skin_head_avatar(&fresh) {
+                                                win.global::<HudState>().set_active_skin_head(head);
+                                            }
+                                            let cur = load_or_init_settings(&dir_u);
+                                            sync_hud_accounts_and_shortcuts(
+                                                &win,
+                                                &dir_u,
+                                                &cur.active_instance_id,
+                                                &cur.active_account_name,
+                                            );
+                                        }
+                                    });
+                                }
+                            }
+                        });
+                    }
                 }
                 hud.set_account_dropdown_open(false);
                 hud.set_offline_add_open(false);
@@ -768,7 +1116,13 @@ pub fn wire_hud(ui: &MainWindow, data_dir: PathBuf, stage: Arc<StdMutex<StageCha
                 hud.set_offline_error("".into());
                 hud.set_offline_add_open(false);
                 hud.set_account_dropdown_open(false);
-                show_toast(&w, format!("Офлайн профиль «{clean}» создан!"), false);
+                let lang = active_lang(&dir_c);
+                let msg = match lang {
+                    Lang::Uk => format!("Офлайн профіль «{clean}» створено!"),
+                    Lang::En => format!("Offline profile \"{clean}\" created!"),
+                    Lang::Ru => format!("Офлайн профиль «{clean}» создан!"),
+                };
+                show_toast(&w, msg, false);
             }
         });
     }
@@ -778,8 +1132,11 @@ pub fn wire_hud(ui: &MainWindow, data_dir: PathBuf, stage: Arc<StdMutex<StageCha
         actions.on_login_ely(move || {
             if let Some(w) = ui_w.upgrade() {
                 w.global::<HudState>().set_account_dropdown_open(false);
-                let _ = omega_core::auth::open_ely_login_in_browser();
-                show_toast(&w, "Открыт сайт Ely.by — добавьте никнейм в профили", false);
+                let ms = w.global::<ModalState>();
+                ms.set_ely_nickname("".into());
+                ms.set_ely_error("".into());
+                ms.set_ely_busy(false);
+                ms.set_ely_login_open(true);
             }
         });
     }
@@ -792,10 +1149,11 @@ pub fn wire_hud(ui: &MainWindow, data_dir: PathBuf, stage: Arc<StdMutex<StageCha
                 let s = mutate_and_save_settings(&dir_c, Some(&w), |cfg| {
                     cfg.sound_muted = !cfg.sound_muted;
                 });
+                let lang = Lang::from_code(&s.lang);
                 let msg = if s.sound_muted {
-                    "Системные звуки отключены"
+                    tr(lang, "Системні звуки вимкнено", "Системные звуки отключены", "System sounds muted")
                 } else {
-                    "Системные звуки включены"
+                    tr(lang, "Системні звуки увімкнено", "Системные звуки включены", "System sounds unmuted")
                 };
                 show_toast(&w, msg, false);
             }
@@ -836,6 +1194,10 @@ pub fn wire_hud(ui: &MainWindow, data_dir: PathBuf, stage: Arc<StdMutex<StageCha
     {
         let ui_w = ui.as_weak();
         actions.on_dismiss_toast(move || {
+            TOAST_GEN.fetch_add(1, Ordering::SeqCst);
+            TOAST_TIMER.with(|cell| {
+                *cell.borrow_mut() = None;
+            });
             if let Some(w) = ui_w.upgrade() {
                 w.global::<HudState>().set_toast_visible(false);
             }
@@ -890,6 +1252,7 @@ pub fn wire_stage_3d(
 ) {
     let press_origin: Arc<StdMutex<Option<(f32, f32, Instant)>>> = Arc::new(StdMutex::new(None));
     let align_cache: Arc<StdMutex<String>> = Arc::new(StdMutex::new("center".to_string()));
+    let current_fps = Arc::new(AtomicU32::new(20));
     {
         let s = load_or_init_settings(&data_dir);
         let align = match s.bottombar_alignment {
@@ -907,9 +1270,11 @@ pub fn wire_stage_3d(
         let ui_w = ui.as_weak();
         let st = stage.clone();
         let al = align_cache.clone();
+        let fps_move = current_fps.clone();
         actions.on_stage_pointer_move(move |px, py, ww, wh| {
             let align_str = al.lock().unwrap().clone();
             let mut guard = st.lock().unwrap();
+            guard.last_pointer_time = Instant::now();
             guard.update_window_bounds(ww, wh, &align_str);
             let (wx, wy) = guard.screen_to_world(px, py, ww, wh);
             guard.cursor_world_x = Some(wx);
@@ -923,6 +1288,15 @@ pub fn wire_stage_3d(
                 guard.is_pointer_over(wx, wy)
             };
             drop(guard);
+
+            if fps_move.load(Ordering::Relaxed) < 20 {
+                fps_move.store(20, Ordering::Relaxed);
+                STAGE_TIMER.with(|tc| {
+                    if let Some(t) = tc.borrow().as_ref() {
+                        t.set_interval(Duration::from_millis(50));
+                    }
+                });
+            }
 
             if let Some(w) = ui_w.upgrade() {
                 let hud = w.global::<HudState>();
@@ -944,6 +1318,7 @@ pub fn wire_stage_3d(
             }
             let align_str = al.lock().unwrap().clone();
             let mut guard = st.lock().unwrap();
+            guard.last_pointer_time = Instant::now();
             guard.update_window_bounds(ww, wh, &align_str);
             let (wx, wy) = guard.screen_to_world(px, py, ww, wh);
             if !matches!(guard.state, RoamState::Unconscious | RoamState::WakingUp)
@@ -988,97 +1363,194 @@ pub fn wire_stage_3d(
         });
     }
 
-    // Adaptive FPS Stage 3D physics + tight-sprite CPU render loop (pauses completely off Home screen)
-    let ui_loop = ui.as_weak();
-    let dir_loop = data_dir;
-    tokio::spawn(async move {
-        let mut last_tick = Instant::now();
-        loop {
-            let (is_home, win_w, win_h, align) = match ui_loop.upgrade() {
-                Some(w) => {
-                    let screen = w.get_active_screen();
-                    let sz = w.window().size();
-                    let sf = w.window().scale_factor().max(0.5);
-                    let lw = (sz.width as f32 / sf).max(900.0);
-                    let lh = (sz.height as f32 / sf).max(600.0);
-                    let al = w.global::<HudState>().get_bottombar_alignment().to_string();
-                    (screen == "home", lw, lh, al)
-                }
-                None => break,
-            };
+    // Render frame 0 immediately so the 3D character stands cleanly on startup
+    {
+        let align = align_cache.lock().unwrap().clone();
+        let mut g = stage.lock().unwrap();
+        g.update_window_bounds(1140.0, 730.0, &align);
+        let (feet_sx, feet_sy) = g.world_to_screen(g.cur_x, g.cur_y, 1140.0, 730.0);
+        let (_sh_sx, sh_sy) = g.world_to_screen(g.cur_x, g.surface_y, 1140.0, 730.0);
+        let height_above = (g.cur_y - g.surface_y).max(0.0);
+        let shadow_scale = (1.0 - height_above * 0.02).max(0.35);
+        let shadow_op = (0.55 - height_above * 0.018).max(0.0);
+        let shadow_w = 92.0 * shadow_scale;
+        let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
+            g.render_sprite(),
+            StageCharacter::SPRITE_W,
+            StageCharacter::SPRITE_H,
+        );
+        let hud = ui.global::<HudState>();
+        hud.set_stage_char_image(SlintImage::from_rgba8(buf));
+        hud.set_stage_char_x(feet_sx - (StageCharacter::SPRITE_W as f32) * 0.5);
+        hud.set_stage_char_y(
+            feet_sy - (StageCharacter::SPRITE_H as f32 - StageCharacter::FEET_OFFSET_FROM_BOTTOM_PX),
+        );
+        hud.set_stage_shadow_x(feet_sx - shadow_w * 0.5);
+        hud.set_stage_shadow_y(sh_sy - 7.0);
+        hud.set_stage_shadow_w(shadow_w);
+        hud.set_stage_shadow_opacity(shadow_op);
+    }
 
-            if !is_home {
-                tokio::time::sleep(Duration::from_millis(180)).await;
-                last_tick = Instant::now();
-                continue;
+    // Single persistent render thread + shared pixel slice to eliminate cross-thread glibc arena leaks
+    struct StageTick {
+        dt: f32,
+        win_w: f32,
+        win_h: f32,
+        align_code: u8,
+    }
+
+    let ui_loop = ui.as_weak();
+    let in_flight = Arc::new(AtomicBool::new(false));
+    let last_tick = Arc::new(StdMutex::new(Instant::now()));
+    let front_pixels = Arc::new(StdMutex::new(vec![
+        0u8;
+        (StageCharacter::SPRITE_W * StageCharacter::SPRITE_H * 4) as usize
+    ]));
+    let (tick_tx, tick_rx) = std::sync::mpsc::sync_channel::<StageTick>(1);
+    let _ = &data_dir;
+
+    {
+        let stage_w = stage.clone();
+        let pixels_w = front_pixels.clone();
+        let ui_push = ui_loop.clone();
+        let flight_done = in_flight.clone();
+        let fps_ref = current_fps.clone();
+        let _ = std::thread::Builder::new()
+            .name("omega-stage3d".to_string())
+            .spawn(move || {
+                while let Ok(tick) = tick_rx.recv() {
+                    let align = match tick.align_code {
+                        1 => "left",
+                        2 => "right",
+                        3 => "space-between",
+                        _ => "center",
+                    };
+                    let mut g = stage_w.lock().unwrap();
+                    g.update_window_bounds(tick.win_w, tick.win_h, align);
+                    g.update(tick.dt);
+
+                    let (feet_sx, feet_sy) =
+                        g.world_to_screen(g.cur_x, g.cur_y, tick.win_w, tick.win_h);
+                    let (_sh_sx, sh_sy) =
+                        g.world_to_screen(g.cur_x, g.surface_y, tick.win_w, tick.win_h);
+                    let height_above = (g.cur_y - g.surface_y).max(0.0);
+                    let shadow_scale = (1.0 - height_above * 0.02).max(0.35);
+                    let shadow_op = (0.55 - height_above * 0.018).max(0.0);
+                    let shadow_w = 92.0 * shadow_scale;
+                    let target_fps = g.target_fps();
+                    let sprite = g.render_sprite();
+                    {
+                        let mut dst = pixels_w.lock().unwrap();
+                        if dst.len() == sprite.len() {
+                            dst.copy_from_slice(sprite);
+                        }
+                    }
+                    drop(g);
+
+                    let cx = feet_sx - (StageCharacter::SPRITE_W as f32) * 0.5;
+                    let cy = feet_sy
+                        - (StageCharacter::SPRITE_H as f32
+                            - StageCharacter::FEET_OFFSET_FROM_BOTTOM_PX);
+                    let sx = feet_sx - shadow_w * 0.5;
+                    let sy = sh_sy - 7.0;
+
+                    let pixels_ui = pixels_w.clone();
+                    let ui_c = ui_push.clone();
+                    let done_ui = flight_done.clone();
+                    let fps_ui = fps_ref.clone();
+                    if slint::invoke_from_event_loop(move || {
+                        if let Some(w) = ui_c.upgrade() {
+                            let buf = {
+                                let src = pixels_ui.lock().unwrap();
+                                SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
+                                    &src,
+                                    StageCharacter::SPRITE_W,
+                                    StageCharacter::SPRITE_H,
+                                )
+                            };
+                            let hud = w.global::<HudState>();
+                            hud.set_stage_char_image(SlintImage::from_rgba8(buf));
+                            hud.set_stage_char_x(cx);
+                            hud.set_stage_char_y(cy);
+                            hud.set_stage_shadow_x(sx);
+                            hud.set_stage_shadow_y(sy);
+                            hud.set_stage_shadow_w(shadow_w);
+                            hud.set_stage_shadow_opacity(shadow_op);
+
+                            let clamped_fps = (target_fps as u32).max(8);
+                            if fps_ui.swap(clamped_fps, Ordering::Relaxed) != clamped_fps {
+                                let ms = (1000 / u64::from(clamped_fps)).max(20);
+                                STAGE_TIMER.with(|tc| {
+                                    if let Some(t) = tc.borrow().as_ref() {
+                                        t.set_interval(Duration::from_millis(ms));
+                                    }
+                                });
+                            }
+                        }
+                        done_ui.store(false, Ordering::Release);
+                    })
+                    .is_err()
+                    {
+                        flight_done.store(false, Ordering::Release);
+                        break;
+                    }
+                }
+            });
+    }
+
+    STAGE_TIMER.with(|cell| {
+        let timer = Timer::default();
+        timer.start(TimerMode::Repeated, Duration::from_millis(50), move || {
+            let Some(w) = ui_loop.upgrade() else {
+                return;
+            };
+            if w.get_active_screen() != "home" || !w.window().is_visible() {
+                *last_tick.lock().unwrap() = Instant::now();
+                return;
+            }
+            if in_flight.swap(true, Ordering::AcqRel) {
+                return;
             }
 
+            let sz = w.window().size();
+            let sf = w.window().scale_factor().max(0.5);
+            let win_w = (sz.width as f32 / sf).max(900.0);
+            let win_h = (sz.height as f32 / sf).max(600.0);
+            let align_prop = w.global::<HudState>().get_bottombar_alignment();
+            let align_code = match align_prop.as_str() {
+                "left" => 1,
+                "right" => 2,
+                "space-between" => 3,
+                _ => 0,
+            };
             {
                 let mut g = align_cache.lock().unwrap();
-                if *g != align {
-                    *g = align.clone();
+                if g.as_str() != align_prop.as_str() {
+                    *g = align_prop.to_string();
                 }
             }
 
             let now = Instant::now();
-            let dt = now.duration_since(last_tick).as_secs_f32();
-            last_tick = now;
+            let dt = {
+                let mut lt = last_tick.lock().unwrap();
+                let d = now.duration_since(*lt).as_secs_f32().min(0.1);
+                *lt = now;
+                d
+            };
 
-            let stage_c = stage.clone();
-            let align_c = align.clone();
-            let render_out = tokio::task::spawn_blocking(move || {
-                let mut g = stage_c.lock().unwrap();
-                g.update_window_bounds(win_w, win_h, &align_c);
-                g.update(dt);
-
-                let (feet_sx, feet_sy) = g.world_to_screen(g.cur_x, g.cur_y, win_w, win_h);
-                let (_sh_sx, sh_sy) = g.world_to_screen(g.cur_x, g.surface_y, win_w, win_h);
-                let height_above = (g.cur_y - g.surface_y).max(0.0);
-                let shadow_scale = (1.0 - height_above * 0.02).max(0.35);
-                let shadow_op = (0.55 - height_above * 0.018).max(0.0);
-                let shadow_w = 92.0 * shadow_scale;
-
-                let target_fps = g.target_fps();
-                let pixels = g.render_sprite().to_vec();
-                (
-                    pixels,
-                    feet_sx - (StageCharacter::SPRITE_W as f32) * 0.5,
-                    feet_sy - (StageCharacter::SPRITE_H as f32 - StageCharacter::FEET_OFFSET_FROM_BOTTOM_PX),
-                    feet_sx - shadow_w * 0.5,
-                    sh_sy - 7.0,
-                    shadow_w,
-                    shadow_op,
-                    target_fps,
-                )
-            })
-            .await;
-
-            if let Ok((pixels, cx, cy, sx, sy, sw, sop, fps)) = render_out {
-                let ui_push = ui_loop.clone();
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(w) = ui_push.upgrade() {
-                        let hud = w.global::<HudState>();
-                        let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
-                            &pixels,
-                            StageCharacter::SPRITE_W,
-                            StageCharacter::SPRITE_H,
-                        );
-                        hud.set_stage_char_image(SlintImage::from_rgba8(buf));
-                        hud.set_stage_char_x(cx);
-                        hud.set_stage_char_y(cy);
-                        hud.set_stage_shadow_x(sx);
-                        hud.set_stage_shadow_y(sy);
-                        hud.set_stage_shadow_w(sw);
-                        hud.set_stage_shadow_opacity(sop);
-                    }
-                });
-                let frame_ms = (1000 / fps.max(20)).max(16);
-                tokio::time::sleep(Duration::from_millis(frame_ms)).await;
-            } else {
-                tokio::time::sleep(Duration::from_millis(33)).await;
+            if tick_tx
+                .try_send(StageTick {
+                    dt,
+                    win_w,
+                    win_h,
+                    align_code,
+                })
+                .is_err()
+            {
+                in_flight.store(false, Ordering::Release);
             }
-            let _ = &dir_loop;
-        }
+        });
+        *cell.borrow_mut() = Some(timer);
     });
 }
 
@@ -1088,6 +1560,3 @@ pub fn sync_launch_state(ui: &MainWindow, state: &str, running: bool) {
     hud.set_game_launching(state == "launching");
     hud.set_game_running(running);
 }
-
-#[allow(dead_code)]
-fn _keep_rc_used(_r: &Rc<VecModel<AccountEntry>>) {}

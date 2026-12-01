@@ -10,12 +10,14 @@ use slint::{Color, ComponentHandle, Image as SlintImage, ModelRc, VecModel};
 use std::path::PathBuf;
 
 use crate::state::{
-    apply_settings_to_ui, format_bytes_human, load_or_init_settings, mutate_and_save_settings,
-    pick_file_native, prepare_wallpaper_images, rgba_to_slint_image, show_toast,
+    active_lang, apply_settings_to_ui, format_bytes_human, load_or_init_settings,
+    mutate_and_save_settings, pick_file_native, prepare_wallpaper_images, rgba_to_slint_image,
+    show_toast,
 };
 use crate::{
     BackgroundEntry, HudState, JavaEntry, LayoutItemRow, MainWindow, SettingsActions, SettingsState,
 };
+use omega_core::i18n::{tr, Lang};
 
 fn build_zen_wheel_image() -> SlintImage {
     const SZ: u32 = 160;
@@ -40,25 +42,27 @@ fn build_zen_wheel_image() -> SlintImage {
     rgba_to_slint_image(&img)
 }
 
-fn friendly_item_label(id: &str) -> &'static str {
+fn friendly_item_label(id: &str, lang: Lang) -> &'static str {
     match id {
-        "profile" => "Профиль игрока",
-        "divider_profile" | "divider_shortcuts" | "divider_friends" => "Разделитель |",
-        "play" => "Кнопка Play / Home",
-        "settings" => "Настройки",
-        "modrinth" => "Каталог модов",
-        "instances" => "Сборки Minecraft",
-        "servers" => "Серверы",
-        "store" => "Магазин Omega",
-        "console" => "Консоль",
-        "shortcuts" => "Быстрые ярлыки",
-        "friends" => "Друзья (бедж)",
-        "chevron" => "Стрелка >>",
-        "instance_icon" => "Иконка сборки",
-        "instance_title" => "Название сборки",
-        "instance_tags" => "Версия и лоадер",
-        "play_button" => "Большая кнопка ИГРАТЬ",
-        _ => "Элемент",
+        "profile" => tr(lang, "Профіль гравця", "Профиль игрока", "Player Profile"),
+        "divider_profile" | "divider_shortcuts" | "divider_friends" => {
+            tr(lang, "Роздільник |", "Разделитель |", "Divider |")
+        }
+        "play" => tr(lang, "Кнопка Play / Home", "Кнопка Play / Home", "Play / Home Button"),
+        "settings" => tr(lang, "Налаштування", "Настройки", "Settings"),
+        "modrinth" => tr(lang, "Каталог модів", "Каталог модов", "Mods Catalog"),
+        "instances" => tr(lang, "Збірки Minecraft", "Сборки Minecraft", "Minecraft Instances"),
+        "servers" => tr(lang, "Сервери", "Серверы", "Servers"),
+        "store" => tr(lang, "Магазин Omega", "Магазин Omega", "Omega Store"),
+        "console" => tr(lang, "Консоль", "Консоль", "Console"),
+        "shortcuts" => tr(lang, "Швидкі ярлики", "Быстрые ярлыки", "Quick Shortcuts"),
+        "friends" => tr(lang, "Друзі (бейдж)", "Друзья (бедж)", "Friends Badge"),
+        "chevron" => tr(lang, "Стрілка >>", "Стрелка >>", "Chevron >>"),
+        "instance_icon" => tr(lang, "Іконка збірки", "Иконка сборки", "Instance Icon"),
+        "instance_title" => tr(lang, "Назва збірки", "Название сборки", "Instance Title"),
+        "instance_tags" => tr(lang, "Версія та лоадер", "Версия и лоадер", "Version & Loader"),
+        "play_button" => tr(lang, "Велика кнопка ГРАТИ", "Большая кнопка ИГРАТЬ", "Big PLAY Button"),
+        _ => tr(lang, "Елемент", "Элемент", "Widget"),
     }
 }
 
@@ -118,12 +122,13 @@ fn sync_settings_ui(ui: &MainWindow, s: &LauncherSettings) {
         .into(),
     );
 
+    let lang = Lang::from_code(&s.lang);
     let top_rows: Vec<LayoutItemRow> = s
         .topbar_layout
         .iter()
         .map(|id| LayoutItemRow {
             id: id.clone().into(),
-            label: friendly_item_label(id).into(),
+            label: friendly_item_label(id, lang).into(),
         })
         .collect();
     st.set_topbar_items(ModelRc::new(VecModel::from(top_rows)));
@@ -133,7 +138,7 @@ fn sync_settings_ui(ui: &MainWindow, s: &LauncherSettings) {
         .iter()
         .map(|id| LayoutItemRow {
             id: id.clone().into(),
-            label: friendly_item_label(id).into(),
+            label: friendly_item_label(id, lang).into(),
         })
         .collect();
     st.set_bottombar_items(ModelRc::new(VecModel::from(bot_rows)));
@@ -263,7 +268,13 @@ pub fn wire_settings(ui: &MainWindow, data_dir: PathBuf) {
                     c.ram_mb = (target_gb * 1024) as u32;
                 });
                 sync_settings_ui(&w, &s);
-                show_toast(&w, format!("Автоподбор RAM: {target_gb} GB"), false);
+                let lang = Lang::from_code(&s.lang);
+                let msg = match lang {
+                    Lang::Uk => format!("Автопідбір RAM: {target_gb} GB"),
+                    Lang::En => format!("Auto-tuned RAM: {target_gb} GB"),
+                    Lang::Ru => format!("Автоподбор RAM: {target_gb} GB"),
+                };
+                show_toast(&w, msg, false);
             }
         });
     }
@@ -296,7 +307,12 @@ pub fn wire_settings(ui: &MainWindow, data_dir: PathBuf) {
                     c.custom_jvm_args = args.to_string();
                 });
                 sync_settings_ui(&w, &s);
-                show_toast(&w, "JVM аргументы сохранены", false);
+                let lang = Lang::from_code(&s.lang);
+                show_toast(
+                    &w,
+                    tr(lang, "JVM аргументи збережено", "JVM аргументы сохранены", "JVM arguments saved"),
+                    false,
+                );
             }
         });
     }
@@ -307,7 +323,12 @@ pub fn wire_settings(ui: &MainWindow, data_dir: PathBuf) {
         acts.on_scan_javas(move || {
             if let Some(w) = ui_w.upgrade() {
                 refresh_stats_and_javas(&w, &dir_c);
-                show_toast(&w, "Список Java обновлён", false);
+                let lang = active_lang(&dir_c);
+                show_toast(
+                    &w,
+                    tr(lang, "Список Java оновлено", "Список Java обновлён", "Java installations updated"),
+                    false,
+                );
             }
         });
     }
@@ -329,13 +350,13 @@ pub fn wire_settings(ui: &MainWindow, data_dir: PathBuf) {
         acts.on_browse_java(move || {
             let ui_inner = ui_w.clone();
             let dir_u = dir_c.clone();
+            let lang = active_lang(&dir_c);
             tokio::spawn(async move {
-                let picked = tokio::task::spawn_blocking(|| {
-                    pick_file_native("Выберите исполняемый файл Java", "*")
-                })
-                .await
-                .ok()
-                .flatten();
+                let title = tr(lang, "Оберіть виконуваний файл Java", "Выберите исполняемый файл Java", "Select Java executable");
+                let picked = tokio::task::spawn_blocking(move || pick_file_native(title, "*"))
+                    .await
+                    .ok()
+                    .flatten();
                 if let Some(path) = picked {
                     let p_str = path.to_string_lossy().to_string();
                     let _ = slint::invoke_from_event_loop(move || {
@@ -758,7 +779,13 @@ pub fn wire_settings(ui: &MainWindow, data_dir: PathBuf) {
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(w) = ui_inner.upgrade() {
                         refresh_stats_and_javas(&w, &dir_u);
-                        show_toast(&w, format!("Кэш очищен ({})", format_bytes_human(freed)), false);
+                        let sz = format_bytes_human(freed);
+                        let msg = match active_lang(&dir_u) {
+                            Lang::Uk => format!("Кеш очищено ({sz})"),
+                            Lang::En => format!("Cache cleared ({sz})"),
+                            Lang::Ru => format!("Кэш очищен ({sz})"),
+                        };
+                        show_toast(&w, msg, false);
                     }
                 });
             });
@@ -775,7 +802,13 @@ pub fn wire_settings(ui: &MainWindow, data_dir: PathBuf) {
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(w) = ui_inner.upgrade() {
                         refresh_stats_and_javas(&w, &dir_u);
-                        show_toast(&w, format!("Логи очищены ({})", format_bytes_human(freed)), false);
+                        let sz = format_bytes_human(freed);
+                        let msg = match active_lang(&dir_u) {
+                            Lang::Uk => format!("Логи очищено ({sz})"),
+                            Lang::En => format!("Logs cleared ({sz})"),
+                            Lang::Ru => format!("Логи очищены ({sz})"),
+                        };
+                        show_toast(&w, msg, false);
                     }
                 });
             });
@@ -797,7 +830,13 @@ pub fn wire_settings(ui: &MainWindow, data_dir: PathBuf) {
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(w) = ui_inner.upgrade() {
                         refresh_stats_and_javas(&w, &dir_u);
-                        show_toast(&w, format!("Temp очищен ({})", format_bytes_human(freed)), false);
+                        let sz = format_bytes_human(freed);
+                        let msg = match active_lang(&dir_u) {
+                            Lang::Uk => format!("Temp очищено ({sz})"),
+                            Lang::En => format!("Temp cleared ({sz})"),
+                            Lang::Ru => format!("Temp очищен ({sz})"),
+                        };
+                        show_toast(&w, msg, false);
                     }
                 });
             });
@@ -812,7 +851,17 @@ pub fn wire_settings(ui: &MainWindow, data_dir: PathBuf) {
                     let _ = omega_core::db::optimize_db(&conn);
                 }
                 refresh_stats_and_javas(&w, &dir_c);
-                show_toast(&w, "База SQLite оптимизирована (VACUUM)", false);
+                let lang = active_lang(&dir_c);
+                show_toast(
+                    &w,
+                    tr(
+                        lang,
+                        "Базу SQLite оптимізовано (VACUUM)",
+                        "База SQLite оптимизирована (VACUUM)",
+                        "SQLite database optimized (VACUUM)",
+                    ),
+                    false,
+                );
             }
         });
     }
@@ -844,11 +893,13 @@ pub fn wire_settings(ui: &MainWindow, data_dir: PathBuf) {
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(w) = ui_inner.upgrade() {
                         refresh_stats_and_javas(&w, &dir_u);
-                        show_toast(
-                            &w,
-                            format!("Оптимизация завершена! Освобождено {}", format_bytes_human(total_freed)),
-                            false,
-                        );
+                        let sz = format_bytes_human(total_freed);
+                        let msg = match active_lang(&dir_u) {
+                            Lang::Uk => format!("Оптимізацію завершено! Звільнено {sz}"),
+                            Lang::En => format!("Optimization finished! Freed {sz}"),
+                            Lang::Ru => format!("Оптимизация завершена! Освобождено {sz}"),
+                        };
+                        show_toast(&w, msg, false);
                     }
                 });
             });

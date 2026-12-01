@@ -23,18 +23,20 @@ export global Theme {
     in-out property <string> font-ui: "Exo 2";
     in-out property <string> font-display: "Unbounded";
 
-    // Core dark obsidian & graphite palette (zero neon)
-    in-out property <color> bg-deep: #06090f;
-    in-out property <color> panel-bg: #0d111af0;
-    in-out property <color> panel-border: #ffffff1f;
-    in-out property <color> card-bg: #0e1118;
-    in-out property <color> card-border: #ffffff18;
-    in-out property <color> surface-btn: #161b25;
-    in-out property <color> surface-btn-hover: #212938;
-    in-out property <color> surface-active: #252f42;
-    in-out property <color> text-primary: #f2f4f8;
-    in-out property <color> text-muted: #8b95a5;
-    in-out property <color> accent-violet: #9b5cff;
+    // Core dark obsidian & graphite palette (1-to-1 with origin/master tokens.css, zero neon)
+    in-out property <color> bg-deep: #06080d;
+    in-out property <color> panel-bg: #0d1117f2;
+    in-out property <color> panel-border: #ffffff14;
+    in-out property <color> card-bg: #0d1117;
+    in-out property <color> card-border: #ffffff14;
+    in-out property <color> surface-btn: #1a1d24;
+    in-out property <color> surface-btn-hover: #22262e;
+    in-out property <color> surface-active: #252e40;
+    in-out property <color> text-primary: #e6e8ec;
+    in-out property <color> text-muted: #8b919c;
+    in-out property <color> accent-primary: #e6e8ec;
+    in-out property <color> accent-focus: #5796dc;
+    in-out property <color> accent-sky: #38bdf8;
     in-out property <color> danger-red: #b3423f;
 
     // Button shape preset radius (Tactical=11px, Cyber=4px, Rounded=18px, Chamfer=7px)
@@ -42,13 +44,13 @@ export global Theme {
 
     // Customizer theme overrides for TopBar
     in-out property <bool> topbar-custom-enabled: false;
-    in-out property <color> topbar-bg: #0d111a;
-    in-out property <color> topbar-border: #ffffff1f;
+    in-out property <color> topbar-bg: #0e121ae0;
+    in-out property <color> topbar-border: #ffffff14;
     in-out property <color> topbar-btn-bg: #161b25;
     in-out property <color> topbar-btn-hover: #212938;
     in-out property <color> topbar-btn-active: #252f42;
     in-out property <color> topbar-btn-border: #ffffff26;
-    in-out property <color> topbar-accent: #9b5cff;
+    in-out property <color> topbar-accent: #ffffff42;
     in-out property <image> topbar-baked-pattern;
 
     // Customizer theme overrides for screens / catalog
@@ -90,6 +92,249 @@ export global I18n {
     in-out property <string> omega-network-account: "Аккаунт Omega";
     in-out property <string> omega-sign-in: "Войти в Omega (Друзья)";
     in-out property <string> guest-label: "Гость";
+    in-out property <string> total-word: "всего";
+    in-out property <string> active-badge: "Активна";
+    in-out property <string> active-check: "✓ Активен";
+    in-out property <string> cloud-omega-desc: "Облачный профиль Omega синхронизирует статус друзей в реальном времени, приглашения на сервер и чаты.";
+    in-out property <string> friend-code-label: "Код друга:";
+    in-out property <string> copy-friend-code: "Скопировать код друга";
+    in-out property <string> unlink-omega: "Отвязать аккаунт Omega";
+    in-out property <string> delete-btn: "Удалить";
+    in-out property <string> close-btn: "Закрыть";
+    in-out property <string> done-btn: "Готово";
+    in-out property <string> reset-btn: "Сбросить";
+    in-out property <string> on-word: "ВКЛ";
+    in-out property <string> off-word: "ВЫКЛ";
+
+    // Store
+    in-out property <string> store-title: "Магазин Omega";
+    in-out property <string> tab-skins: "Скины";
+    in-out property <string> tab-recent: "Недавние";
+    in-out property <string> tab-capes: "Плащи";
+    in-out property <string> tab-cosmetics: "Косметика";
+    in-out property <string> skin-search-ph: "Какой скин ты ищешь?";
+    in-out property <string> upload-png: "Загрузить PNG";
+    in-out property <string> load-more: "Загрузить ещё";
+    in-out property <string> loading-skins: "Загрузка каталога скинов...";
+    in-out property <string> try-on: "Примерить";
+    in-out property <string> equipped-badge: "✓ Надет";
+    in-out property <string> ms-guard-title: "Не зарегистрирован аккаунт Microsoft";
+    in-out property <string> ms-guard-desc: "Официальные плащи Minecraft привязаны к вашей учётной записи Microsoft.";
+    in-out property <string> equip-cape: "Надеть плащ";
+    in-out property <string> unequip-cape: "✓ Активен (Снять)";
+    in-out property <string> remove-accessories: "Снять аксессуары";
+    in-out property <string> crown-title: "Корона Монарха";
+    in-out property <string> wardrobe-title: "Примерочная 3D";
+    in-out property <string> focus-head: "Голова";
+    in-out property <string> focus-full: "Во весь рост";
+    in-out property <string> focus-back: "Спина";
+
+    // Catalog & Details
+    in-out property <string> tab-mods: "Моды";
+    in-out property <string> tab-shaders: "Шейдеры";
+    in-out property <string> tab-textures: "Текстуры";
+    in-out property <string> tab-modpacks: "Сборки";
+    in-out property <string> search-btn: "Найти";
+    in-out property <string> queue-btn: "Очередь";
+    in-out property <string> catalog-search-ph: "Поиск модов, сборок, шейдеров...";
+    in-out property <string> install-btn: "Установить";
+    in-out property <string> in-cart-badge: "В очереди ✓";
+    in-out property <string> installed-badge: "Установлено";
+    in-out property <string> loader-prefix: "Лоадер:";
+    in-out property <string> all-loaders: "Все лоадеры";
+    in-out property <string> sort-popular: "Популярные";
+    in-out property <string> sort-relevance: "Релевантность";
+    in-out property <string> sort-updated: "Недавние";
+    in-out property <string> searching-word: "Поиск в";
+    in-out property <string> cart-title: "Очередь установки";
+    in-out property <string> cart-target: "Цель:";
+    in-out property <string> cart-empty: "Очередь пуста.";
+    in-out property <string> downloading-dot: "Загрузка...";
+    in-out property <string> installing-dot: "Установка...";
+    in-out property <string> install-all: "Установить всё";
+    in-out property <string> detail-versions: "Версии проекта";
+    in-out property <string> detail-description: "Описание";
+    in-out property <string> detail-install-ver: "Установить версию";
+    in-out property <string> detail-loading: "Загрузка описания и версий...";
+    in-out property <string> detail-no-versions: "Версии не найдены.";
+
+    // Instances & Modals
+    in-out property <string> create-instance: "+ Создать";
+    in-out property <string> import-instance: "Импорт";
+    in-out property <string> folder-all: "Все сборки";
+    in-out property <string> folder-survival: "Выживание";
+    in-out property <string> folder-pvp: "PvP";
+    in-out property <string> folder-modpacks: "Модпаки";
+    in-out property <string> instances-search-ph: "Поиск сборок по названию или версии...";
+    in-out property <string> instances-empty: "Нет сборок. Нажмите '+ Создать' или 'Импорт'.";
+    in-out property <string> editor-btn: "Редактор";
+    in-out property <string> export-pack-btn: "Экспорт";
+    in-out property <string> shortcut-btn: "Ярлык";
+    in-out property <string> create-modal-title: "Создать сборку Minecraft";
+    in-out property <string> name-label: "Название:";
+    in-out property <string> icon-label: "Иконка:";
+    in-out property <string> loader-label: "Модлоадер:";
+    in-out property <string> popular-tab: "Популярные";
+    in-out property <string> releases-tab: "Релизы";
+    in-out property <string> snapshots-tab: "Снапшоты";
+    in-out property <string> version-filter-ph: "Фильтр версий (например 1.20.1, 1.8.9, 25w...)";
+    in-out property <string> show-more: "Показать ещё";
+    in-out property <string> selected-prefix: "Выбрано:";
+    in-out property <string> create-submit: "Создать сборку";
+    in-out property <string> import-modal-title: "Импорт архива (.mrpack / .zip / Prism)";
+    in-out property <string> archive-path-ph: "/путь/к/архиву.mrpack или .zip";
+    in-out property <string> choose-file: "Выбрать файл";
+    in-out property <string> inspecting-archive: "Анализ архива...";
+    in-out property <string> mods-files-label: "Модов / файлов:";
+    in-out property <string> import_hint: "Укажите путь или выберите .mrpack / CurseForge .zip / Prism архив.";
+    in-out property <string> importing-dot: "Импорт...";
+    in-out property <string> import-submit: "Импортировать";
+    in-out property <string> editor-mods: "Моды";
+    in-out property <string> editor-res: "Ресурсы";
+    in-out property <string> editor-shaders: "Шейдеры";
+    in-out property <string> editor-worlds: "Миры";
+    in-out property <string> editor-screens: "Скрины";
+    in-out property <string> editor-notes: "Заметки";
+    in-out property <string> editor-logs: "Логи";
+    in-out property <string> editor-config: "Конфиг";
+    in-out property <string> open-folder: "Открыть папку";
+    in-out property <string> add-file: "+ Добавить файл";
+    in-out property <string> update-all-mods: "Обновить все моды";
+    in-out property <string> updating-mods: "Обновление...";
+    in-out property <string> enabled-short: "Вкл";
+    in-out property <string> disabled-short: "Выкл";
+    in-out property <string> save-notes: "Сохранить заметки";
+    in-out property <string> jvm-args-label: "JVM аргументы:";
+    in-out property <string> pre-launch-label: "Команда перед запуском (Pre-launch):";
+    in-out property <string> post-exit-label: "Команда после выхода (Post-exit):";
+    in-out property <string> save-config: "Сохранить конфиг";
+    in-out property <string> export-modal-title: "Экспорт сборки";
+    in-out property <string> export-format-label: "Формат экспорта:";
+    in-out property <string> export-mrpack-desc: "Modrinth (.mrpack) — совместим с Prism и Modrinth App";
+    in-out property <string> export-omega-desc: "Omega Pack (.omega) — архив с метаданными лаунчера";
+    in-out property <string> export-dir-label: "Папка сохранения:";
+    in-out property <string> choose-folder: "Выбрать папку";
+    in-out property <string> export-submit: "Экспортировать";
+    in-out property <string> ely-modal-title: "Авторизация Ely.by";
+    in-out property <string> ely-modal-desc: "Введите ваш никнейм Ely.by — лаунчер загрузит и закэширует скин с skinsystem.ely.by.";
+    in-out property <string> ely-open-site: "Открыть account.ely.by";
+    in-out property <string> ely-submit: "Войти и загрузить скин";
+
+    // Servers
+    in-out property <string> quick-play-ph: "Quick Play: play.hypixel.net или ip:port...";
+    in-out property <string> connect-btn: "Подключиться";
+    in-out property <string> refresh-btn: "Обновить";
+    in-out property <string> add-server-short: "+ Сервер";
+    in-out property <string> servers-empty: "Нет серверов в текущей сборке. Нажмите '+ Сервер'.";
+    in-out property <string> offline-status: "Офлайн";
+    in-out property <string> add-server-title: "Добавить сервер Minecraft";
+    in-out property <string> server-name-ph: "Название (например Hypixel)";
+    in-out property <string> server-host-ph: "Адрес: play.hypixel.net или ip:25565";
+    in-out property <string> save-servers-dat: "Сохранить в servers.dat";
+    in-out property <string> save-global-db: "Сохранить глобально в БД";
+    in-out property <string> add-btn: "Добавить";
+
+    // Friends
+    in-out property <string> friends-guard-desc: "Войдите в аккаунт Omega, чтобы видеть друзей онлайн, приглашать на сервер и переписываться.";
+    in-out property <string> invite-verb: "приглашает на сервер";
+    in-out property <string> join-btn: "Присоединиться";
+    in-out property <string> friends-tab-friends: "Друзья";
+    in-out property <string> friends-tab-requests: "Заявки";
+    in-out property <string> friends-tab-chats: "Чаты";
+    in-out property <string> find-players: "Найти игроков";
+    in-out property <string> friends-empty: "Пока нет друзей. Перейдите в 'Найти игроков' и введите код OMG-XXXXXX или ник!";
+    in-out property <string> in-game-prefix: "В игре:";
+    in-out property <string> online-menu: "В сети (в меню)";
+    in-out property <string> offline-label: "Не в сети";
+    in-out property <string> invite-btn: "Пригласить";
+    in-out property <string> message-btn: "Написать";
+    in-out property <string> no-requests: "Нет активных заявок в друзья.";
+    in-out property <string> incoming-req: "Входящая заявка";
+    in-out property <string> outgoing-req: "Исходящая заявка (ожидание)";
+    in-out property <string> accept-btn: "Принять";
+    in-out property <string> decline-btn: "Отклонить";
+    in-out property <string> cancel-req-btn: "Отменить";
+    in-out property <string> chat-with-prefix: "Чат с";
+    in-out property <string> select-friend-chat: "Выберите друга для чата";
+    in-out property <string> msg-placeholder: "Написать сообщение...";
+    in-out property <string> send-btn: "Отправить";
+    in-out property <string> search-player-ph: "Введите ник или код друга (OMG-XXXXXX)...";
+    in-out property <string> sent-check: "Отправлено ✓";
+    in-out property <string> add-friend-plus: "+ Добавить";
+
+    // Console
+    in-out property <string> kill-short: "Убить";
+    in-out property <string> console-filter-ph: "Фильтр по тексту лога...";
+    in-out property <string> line-nums-btn: "# Номера";
+    in-out property <string> copy-btn: "Копировать";
+    in-out property <string> export-btn: "Экспорт";
+    in-out property <string> folder-btn: "Папка";
+    in-out property <string> clear-btn: "Очистить";
+    in-out property <string> idle-status: "Простой";
+
+    // Settings & Customizer
+    in-out property <string> settings-tab-memory: "ОЗУ и Java / JVM";
+    in-out property <string> settings-tab-launch: "Режим запуска";
+    in-out property <string> settings-tab-appearance: "Оформление и фоны";
+    in-out property <string> settings-tab-language: "Язык интерфейса";
+    in-out property <string> settings-tab-optimization: "Память и очистка";
+    in-out property <string> ram-section-title: "Выделение памяти (Minecraft RAM)";
+    in-out property <string> sys-avail-prefix: "Доступно системе:";
+    in-out property <string> auto-ram-btn: "Автоподбор RAM";
+    in-out property <string> gc-section-title: "Сборщик мусора (Garbage Collector)";
+    in-out property <string> java-path-title: "Путь к Java (JDK)";
+    in-out property <string> find-java-btn: "Найти Java";
+    in-out property <string> browse-btn: "Обзор...";
+    in-out property <string> launch-behavior-title: "Поведение окна при запуске Minecraft";
+    in-out property <string> mode-hibernate: "Скрывать в фон (~10 MB)";
+    in-out property <string> hib-desc: "Сворачивает GUI на время игры, отслеживает время и возвращает окно после выхода.";
+    in-out property <string> mode-keep-open: "Оставлять открытым (Консоль)";
+    in-out property <string> keep-desc: "Лаунчер остаётся видимым для живого просмотра stdout/stderr.";
+    in-out property <string> mode-close: "Закрывать лаунчер";
+    in-out property <string> close-desc: "Полностью завершает процесс лаунчера сразу после старта игры (0 MB).";
+    in-out property <string> fullscreen-prefix: "Полный экран игры:";
+    in-out property <string> resolution-label: "Разрешение окна игры:";
+    in-out property <string> res-default: "По умолчанию";
+    in-out property <string> subtab-bg-shapes: "Фоны и формы";
+    in-out property <string> subtab-topbar: "Верхняя панель";
+    in-out property <string> subtab-bottombar: "Нижний док";
+    in-out property <string> current-bg-prefix: "Текущий фон:";
+    in-out property <string> autoplay_prefix: "Автосмена:";
+    in-out property <string> color-pattern-btn: "Цвет и узор";
+    in-out property <string> btn-shape-label: "Форма кнопок (Button Shape Preset):";
+    in-out property <string> topbar-order-label: "Порядок элементов верхней панели";
+    in-out property <string> bottombar-order-label: "Выравнивание и порядок нижнего дока";
+    in-out property <string> align-center: "По центру";
+    in-out property <string> align-left: "Слева";
+    in-out property <string> align-right: "Справа";
+    in-out property <string> align-stretch: "Растянуть";
+    in-out property <string> lang-heading: "Язык интерфейса / Language";
+    in-out property <string> cache-label: "Кэш лаунчера";
+    in-out property <string> sqlite-label: "База SQLite";
+    in-out property <string> opt-section-title: "Комплексная оптимизация лаунчера";
+    in-out property <string> clear-cache-btn: "Очистить кэш";
+    in-out property <string> clear-logs-btn: "Очистить логи";
+    in-out property <string> optimize-db-btn: "Сжать SQLite (VACUUM)";
+    in-out property <string> customizer-title: "Кастомизация меню (Цвет и текстура)";
+    in-out property <string> cust-background: "Задний фон";
+    in-out property <string> effect-prefix: "Эффект:";
+    in-out property <string> enabled-word: "ВКЛЮЧЁН";
+    in-out property <string> disabled-word: "ВЫКЛЮЧЕН";
+    in-out property <string> reset-zone-btn: "Сбросить зону";
+    in-out property <string> color-label: "Цвет:";
+    in-out property <string> intensity-color-label: "Интенсивность цвета:";
+    in-out property <string> intensity-pattern-label: "Интенсивность узора:";
+
+    // Omega & MS Device Modals
+    in-out property <string> omega-modal-title: "Аккаунт Omega Network";
+    in-out property <string> sign-in-tab: "Вход";
+    in-out property <string> sign-up-tab: "Регистрация";
+    in-out property <string> omega-nick-ph: "Никнейм Omega (3-16 симв.)";
+    in-out property <string> omega-pass-ph: "Пароль (мин. 6 симв.)";
+    in-out property <string> create-account-btn: "Создать аккаунт";
+    in-out property <string> ms-device-title: "Вход через Microsoft (Device Flow)";
+    in-out property <string> ms-device-desc: "Введите этот одноразовый код в открывшемся окне браузера:";
+    in-out property <string> copy-open-site: "Скопировать и открыть сайт";
 }
 
 export global HudState {

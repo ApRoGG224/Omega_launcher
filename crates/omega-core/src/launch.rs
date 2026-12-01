@@ -49,6 +49,7 @@ struct LaunchConfig {
     version_name: String,
     game_dir: PathBuf,
     natives_dir: PathBuf,
+    libraries_dir: PathBuf,
     assets_root: PathBuf,
     main_class: String,
     jvm_args: Vec<String>,
@@ -526,10 +527,13 @@ async fn ensure_assets(
 }
 
 fn replace_launch_placeholders(arg: &str, cfg: &LaunchConfig) -> String {
+    let cp_sep = if cfg!(target_os = "windows") { ";" } else { ":" };
     arg.replace("${auth_player_name}", &cfg.auth_name)
         .replace("${version_name}", &cfg.version_name)
         .replace("${game_directory}", &cfg.game_dir.to_string_lossy())
         .replace("${natives_directory}", &cfg.natives_dir.to_string_lossy())
+        .replace("${library_directory}", &cfg.libraries_dir.to_string_lossy())
+        .replace("${classpath_separator}", cp_sep)
         .replace("${assets_root}", &cfg.assets_root.to_string_lossy())
         .replace("${assets_index_name}", &cfg.asset_index_id)
         .replace("${auth_uuid}", &cfg.auth_uuid)
@@ -544,12 +548,95 @@ fn replace_launch_placeholders(arg: &str, cfg: &LaunchConfig) -> String {
         .replace("${version_type}", "release")
 }
 
+/// Resolve `(vanilla_version, loader_type)` from a launch version spec and optional DB loader.
+/// Handles prefixed IDs (`fabric-loader-<ver>-<mc>`, `quilt-loader-<ver>-<mc>`, `forge-<mc>-<ver>`,
+/// `neoforge-<ver>`), suffixed IDs (`<mc>-fabric-<ver>`), and hyphenated vanilla snapshots (`26.4-snapshot-8`).
+pub fn resolve_version_and_loader(version_spec: &str, db_loader: Option<&str>) -> (String, String) {
+    let spec = version_spec.trim();
+    let db_clean = db_loader
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty() && s != "vanilla")
+        .unwrap_or_default();
+
+    if let Some(rest) = spec.strip_prefix("fabric-loader-") {
+        if let Some((_, mc)) = rest.split_once('-') {
+            return (mc.to_string(), "fabric".to_string());
+        }
+    }
+    if let Some(rest) = spec.strip_prefix("quilt-loader-") {
+        if let Some((_, mc)) = rest.split_once('-') {
+            return (mc.to_string(), "quilt".to_string());
+        }
+    }
+    if let Some(rest) = spec.strip_prefix("forge-") {
+        let mc = rest.split_once('-').map(|(mc, _)| mc).unwrap_or(rest);
+        return (mc.to_string(), "forge".to_string());
+    }
+    if let Some(rest) = spec.strip_prefix("neoforge-") {
+        let mut dots = rest.split('.');
+        if let (Some(maj), Some(min)) = (dots.next(), dots.next()) {
+            let min_clean = min.split('-').next().unwrap_or(min);
+            if maj.parse::<u32>().is_ok() && min_clean.parse::<u32>().is_ok() {
+                let mc = if min_clean == "0" {
+                    format!("1.{maj}")
+                } else {
+                    format!("1.{maj}.{min_clean}")
+                };
+                return (mc, "neoforge".to_string());
+            }
+        }
+        return (spec.to_string(), "neoforge".to_string());
+    }
+
+    for marker in ["-neoforge", "-fabric", "-quilt", "-forge"] {
+        if let Some(idx) = spec.find(marker) {
+            let after = &spec[idx + marker.len()..];
+            if after.is_empty() || after.starts_with('-') {
+                return (spec[..idx].to_string(), marker[1..].to_string());
+            }
+        }
+    }
+
+    (spec.to_string(), db_clean)
+}
+
 pub async fn launch_game(
     data_dir: &Path,
     opts: LaunchOptions,
     on_log: LogCb<'_>,
 ) -> Result<ActiveGame, String> {
-    let vanilla_version: String = opts.version.split('-').next().unwrap_or(&opts.version).to_string();
+    let db_loader = crate::db::init_db(data_dir).ok().and_then(|conn| {
+        conn.query_row(
+            "SELECT loader FROM instances WHERE id = ?1",
+            [&opts.instance_id],
+            |r| r.get::<_, String>(0),
+        )
+        .ok()
+    });
+
+    let (mut vanilla_version, loader_type) =
+        resolve_version_and_loader(&opts.version, db_loader.as_deref());
+
+    let explicit_profile_path = data_dir
+        .join("versions")
+        .join(&opts.version)
+        .join(format!("{}.json", opts.version));
+    let has_explicit_modded_profile = !loader_type.is_empty()
+        && opts.version != vanilla_version
+        && explicit_profile_path.exists();
+
+    if has_explicit_modded_profile {
+        if let Ok(raw) = std::fs::read_to_string(&explicit_profile_path) {
+            if let Ok(json) = serde_json::from_str::<Value>(&raw) {
+                if let Some(parent) = json.get("inheritsFrom").and_then(|v| v.as_str()) {
+                    if !parent.trim().is_empty() {
+                        vanilla_version = parent.trim().to_string();
+                    }
+                }
+            }
+        }
+    }
+
     let inst_cfg = crate::instances_edit::get_instance_config(data_dir, &opts.instance_id).ok();
 
     let effective_username = inst_cfg
@@ -611,33 +698,24 @@ pub async fn launch_game(
     };
 
     // 3. Modloader detection & preparation
-    let mut loader_type = if opts.version.contains('-') {
-        opts.version.split('-').nth(1).unwrap_or("").to_lowercase()
-    } else {
-        String::new()
-    };
-
-    if loader_type.is_empty() {
-        if let Ok(conn) = crate::db::init_db(data_dir) {
-            if let Ok(loader) = conn.query_row(
-                "SELECT loader FROM instances WHERE id = ?1",
-                [&opts.instance_id],
-                |r| r.get::<_, String>(0),
-            ) {
-                let lower = loader.to_lowercase();
-                if !lower.is_empty() && lower != "vanilla" {
-                    loader_type = lower;
-                }
-            }
-        }
-    }
-
     let final_version = if !loader_type.is_empty() && loader_type != "vanilla" {
-        emit_log(
-            on_log,
-            &format!("[launcher/INFO] Verifying modloader '{loader_type}' for Minecraft {vanilla_version}..."),
-        );
-        crate::installer::install_loader(&vanilla_version, &loader_type, data_dir, &java_path, on_log).await?
+        if has_explicit_modded_profile {
+            emit_log(
+                on_log,
+                &format!(
+                    "[launcher/INFO] Using installed modloader profile '{}' for Minecraft {}...",
+                    opts.version, vanilla_version
+                ),
+            );
+            crate::installer::prepare_vanilla_root(&vanilla_version, data_dir, on_log).await?;
+            opts.version.clone()
+        } else {
+            emit_log(
+                on_log,
+                &format!("[launcher/INFO] Verifying modloader '{loader_type}' for Minecraft {vanilla_version}..."),
+            );
+            crate::installer::install_loader(&vanilla_version, &loader_type, data_dir, &java_path, on_log).await?
+        }
     } else {
         crate::installer::prepare_vanilla_root(&vanilla_version, data_dir, on_log).await?;
         vanilla_version.clone()
@@ -792,6 +870,7 @@ pub async fn launch_game(
         version_name: final_version.clone(),
         game_dir: game_dir.clone(),
         natives_dir: natives_dir.clone(),
+        libraries_dir: libraries_dir.clone(),
         assets_root,
         main_class: main_class.clone(),
         jvm_args: profile_jvm_args,
@@ -1112,5 +1191,63 @@ mod tests {
         assert!(!is_quick_play_version("1.19.4"));
         assert!(!is_quick_play_version("1.8.9"));
         assert!(!is_quick_play_version("23w13a"));
+    }
+
+    #[test]
+    fn resolves_loader_and_vanilla_versions() {
+        assert_eq!(
+            resolve_version_and_loader("fabric-loader-0.20.1-1.21.4", Some("Vanilla")),
+            ("1.21.4".to_string(), "fabric".to_string())
+        );
+        assert_eq!(
+            resolve_version_and_loader("quilt-loader-0.27.1-1.21.4", None),
+            ("1.21.4".to_string(), "quilt".to_string())
+        );
+        assert_eq!(
+            resolve_version_and_loader("26.3-fabric-0.20.1", None),
+            ("26.3".to_string(), "fabric".to_string())
+        );
+        assert_eq!(
+            resolve_version_and_loader("forge-1.20.1-47.3.0", None),
+            ("1.20.1".to_string(), "forge".to_string())
+        );
+        assert_eq!(
+            resolve_version_and_loader("neoforge-21.4.85-beta", None),
+            ("1.21.4".to_string(), "neoforge".to_string())
+        );
+        assert_eq!(
+            resolve_version_and_loader("26.4-snapshot-8", Some("Vanilla")),
+            ("26.4-snapshot-8".to_string(), String::new())
+        );
+        assert_eq!(
+            resolve_version_and_loader("1.21.4", Some("Fabric")),
+            ("1.21.4".to_string(), "fabric".to_string())
+        );
+    }
+
+    #[test]
+    fn replaces_library_directory_and_classpath_separator() {
+        let cfg = LaunchConfig {
+            version_name: "1.20.1-forge-47.4.28".to_string(),
+            game_dir: PathBuf::from("/tmp/game"),
+            natives_dir: PathBuf::from("/tmp/natives"),
+            libraries_dir: PathBuf::from("/tmp/libraries"),
+            assets_root: PathBuf::from("/tmp/assets"),
+            main_class: "cpw.mods.bootstraplauncher.BootstrapLauncher".to_string(),
+            jvm_args: vec![],
+            game_args: vec![],
+            asset_index_id: "5".to_string(),
+            auth_access_token: "tok".to_string(),
+            auth_uuid: "uuid".to_string(),
+            auth_name: "Steve".to_string(),
+            client_token: "cid".to_string(),
+            user_type: "legacy".to_string(),
+        };
+        let rendered = replace_launch_placeholders(
+            "${library_directory}/a.jar${classpath_separator}${library_directory}/b.jar",
+            &cfg,
+        );
+        let sep = if cfg!(target_os = "windows") { ";" } else { ":" };
+        assert_eq!(rendered, format!("/tmp/libraries/a.jar{sep}/tmp/libraries/b.jar"));
     }
 }

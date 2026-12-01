@@ -100,6 +100,35 @@ pub struct CatalogItem {
     pub slug: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogVersionItem {
+    pub id: String,
+    pub name: String,
+    pub version_number: String,
+    pub game_versions: Vec<String>,
+    pub loaders: Vec<String>,
+    pub version_type: String,
+    pub downloads_formatted: String,
+    pub published_date: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogProjectDetails {
+    pub id: String,
+    pub title: String,
+    pub author: String,
+    pub desc: String,
+    pub body: String,
+    pub downloads_formatted: String,
+    pub icon_url: Option<String>,
+    pub source: CatalogSource,
+    pub project_type: CatalogTab,
+    pub loaders: Vec<String>,
+    pub versions: Vec<CatalogVersionItem>,
+}
+
 #[derive(Debug, Clone)]
 pub struct CatalogSearchParams {
     pub source: CatalogSource,
@@ -423,6 +452,266 @@ async fn search_curseforge(
     Ok(items)
 }
 
+/// Fetches full project details (description/body) and up to 40 releases/files from Modrinth or CurseForge.
+pub async fn fetch_catalog_project_details(
+    source: CatalogSource,
+    project_id: &str,
+    project_type: CatalogTab,
+) -> Result<CatalogProjectDetails, String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .user_agent("OmegaLauncher/2.0 (Native Rust)")
+        .build()
+        .map_err(|e| format!("HTTP client error: {e}"))?;
+
+    match source {
+        CatalogSource::Modrinth => {
+            let proj_url = format!("{MODRINTH_API}/project/{}", urlencoding::encode(project_id));
+            let vers_url = format!("{MODRINTH_API}/project/{}/version", urlencoding::encode(project_id));
+            let (proj_res, vers_res) = tokio::join!(
+                crate::util::get_json::<Value>(&client, &proj_url),
+                crate::util::get_json::<Vec<Value>>(&client, &vers_url),
+            );
+            let proj = proj_res?;
+            let vers_arr = vers_res.unwrap_or_default();
+
+            let title = proj.get("title").and_then(|v| v.as_str()).unwrap_or(project_id).to_string();
+            let desc = proj.get("description").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let body = proj.get("body").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let downloads = proj.get("downloads").and_then(|v| v.as_u64()).unwrap_or(0);
+            let icon_url = proj
+                .get("icon_url")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let loaders = proj
+                .get("loaders")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|x| x.as_str().map(str::to_string))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+
+            let versions = vers_arr
+                .into_iter()
+                .take(40)
+                .filter_map(|v| {
+                    let id = v.get("id").and_then(|x| x.as_str())?.to_string();
+                    let name = v
+                        .get("name")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or(&id)
+                        .to_string();
+                    let version_number = v
+                        .get("version_number")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or(&name)
+                        .to_string();
+                    let game_versions = v
+                        .get("game_versions")
+                        .and_then(|x| x.as_array())
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|g| g.as_str().map(str::to_string))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let v_loaders = v
+                        .get("loaders")
+                        .and_then(|x| x.as_array())
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|l| l.as_str().map(str::to_string))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let version_type = v
+                        .get("version_type")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("release")
+                        .to_string();
+                    let dl = v.get("downloads").and_then(|x| x.as_u64()).unwrap_or(0);
+                    let published_date = v
+                        .get("date_published")
+                        .and_then(|x| x.as_str())
+                        .map(|s| s.chars().take(10).collect::<String>())
+                        .unwrap_or_default();
+                    Some(CatalogVersionItem {
+                        id,
+                        name,
+                        version_number,
+                        game_versions,
+                        loaders: v_loaders,
+                        version_type,
+                        downloads_formatted: format_downloads(dl),
+                        published_date,
+                    })
+                })
+                .collect();
+
+            Ok(CatalogProjectDetails {
+                id: project_id.to_string(),
+                title,
+                author: String::new(),
+                desc,
+                body,
+                downloads_formatted: format_downloads(downloads),
+                icon_url,
+                source,
+                project_type,
+                loaders,
+                versions,
+            })
+        }
+        CatalogSource::CurseForge => {
+            let mod_url = format!("{CURSEFORGE_API}/mods/{}", urlencoding::encode(project_id));
+            let files_url = format!("{CURSEFORGE_API}/mods/{}/files?pageSize=40", urlencoding::encode(project_id));
+            let desc_url = format!("{CURSEFORGE_API}/mods/{}/description", urlencoding::encode(project_id));
+
+            let (mod_res, files_res, desc_res) = tokio::join!(
+                client.get(&mod_url).header("Accept", "application/json").header("x-api-key", CURSEFORGE_KEY).send(),
+                client.get(&files_url).header("Accept", "application/json").header("x-api-key", CURSEFORGE_KEY).send(),
+                client.get(&desc_url).header("Accept", "application/json").header("x-api-key", CURSEFORGE_KEY).send(),
+            );
+
+            let mod_json: Value = mod_res
+                .map_err(|e| format!("CurseForge error: {e}"))?
+                .json()
+                .await
+                .map_err(|e| format!("CurseForge JSON error: {e}"))?;
+            let files_json: Value = match files_res {
+                Ok(r) => r.json().await.unwrap_or(Value::Null),
+                Err(_) => Value::Null,
+            };
+            let desc_json: Value = match desc_res {
+                Ok(r) => r.json().await.unwrap_or(Value::Null),
+                Err(_) => Value::Null,
+            };
+
+            let data = mod_json.get("data").unwrap_or(&mod_json);
+            let title = data.get("name").and_then(|v| v.as_str()).unwrap_or(project_id).to_string();
+            let desc = data.get("summary").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let raw_body = desc_json.get("data").and_then(|v| v.as_str()).unwrap_or("");
+            // Strip basic HTML tags from CurseForge description cleanly without extra crate
+            let body = strip_html_tags(raw_body);
+            let downloads = data.get("downloadCount").and_then(|v| v.as_u64()).unwrap_or(0);
+            let author = data
+                .pointer("/authors/0/name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Unknown")
+                .to_string();
+            let icon_url = data
+                .pointer("/logo/thumbnailUrl")
+                .or_else(|| data.pointer("/logo/url"))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+
+            let files_arr = files_json
+                .get("data")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+
+            let versions = files_arr
+                .into_iter()
+                .take(40)
+                .filter_map(|f| {
+                    let id = f.get("id").and_then(|x| x.as_u64())?.to_string();
+                    let name = f
+                        .get("displayName")
+                        .or_else(|| f.get("fileName"))
+                        .and_then(|x| x.as_str())
+                        .unwrap_or(&id)
+                        .to_string();
+                    let version_number = f
+                        .get("fileName")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or(&name)
+                        .to_string();
+                    let mut game_versions = Vec::new();
+                    let mut v_loaders = Vec::new();
+                    if let Some(gvs) = f.get("gameVersions").and_then(|x| x.as_array()) {
+                        for gv in gvs {
+                            if let Some(s) = gv.as_str() {
+                                if matches!(s.to_lowercase().as_str(), "fabric" | "forge" | "neoforge" | "quilt") {
+                                    v_loaders.push(s.to_string());
+                                } else {
+                                    game_versions.push(s.to_string());
+                                }
+                            }
+                        }
+                    }
+                    let version_type = match f.get("releaseType").and_then(|x| x.as_u64()).unwrap_or(1) {
+                        2 => "beta",
+                        3 => "alpha",
+                        _ => "release",
+                    }
+                    .to_string();
+                    let dl = f.get("downloadCount").and_then(|x| x.as_u64()).unwrap_or(0);
+                    let published_date = f
+                        .get("fileDate")
+                        .and_then(|x| x.as_str())
+                        .map(|s| s.chars().take(10).collect::<String>())
+                        .unwrap_or_default();
+                    Some(CatalogVersionItem {
+                        id,
+                        name,
+                        version_number,
+                        game_versions,
+                        loaders: v_loaders,
+                        version_type,
+                        downloads_formatted: format_downloads(dl),
+                        published_date,
+                    })
+                })
+                .collect();
+
+            Ok(CatalogProjectDetails {
+                id: project_id.to_string(),
+                title,
+                author,
+                desc,
+                body,
+                downloads_formatted: format_downloads(downloads),
+                icon_url,
+                source,
+                project_type,
+                loaders: Vec::new(),
+                versions,
+            })
+        }
+    }
+}
+
+fn strip_html_tags(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut in_tag = false;
+    for ch in input.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => {
+                in_tag = false;
+                if !out.ends_with(['\n', ' ']) {
+                    out.push(' ');
+                }
+            }
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    out.replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -433,5 +722,11 @@ mod tests {
         assert_eq!(format_downloads(12_500), "12.5K");
         assert_eq!(format_downloads(3_400_000), "3.4M");
         assert_eq!(format_downloads(1_200_000_000), "1.2B");
+    }
+
+    #[test]
+    fn strips_basic_html_from_curseforge_descriptions() {
+        let html = "<p>Hello&nbsp;<b>World</b> &amp; &quot;Craft&quot;</p>";
+        assert_eq!(strip_html_tags(html), "Hello World & \"Craft\"");
     }
 }

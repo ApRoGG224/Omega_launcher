@@ -501,9 +501,9 @@ export component TopBarAccountDropdown inherits Rectangle {
                 for acc[idx] in HudState.accounts : Rectangle {
                     height: 44px;
                     border-radius: 9px;
-                    background: acc.selected ? #9b5cff24 : (acc-touch.has-hover ? #ffffff19 : #ffffff0d);
+                    background: acc.selected ? #252e40 : (acc-touch.has-hover ? #ffffff19 : #ffffff0d);
                     border-width: 1px;
-                    border-color: acc.selected ? #9b5cff99 : #ffffff17;
+                    border-color: acc.selected ? #ffffff47 : #ffffff17;
 
                     animate background { duration: 120ms; }
 
@@ -575,7 +575,7 @@ export component TopBarAccountDropdown inherits Rectangle {
                             height: 15px;
                             y: 14px;
                             source: @image-url("../assets/svg/check.svg");
-                            colorize: #c9a8ff;
+                            colorize: #e6e8ec;
                         }
 
                         if HudState.accounts.length > 1 : Rectangle {
@@ -802,10 +802,10 @@ export component TopBarAccountDropdown inherits Rectangle {
             height: 34px;
             border-radius: 8px;
             background: HudState.omega-logged-in
-                ? (omg-touch.has-hover ? #9b5cff33 : #9b5cff1c)
+                ? (omg-touch.has-hover ? #252e40 : #1a2232)
                 : (omg-touch.has-hover ? #ffffff14 : #ffffff08);
             border-width: 1px;
-            border-color: HudState.omega-logged-in ? #9b5cff66 : #ffffff14;
+            border-color: HudState.omega-logged-in ? #38bdf866 : #ffffff14;
 
             HorizontalLayout {
                 padding-left: 10px;
@@ -816,7 +816,7 @@ export component TopBarAccountDropdown inherits Rectangle {
                     text: HudState.omega-logged-in
                         ? I18n.omega-network-account + ": " + HudState.omega-username
                         : I18n.omega-sign-in;
-                    color: HudState.omega-logged-in ? #ddd6fe : #cbd5e1;
+                    color: HudState.omega-logged-in ? #e6e8ec : #cbd5e1;
                     font-family: Theme.font-ui;
                     font-size: 11.5px;
                     font-weight: 700;

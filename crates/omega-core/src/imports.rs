@@ -927,10 +927,143 @@ pub async fn install_modpack(
     on_log: LogCb<'_>,
     on_progress: ProgressCb<'_>,
 ) -> Result<String, String> {
+    install_modpack_version(
+        data_dir,
+        mod_id,
+        None,
+        mc_version,
+        loader,
+        instance_id,
+        on_log,
+        on_progress,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn install_modpack_version(
+    data_dir: &Path,
+    mod_id: &str,
+    version_id: Option<&str>,
+    mc_version: &str,
+    loader: &str,
+    instance_id: &str,
+    on_log: LogCb<'_>,
+    on_progress: ProgressCb<'_>,
+) -> Result<String, String> {
     let instance_dir = crate::validate::instance_minecraft_dir(data_dir, instance_id)?;
     std::fs::create_dir_all(&instance_dir).map_err(|e| e.to_string())?;
 
     let client = reqwest::Client::new();
+    let is_numeric = !mod_id.is_empty() && mod_id.chars().all(|c| c.is_ascii_digit());
+    if is_numeric {
+        const CF_KEY: &str = "$2a$10$bL4bIL5pUWqfcO7KQtnMReakwtfHbNKh6v1uTpKlzhwoueEJQnPnm";
+        emit_log(on_log, "[DOWNLOADER] Fetching CurseForge modpack files...");
+        let url = format!("https://api.curseforge.com/v1/mods/{mod_id}/files?pageSize=40");
+        let resp = client
+            .get(&url)
+            .header("Accept", "application/json")
+            .header("x-api-key", CF_KEY)
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        if !resp.status().is_success() {
+            return Err(format!("CurseForge API error: {}", resp.status()));
+        }
+        let body: Value = resp.json().await.map_err(|e| e.to_string())?;
+        let files = body
+            .get("data")
+            .and_then(|d| d.as_array())
+            .ok_or("No CurseForge files found")?;
+
+        let selected = if let Some(vid) = version_id {
+            files.iter().find(|f| {
+                f.get("id").and_then(|x| x.as_u64()).map(|n| n.to_string()).as_deref() == Some(vid)
+            })
+        } else {
+            files
+                .iter()
+                .find(|f| {
+                    f.get("downloadUrl").and_then(|u| u.as_str()).is_some()
+                        && f.get("gameVersions")
+                            .and_then(|g| g.as_array())
+                            .is_some_and(|arr| arr.iter().any(|x| x.as_str() == Some(mc_version)))
+                })
+                .or_else(|| files.iter().find(|f| f.get("downloadUrl").and_then(|u| u.as_str()).is_some()))
+        }
+        .ok_or_else(|| format!("No downloadable CurseForge modpack file found for {mc_version}"))?;
+
+        let dl_url = selected
+            .get("downloadUrl")
+            .and_then(|u| u.as_str())
+            .ok_or("CurseForge file does not provide a direct download URL")?;
+        let zip_name = selected
+            .get("fileName")
+            .and_then(|f| f.as_str())
+            .unwrap_or("curseforge_pack.zip");
+        let zip_path = instance_dir.join(zip_name);
+        emit_log(on_log, &format!("[DOWNLOADER] Downloading {zip_name}..."));
+        download_file(&client, dl_url, &zip_path, on_log).await?;
+
+        let mut overrides_folder = "overrides".to_string();
+        let mut cf_files: Vec<(u64, u64)> = Vec::new();
+        if let Some(manifest_text) = read_zip_entry(&zip_path, "manifest.json") {
+            if let Ok(manifest) = serde_json::from_str::<Value>(&manifest_text) {
+                if let Some(o) = manifest.get("overrides").and_then(|v| v.as_str()) {
+                    overrides_folder = o.to_string();
+                }
+                if let Some(arr) = manifest.get("files").and_then(|v| v.as_array()) {
+                    for entry in arr {
+                        if let (Some(pid), Some(fid)) = (
+                            entry.get("projectID").and_then(|v| v.as_u64()),
+                            entry.get("fileID").and_then(|v| v.as_u64()),
+                        ) {
+                            cf_files.push((pid, fid));
+                        }
+                    }
+                }
+            }
+        }
+
+        let mods_dir = instance_dir.join("mods");
+        std::fs::create_dir_all(&mods_dir).map_err(|e| e.to_string())?;
+        let total_mods = cf_files.len();
+        for (idx, (pid, fid)) in cf_files.into_iter().enumerate() {
+            emit_progress(on_progress, "mods", idx + 1, total_mods.max(1));
+            let f_url = format!("https://api.curseforge.com/v1/mods/{pid}/files/{fid}");
+            if let Ok(r) = client
+                .get(&f_url)
+                .header("Accept", "application/json")
+                .header("x-api-key", CF_KEY)
+                .send()
+                .await
+            {
+                if let Ok(f_json) = r.json::<Value>().await {
+                    let data = f_json.get("data").unwrap_or(&f_json);
+                    if let (Some(u), Some(name)) = (
+                        data.get("downloadUrl").and_then(|x| x.as_str()),
+                        data.get("fileName").and_then(|x| x.as_str()),
+                    ) {
+                        let safe_name = crate::validate::validate_safe_rel_path(name);
+                        if let Ok(rel) = safe_name {
+                            let dest = mods_dir.join(rel);
+                            if !dest.exists() {
+                                let _ = download_file(&client, u, &dest, None).await;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        emit_progress(on_progress, "overrides", 1, 1);
+        let _ = extract_roots(&zip_path, &instance_dir, &[&overrides_folder, "minecraft", ".minecraft"]);
+        let _ = std::fs::remove_file(&zip_path);
+        emit_progress(on_progress, "done", 1, 1);
+        emit_log(on_log, "[SUCCESS] CurseForge modpack installed.");
+        return Ok("Success".to_string());
+    }
+
     emit_log(on_log, "[DOWNLOADER] Получение манифеста сборки...");
     let versions: Vec<Value> = get_json(
         &client,
@@ -938,16 +1071,23 @@ pub async fn install_modpack(
     )
     .await?;
 
-    let valid = versions
-        .iter()
-        .find(|v| {
-            let gv = v.get("game_versions").and_then(|x| x.as_array());
-            let l = v.get("loaders").and_then(|x| x.as_array());
-            gv.is_some_and(|g| g.iter().any(|x| x.as_str() == Some(mc_version)))
-                && l.is_some_and(|g| g.iter().any(|x| x.as_str().is_some_and(|s| s.eq_ignore_ascii_case(loader))))
-        })
-        .or_else(|| versions.first())
-        .ok_or_else(|| format!("Не найдено подходящей версии сборки для {mc_version} ({loader})"))?;
+    let valid = if let Some(vid) = version_id {
+        versions
+            .iter()
+            .find(|v| v.get("id").and_then(|x| x.as_str()) == Some(vid))
+            .ok_or_else(|| format!("Selected modpack version {vid} not found"))?
+    } else {
+        versions
+            .iter()
+            .find(|v| {
+                let gv = v.get("game_versions").and_then(|x| x.as_array());
+                let l = v.get("loaders").and_then(|x| x.as_array());
+                gv.is_some_and(|g| g.iter().any(|x| x.as_str() == Some(mc_version)))
+                    && l.is_some_and(|g| g.iter().any(|x| x.as_str().is_some_and(|s| s.eq_ignore_ascii_case(loader))))
+            })
+            .or_else(|| versions.first())
+            .ok_or_else(|| format!("Не найдено подходящей версии сборки для {mc_version} ({loader})"))?
+    };
 
     let files = valid.get("files").and_then(|f| f.as_array()).ok_or("No files")?;
     let file = files

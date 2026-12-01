@@ -159,14 +159,53 @@ async fn install_quilt(
     }
 }
 
+fn version_json_exists(root: &Path, version_id: &str) -> bool {
+    root.join("versions")
+        .join(version_id)
+        .join(format!("{version_id}.json"))
+        .exists()
+}
+
+fn ensure_launcher_profiles_stub(root: &Path) -> Result<(), String> {
+    let profiles_path = root.join("launcher_profiles.json");
+    if !profiles_path.exists() {
+        std::fs::write(&profiles_path, r#"{"profiles":{}}"#)
+            .map_err(|e| format!("Failed to create launcher_profiles.json stub: {e}"))?;
+    }
+    Ok(())
+}
+
+fn neoforge_version_prefix(mc_version: &str) -> String {
+    let rest = mc_version.strip_prefix("1.").unwrap_or(mc_version);
+    if rest.contains('.') {
+        format!("{rest}.")
+    } else {
+        format!("{rest}.0.")
+    }
+}
+
+fn pick_forge_promo_version(promos: &Value, mc_version: &str) -> Option<String> {
+    let rec_key = format!("{mc_version}-recommended");
+    let latest_key = format!("{mc_version}-latest");
+    promos
+        .get(&rec_key)
+        .or_else(|| promos.get(&latest_key))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
 fn run_installer(
     java_path: &str,
     installer_jar: &Path,
     root: &Path,
     on_log: LogCb<'_>,
 ) -> Result<(), String> {
+    ensure_launcher_profiles_stub(root)?;
     emit_log(on_log, &format!("[installer/INFO] Running installer via {java_path}..."));
     let output = std::process::Command::new(java_path)
+        .current_dir(root)
         .arg("-jar")
         .arg(installer_jar)
         .arg("--installClient")
@@ -182,7 +221,20 @@ fn run_installer(
         }
     }
     if !output.status.success() {
-        return Err(format!("Installer failed (exit {}): {}", output.status, stderr));
+        let details = if !stderr.trim().is_empty() {
+            stderr.trim().to_string()
+        } else {
+            stdout
+                .lines()
+                .rev()
+                .take(4)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect::<Vec<_>>()
+                .join(" | ")
+        };
+        return Err(format!("Installer failed (exit {}): {}", output.status, details));
     }
     Ok(())
 }
@@ -195,51 +247,45 @@ async fn install_forge(
     on_log: LogCb<'_>,
 ) -> Result<String, String> {
     emit_log(on_log, &format!("[installer/INFO] Fetching latest Forge loader for {mc_version}..."));
-    let list_url = format!("https://forge-maven.bstylesz.info/minecraft/{mc_version}/version.json");
-    let list: Value = get_json(client, &list_url)
-        .await
-        .map_err(|_| format!("No Forge loaders found for {mc_version}"))?;
+    let promos_doc: Value = get_json(
+        client,
+        "https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json",
+    )
+    .await
+    .map_err(|e| format!("Failed to query Forge promotions for {mc_version}: {e}"))?;
 
-    let versions = list
-        .get("versions")
-        .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default();
-    let recommended = list
+    let promos = promos_doc
         .get("promos")
-        .and_then(|p| p.get("recommended"))
-        .and_then(|v| v.as_str());
-    let latest = recommended
-        .and_then(|rec| {
-            versions
-                .iter()
-                .find(|v| v.get("version").and_then(|x| x.as_str()) == Some(rec))
-                .cloned()
-        })
-        .or_else(|| versions.first().cloned())
+        .ok_or_else(|| format!("Invalid Forge promotions response for {mc_version}"))?;
+    let forge_num = pick_forge_promo_version(promos, mc_version)
         .ok_or_else(|| format!("No Forge loaders found for {mc_version}"))?;
 
-    let forge_version = latest
-        .get("version")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    if forge_version.is_empty() {
-        return Err("No Forge loaders found".to_string());
+    let preferred_id = format!("{mc_version}-forge-{forge_num}");
+    let legacy_id = format!("forge-{mc_version}-{forge_num}");
+    if version_json_exists(root, &preferred_id) {
+        return Ok(preferred_id);
+    }
+    if version_json_exists(root, &legacy_id) {
+        return Ok(legacy_id);
     }
 
-    emit_log(on_log, &format!("[installer/INFO] Installing Forge {forge_version}..."));
+    let full_coord = format!("{mc_version}-{forge_num}");
+    emit_log(on_log, &format!("[installer/INFO] Installing Forge {full_coord}..."));
     let installer_url = format!(
-        "https://maven.minecraftforge.net/net/minecraftforge/forge/{forge_version}/forge-{forge_version}-installer.jar"
+        "https://maven.minecraftforge.net/net/minecraftforge/forge/{full_coord}/forge-{full_coord}-installer.jar"
     );
-    let installer_path = root.join(format!("forge-{forge_version}-installer.jar"));
+    let installer_path = root.join(format!("forge-{full_coord}-installer.jar"));
     if !installer_path.exists() {
         download_file(client, &installer_url, &installer_path, on_log).await?;
     }
     run_installer(java_path, &installer_path, root, on_log)?;
     let _ = std::fs::remove_file(&installer_path);
 
-    Ok(format!("forge-{forge_version}"))
+    if version_json_exists(root, &legacy_id) && !version_json_exists(root, &preferred_id) {
+        Ok(legacy_id)
+    } else {
+        Ok(preferred_id)
+    }
 }
 
 async fn install_neoforge(
@@ -265,12 +311,17 @@ async fn install_neoforge(
         })
         .unwrap_or_default();
 
-    let neo_prefix: String = mc_version.split('.').skip(1).collect::<Vec<&str>>().join(".");
+    let dot_prefix = neoforge_version_prefix(mc_version);
     let latest = versions
         .iter()
-        .filter(|v| v.starts_with(&neo_prefix))
+        .filter(|v| v.starts_with(&dot_prefix))
         .next_back()
         .ok_or_else(|| format!("No NeoForge version found for {mc_version}"))?;
+
+    let version_id = format!("neoforge-{latest}");
+    if version_json_exists(root, &version_id) {
+        return Ok(version_id);
+    }
 
     emit_log(on_log, &format!("[installer/INFO] Installing NeoForge {latest}..."));
     let installer_url = format!(
@@ -283,7 +334,7 @@ async fn install_neoforge(
     run_installer(java_path, &installer_path, root, on_log)?;
     let _ = std::fs::remove_file(&installer_path);
 
-    Ok(format!("neoforge-{latest}"))
+    Ok(version_id)
 }
 
 pub async fn install_loader(
@@ -322,4 +373,29 @@ pub async fn prepare_vanilla_root(
 ) -> Result<(), String> {
     let client = reqwest::Client::new();
     ensure_vanilla(&client, mc_version, root, on_log).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn picks_forge_recommended_or_latest_and_neoforge_prefixes() {
+        let promos = json!({
+            "1.20.1-recommended": "47.4.28",
+            "1.20.1-latest": "47.4.29",
+            "1.21.4-latest": "54.1.22"
+        });
+        assert_eq!(
+            pick_forge_promo_version(&promos, "1.20.1").as_deref(),
+            Some("47.4.28")
+        );
+        assert_eq!(
+            pick_forge_promo_version(&promos, "1.21.4").as_deref(),
+            Some("54.1.22")
+        );
+        assert_eq!(neoforge_version_prefix("1.21.4"), "21.4.");
+        assert_eq!(neoforge_version_prefix("1.21"), "21.0.");
+    }
 }

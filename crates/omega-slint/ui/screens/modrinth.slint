@@ -32,6 +32,17 @@ export struct CartItemEntry {
     error-msg: string,
 }
 
+export struct CatalogDetailVersionEntry {
+    id: string,
+    name: string,
+    version-number: string,
+    loaders: string,
+    game-versions: string,
+    version-type: string,
+    downloads: string,
+    published: string,
+}
+
 export global CatalogState {
     in-out property <string> source: "Modrinth"; // "Modrinth" | "CurseForge"
     in-out property <string> tab: "mods"; // "mods" | "shaders" | "tex" | "modpacks"
@@ -50,6 +61,23 @@ export global CatalogState {
     in-out property <[CartItemEntry]> cart: [];
     in-out property <bool> cart-open: false;
     in-out property <bool> cart-installing: false;
+
+    // Project Detail & Version Picker Modal State
+    in-out property <bool> detail-open: false;
+    in-out property <bool> detail-loading: false;
+    in-out property <string> detail-project-id: "";
+    in-out property <string> detail-source: "Modrinth";
+    in-out property <string> detail-project-type: "mods";
+    in-out property <string> detail-title: "";
+    in-out property <string> detail-author: "";
+    in-out property <string> detail-desc: "";
+    in-out property <string> detail-body: "";
+    in-out property <string> detail-downloads: "";
+    in-out property <image> detail-icon;
+    in-out property <bool> detail-has-icon: false;
+    in-out property <[CatalogDetailVersionEntry]> detail-versions: [];
+    in-out property <string> detail-selected-version-id: "";
+    in-out property <bool> detail-installing: false;
 
     in-out property <string> tab-mods: "Моды";
     in-out property <string> tab-shaders: "Шейдеры";
@@ -71,6 +99,10 @@ export global CatalogActions {
     callback set-sort(string);
     callback load-more();
     callback toggle-card-action(int);
+    callback open-details(int);
+    callback close-details();
+    callback select-detail-version(string);
+    callback install-detail-version();
     callback open-cart();
     callback close-cart();
     callback toggle-cart-item(int);
@@ -86,9 +118,9 @@ component CatTabBtn inherits Rectangle {
     height: 36px;
     width: t.preferred-width + 26px;
     border-radius: Theme.button-radius;
-    background: active ? #252f42 : (ta.has-hover ? #1c2434 : #121722cc);
+    background: active ? #252e40 : (ta.has-hover ? #1c2230 : #121620cc);
     border-width: 1px;
-    border-color: active ? #9b5cffb0 : (ta.has-hover ? #ffffff2c : #ffffff18);
+    border-color: active ? #ffffff47 : (ta.has-hover ? #ffffff2e : #ffffff14);
 
     animate background { duration: 120ms; }
 
@@ -123,22 +155,22 @@ export component ModrinthScreenView inherits Rectangle {
             HorizontalLayout {
                 spacing: 8px;
                 CatTabBtn {
-                    text: CatalogState.tab-mods;
+                    text: I18n.tab-mods;
                     active: CatalogState.tab == "mods";
                     clicked => { CatalogActions.switch-tab("mods"); }
                 }
                 CatTabBtn {
-                    text: CatalogState.tab-shaders;
+                    text: I18n.tab-shaders;
                     active: CatalogState.tab == "shaders";
                     clicked => { CatalogActions.switch-tab("shaders"); }
                 }
                 CatTabBtn {
-                    text: CatalogState.tab-tex;
+                    text: I18n.tab-textures;
                     active: CatalogState.tab == "tex";
                     clicked => { CatalogActions.switch-tab("tex"); }
                 }
                 CatTabBtn {
-                    text: CatalogState.tab-modpacks;
+                    text: I18n.tab-modpacks;
                     active: CatalogState.tab == "modpacks";
                     clicked => { CatalogActions.switch-tab("modpacks"); }
                 }
@@ -211,7 +243,7 @@ export component ModrinthScreenView inherits Rectangle {
                 ObsidianButton {
                     width: 120px;
                     primary: CatalogState.cart.length > 0;
-                    text: CatalogState.queue-label + " (" + CatalogState.cart.length + ")";
+                    text: I18n.queue-btn + " (" + CatalogState.cart.length + ")";
                     clicked => { CatalogActions.open-cart(); }
                 }
             }
@@ -225,9 +257,9 @@ export component ModrinthScreenView inherits Rectangle {
                 horizontal-stretch: 1;
                 height: 38px;
                 border-radius: 10px;
-                background: #0b0f17e8;
+                background: #090c11eb;
                 border-width: 1px;
-                border-color: qin.has-focus ? #9b5cff : #ffffff1f;
+                border-color: qin.has-focus ? #5796dc : #ffffff18;
 
                 qin := TextInput {
                     x: 12px;
@@ -246,7 +278,7 @@ export component ModrinthScreenView inherits Rectangle {
                     x: 12px;
                     width: parent.width - 44px;
                     height: 38px;
-                    text: CatalogState.search-placeholder;
+                    text: I18n.catalog-search-ph;
                     color: #64748b;
                     font-family: Theme.font-ui;
                     font-size: 12.5px;
@@ -268,28 +300,29 @@ export component ModrinthScreenView inherits Rectangle {
                 width: 146px;
                 height: 38px;
                 border-radius: 10px;
-                background: #101520e8;
+                background: #0d1117eb;
                 border-width: 1px;
-                border-color: CatalogState.loader-dropdown-open ? #9b5cff : #ffffff1f;
+                border-color: CatalogState.loader-dropdown-open ? #5796dc : #ffffff18;
 
                 HorizontalLayout {
                     padding-left: 12px;
                     padding-right: 10px;
                     alignment: space-between;
                     Text {
-                        text: CatalogState.loader == "" ? "Loader: All" : ("Loader: " + CatalogState.loader);
-                        color: #f2f4f8;
+                        text: I18n.loader-prefix + " " + (CatalogState.loader == "" ? I18n.all-loaders : CatalogState.loader);
+                        color: #e6e8ec;
                         font-family: Theme.font-ui;
                         font-size: 12px;
                         font-weight: 700;
                         vertical-alignment: center;
+                        overflow: elide;
                     }
                     Image {
                         width: 13px;
                         height: 13px;
                         y: 12.5px;
                         source: @image-url("../../assets/svg/chevron_down.svg");
-                        colorize: #94a3b8;
+                        colorize: #8b919c;
                     }
                 }
                 TouchArea {
@@ -306,22 +339,23 @@ export component ModrinthScreenView inherits Rectangle {
                 width: 170px;
                 height: 38px;
                 border-radius: 10px;
-                background: #101520e8;
+                background: #0d1117eb;
                 border-width: 1px;
-                border-color: CatalogState.sort-dropdown-open ? #9b5cff : #ffffff1f;
+                border-color: CatalogState.sort-dropdown-open ? #5796dc : #ffffff18;
 
                 HorizontalLayout {
                     padding-left: 12px;
                     padding-right: 10px;
                     alignment: space-between;
                     Text {
-                        text: CatalogState.sort == "r" ? "Sort: Relevance"
-                            : (CatalogState.sort == "u" ? "Sort: Updated" : "Sort: Popular");
+                        text: CatalogState.sort == "r" ? I18n.sort-relevance
+                            : (CatalogState.sort == "u" ? I18n.sort-updated : I18n.sort-popular);
                         color: #f2f4f8;
                         font-family: Theme.font-ui;
                         font-size: 12px;
                         font-weight: 700;
                         vertical-alignment: center;
+                        overflow: elide;
                     }
                     Image {
                         width: 13px;
@@ -352,10 +386,10 @@ export component ModrinthScreenView inherits Rectangle {
                 PixelSpinner {
                     size: 32px;
                     x: (parent.width - self.width) / 2;
-                    block-color: #9b5cff;
+                    block-color: #e6e8ec;
                 }
                 Text {
-                    text: "Searching " + CatalogState.source + "...";
+                    text: I18n.searching-word + " " + CatalogState.source + "...";
                     color: #94a3b8;
                     font-family: Theme.font-ui;
                     font-size: 13px;
@@ -391,8 +425,8 @@ export component ModrinthScreenView inherits Rectangle {
                                 : transparent;
                             border-width: idx < CatalogState.items.length ? 1px : 0px;
                             border-color: idx < CatalogState.items.length && CatalogState.items[idx].in-cart
-                                ? #9b5cffb0
-                                : (Theme.catalog-custom-enabled ? Theme.catalog-border : #ffffff18);
+                                ? #ffffff47
+                                : (Theme.catalog-custom-enabled ? Theme.catalog-border : #ffffff14);
                             clip: true;
 
                             if idx < CatalogState.items.length : Rectangle {
@@ -407,6 +441,12 @@ export component ModrinthScreenView inherits Rectangle {
                                     source: CatalogState.items[idx].ambient-backdrop;
                                     image-fit: cover;
                                     opacity: 0.72;
+                                }
+
+                                // Card click opens full project details & version picker modal
+                                TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { CatalogActions.open-details(idx); }
                                 }
 
                                 HorizontalLayout {
@@ -552,8 +592,8 @@ export component ModrinthScreenView inherits Rectangle {
                                                 width: 118px;
                                                 height: 30px;
                                                 font-size: 12px;
-                                                text: CatalogState.items[idx].installed ? CatalogState.installed-label
-                                                    : (CatalogState.items[idx].in-cart ? CatalogState.in-cart-label : CatalogState.install-label);
+                                                text: CatalogState.items[idx].installed ? I18n.installed-badge
+                                                    : (CatalogState.items[idx].in-cart ? I18n.in-cart-badge : I18n.install-btn);
                                                 primary: !CatalogState.items[idx].installed && !CatalogState.items[idx].in-cart;
                                                 active: CatalogState.items[idx].in-cart;
                                                 enabled: !CatalogState.items[idx].installed;
@@ -571,7 +611,7 @@ export component ModrinthScreenView inherits Rectangle {
                         padding-top: 6px;
                         ObsidianButton {
                             width: 220px;
-                            text: CatalogState.loading-more ? "..." : CatalogState.load-more-label;
+                            text: CatalogState.loading-more ? "..." : I18n.load-more;
                             enabled: !CatalogState.loading-more;
                             clicked => { CatalogActions.load-more(); }
                         }
@@ -581,15 +621,26 @@ export component ModrinthScreenView inherits Rectangle {
         }
     }
 
+    // Click-outside backdrop for Loader & Sort dropdowns
+    if CatalogState.loader-dropdown-open || CatalogState.sort-dropdown-open : TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => {
+            CatalogState.loader-dropdown-open = false;
+            CatalogState.sort-dropdown-open = false;
+        }
+    }
+
     // Floating Loader Dropdown Menu
     if CatalogState.loader-dropdown-open : Rectangle {
         x: parent.width - 332px;
         y: 94px;
         width: 146px;
         border-radius: 10px;
-        background: #0e1118f8;
+        background: #0d1117fa;
         border-width: 1px;
-        border-color: #ffffff26;
+        border-color: #ffffff24;
+        TouchArea {}
 
         VerticalLayout {
             padding: 5px;
@@ -597,11 +648,11 @@ export component ModrinthScreenView inherits Rectangle {
             for l in ["", "fabric", "forge", "neoforge", "quilt"] : Rectangle {
                 height: 32px;
                 border-radius: 7px;
-                background: CatalogState.loader == l ? #9b5cff33 : (lt.has-hover ? #ffffff14 : transparent);
+                background: CatalogState.loader == l ? #252e40 : (lt.has-hover ? #ffffff14 : transparent);
                 Text {
                     x: 10px;
-                    text: l == "" ? "All Loaders" : l;
-                    color: #f2f4f8;
+                    text: l == "" ? I18n.all-loaders : l;
+                    color: #e6e8ec;
                     font-family: Theme.font-ui;
                     font-size: 12px;
                     font-weight: 600;
@@ -624,9 +675,10 @@ export component ModrinthScreenView inherits Rectangle {
         y: 94px;
         width: 170px;
         border-radius: 10px;
-        background: #0e1118f8;
+        background: #0d1117fa;
         border-width: 1px;
-        border-color: #ffffff26;
+        border-color: #ffffff24;
+        TouchArea {}
 
         VerticalLayout {
             padding: 5px;
@@ -634,11 +686,11 @@ export component ModrinthScreenView inherits Rectangle {
             for s in ["p", "r", "u"] : Rectangle {
                 height: 32px;
                 border-radius: 7px;
-                background: CatalogState.sort == s ? #9b5cff33 : (st.has-hover ? #ffffff14 : transparent);
+                background: CatalogState.sort == s ? #252e40 : (st.has-hover ? #ffffff14 : transparent);
                 Text {
                     x: 10px;
-                    text: s == "p" ? "Popular" : (s == "r" ? "Relevance" : "Recently Updated");
-                    color: #f2f4f8;
+                    text: s == "p" ? I18n.sort-popular : (s == "r" ? I18n.sort-relevance : I18n.sort-updated);
+                    color: #e6e8ec;
                     font-family: Theme.font-ui;
                     font-size: 12px;
                     font-weight: 600;

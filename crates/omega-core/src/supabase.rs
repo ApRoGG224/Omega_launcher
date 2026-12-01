@@ -34,6 +34,24 @@ impl SupabaseConfig {
             if let Some(hint) = workspace_hint {
                 candidates.push(hint.join(".env"));
             }
+            if let Ok(cwd) = std::env::current_dir() {
+                let mut cur = Some(cwd.as_path());
+                for _ in 0..5 {
+                    if let Some(dir) = cur {
+                        candidates.push(dir.join(".env"));
+                        cur = dir.parent();
+                    }
+                }
+            }
+            if let Ok(exe) = std::env::current_exe() {
+                let mut cur = exe.parent();
+                for _ in 0..5 {
+                    if let Some(dir) = cur {
+                        candidates.push(dir.join(".env"));
+                        cur = dir.parent();
+                    }
+                }
+            }
             candidates.push(crate::util::app_data_root().join(".env"));
 
             for env_path in candidates {

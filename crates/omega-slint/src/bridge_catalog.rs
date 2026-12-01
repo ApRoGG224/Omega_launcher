@@ -2,17 +2,22 @@
 
 use futures_util::stream::{self, StreamExt};
 use omega_core::catalog::{
-    search_catalog, CatalogItem, CatalogSearchParams, CatalogSort, CatalogSource, CatalogTab,
+    fetch_catalog_project_details, search_catalog, CatalogItem, CatalogSearchParams, CatalogSort,
+    CatalogSource, CatalogTab,
 };
+use omega_core::db::DbInstance;
+use omega_core::i18n::{tr, Lang};
 use omega_core::instances_edit::InstalledInstanceContent;
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
-use crate::state::{load_or_init_settings, rgba_to_slint_image, show_toast};
+use crate::bridge_instances::refresh_instances_list;
+use crate::state::{active_lang, load_or_init_settings, mutate_and_save_settings, rgba_to_slint_image, show_toast};
 use crate::{
-    CartItemEntry, CatalogActions, CatalogCardEntry, CatalogState, HudState, MainWindow,
+    CartItemEntry, CatalogActions, CatalogCardEntry, CatalogDetailVersionEntry, CatalogState,
+    HudState, MainWindow,
 };
 
 fn is_item_installed(
@@ -119,7 +124,7 @@ fn spawn_catalog_search(
                                         icon_rgba = Some(dyn_i.to_rgba8());
                                         has_icon = true;
                                         amb_rgba = omega_core::cache::build_ambient_card_backdrop(
-                                            &bytes, 240, 142,
+                                            &bytes, 120, 71,
                                         );
                                     }
                                 }
@@ -359,16 +364,51 @@ pub fn wire_catalog(ui: &MainWindow, data_dir: PathBuf) {
                 );
                 let dir_u = dir_c.clone();
                 let ui_inner = w.as_weak();
-                show_toast(&w, format!("Скачивание сборки «{title}»..."), false);
+                let lang = active_lang(&dir_c);
+                let dl_msg = match lang {
+                    Lang::Uk => format!("Завантаження збірки «{title}»..."),
+                    Lang::En => format!("Downloading modpack \"{title}\"..."),
+                    Lang::Ru => format!("Скачивание сборки «{title}»..."),
+                };
+                show_toast(&w, dl_msg, false);
                 tokio::spawn(async move {
                     let res = omega_core::imports::install_modpack(
                         &dir_u, &mod_id, &mc_ver, &loader, &inst_id, None, None,
                     )
                     .await;
+                    let ok = res.is_ok();
+                    if ok {
+                        let new_inst = DbInstance {
+                            id: inst_id.clone(),
+                            name: title.clone(),
+                            mc_version: mc_ver,
+                            loader: if loader.is_empty() { "Fabric".into() } else { loader },
+                            x: 0.0,
+                            y: 0.0,
+                            icon: Some("end_crystal".to_string()),
+                            group_name: Some("folder_mods".to_string()),
+                            play_time_ms: Some(0),
+                            last_played_at: None,
+                        };
+                        if let Ok(conn) = omega_core::db::init_db(&dir_u) {
+                            let _ = omega_core::db::save_instance(&conn, &new_inst);
+                        }
+                        mutate_and_save_settings(&dir_u, None, |cfg| {
+                            cfg.active_instance_id = inst_id;
+                        });
+                    }
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(win) = ui_inner.upgrade() {
                             match res {
-                                Ok(_) => show_toast(&win, format!("Сборка «{title}» установлена!"), false),
+                                Ok(_) => {
+                                    refresh_instances_list(&win, &dir_u);
+                                    let done_msg = match lang {
+                                        Lang::Uk => format!("Збірку «{title}» встановлено!"),
+                                        Lang::En => format!("Modpack \"{title}\" installed!"),
+                                        Lang::Ru => format!("Сборка «{title}» установлена!"),
+                                    };
+                                    show_toast(&win, done_msg, false);
+                                }
                                 Err(e) => show_toast(&win, e, true),
                             }
                         }
@@ -529,12 +569,274 @@ pub fn wire_catalog(ui: &MainWindow, data_dir: PathBuf) {
                 }
 
                 let ui_fin = ui_inner;
+                let dir_fin = dir_u;
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(win) = ui_fin.upgrade() {
                         win.global::<CatalogState>().set_cart_installing(false);
-                        show_toast(&win, "Установка из очереди завершена!", false);
+                        let lang = active_lang(&dir_fin);
+                        show_toast(
+                            &win,
+                            tr(
+                                lang,
+                                "Встановлення з черги завершено!",
+                                "Установка из очереди завершена!",
+                                "Queue installation finished!",
+                            ),
+                            false,
+                        );
                     }
                 });
+            });
+        });
+    }
+
+    // Project Details + Specific Version Picker Modal
+    {
+        let ui_w = ui.as_weak();
+        let dir_c = data_dir.clone();
+        actions.on_open_details(move |idx| {
+            let Some(w) = ui_w.upgrade() else { return };
+            let st = w.global::<CatalogState>();
+            let Some(card) = st.get_items().row_data(idx as usize) else { return };
+
+            let proj_id = card.id.to_string();
+            let source_str = card.source.to_string();
+            let ptype_str = card.project_type.to_string();
+
+            st.set_detail_project_id(proj_id.clone().into());
+            st.set_detail_source(source_str.clone().into());
+            st.set_detail_project_type(ptype_str.clone().into());
+            st.set_detail_title(card.title.clone());
+            st.set_detail_author(card.author.clone());
+            st.set_detail_desc(card.desc.clone());
+            st.set_detail_body("".into());
+            st.set_detail_downloads(card.downloads_formatted.clone());
+            st.set_detail_icon(card.icon_image);
+            st.set_detail_has_icon(card.has_icon);
+            st.set_detail_versions(ModelRc::new(VecModel::<CatalogDetailVersionEntry>::default()));
+            st.set_detail_selected_version_id("".into());
+            st.set_detail_installing(false);
+            st.set_detail_loading(true);
+            st.set_detail_open(true);
+
+            let hud = w.global::<HudState>();
+            let target_mc = hud.get_active_instance_version().to_string();
+            let target_loader = hud.get_active_instance_loader().to_string();
+            let ui_inner = w.as_weak();
+            let dir_u = dir_c.clone();
+
+            tokio::spawn(async move {
+                let src = CatalogSource::from_str_lossy(&source_str);
+                let tab = CatalogTab::from_str_lossy(&ptype_str);
+                let res = fetch_catalog_project_details(src, &proj_id, tab).await;
+                let lang = active_lang(&dir_u);
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(win) = ui_inner.upgrade() {
+                        let st = win.global::<CatalogState>();
+                        if st.get_detail_project_id().as_str() != proj_id {
+                            return;
+                        }
+                        st.set_detail_loading(false);
+                        match res {
+                            Ok(details) => {
+                                let body_txt = if details.body.trim().is_empty() {
+                                    details.desc.clone()
+                                } else {
+                                    details.body
+                                };
+                                st.set_detail_body(body_txt.into());
+                                if !details.author.is_empty() {
+                                    st.set_detail_author(details.author.into());
+                                }
+
+                                let best_id = details
+                                    .versions
+                                    .iter()
+                                    .find(|v| {
+                                        v.game_versions.iter().any(|g| g == &target_mc)
+                                            && (v.loaders.is_empty()
+                                                || v.loaders.iter().any(|l| l.eq_ignore_ascii_case(&target_loader)))
+                                    })
+                                    .or_else(|| details.versions.first())
+                                    .map(|v| v.id.clone())
+                                    .unwrap_or_default();
+
+                                let rows: Vec<CatalogDetailVersionEntry> = details
+                                    .versions
+                                    .into_iter()
+                                    .map(|v| CatalogDetailVersionEntry {
+                                        id: v.id.into(),
+                                        name: v.name.into(),
+                                        version_number: v.version_number.into(),
+                                        loaders: v.loaders.join(", ").into(),
+                                        game_versions: v.game_versions.into_iter().take(4).collect::<Vec<_>>().join(", ").into(),
+                                        version_type: v.version_type.into(),
+                                        downloads: v.downloads_formatted.into(),
+                                        published: v.published_date.into(),
+                                    })
+                                    .collect();
+                                st.set_detail_versions(ModelRc::new(VecModel::from(rows)));
+                                st.set_detail_selected_version_id(best_id.into());
+                            }
+                            Err(e) => {
+                                let err_msg = match lang {
+                                    Lang::Uk => format!("Помилка завантаження деталей: {e}"),
+                                    Lang::En => format!("Failed to load project details: {e}"),
+                                    Lang::Ru => format!("Ошибка загрузки деталей: {e}"),
+                                };
+                                show_toast(&win, err_msg, true);
+                            }
+                        }
+                    }
+                });
+            });
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        actions.on_close_details(move || {
+            if let Some(w) = ui_w.upgrade() {
+                w.global::<CatalogState>().set_detail_open(false);
+            }
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        actions.on_select_detail_version(move |vid| {
+            if let Some(w) = ui_w.upgrade() {
+                w.global::<CatalogState>().set_detail_selected_version_id(vid);
+            }
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let dir_c = data_dir.clone();
+        actions.on_install_detail_version(move || {
+            let Some(w) = ui_w.upgrade() else { return };
+            let st = w.global::<CatalogState>();
+            let proj_id = st.get_detail_project_id().to_string();
+            let ver_id = st.get_detail_selected_version_id().to_string();
+            let ptype = st.get_detail_project_type().to_string();
+            let title = st.get_detail_title().to_string();
+            if proj_id.is_empty() || ver_id.is_empty() || st.get_detail_installing() {
+                return;
+            }
+            st.set_detail_installing(true);
+
+            let hud = w.global::<HudState>();
+            let inst_id = hud.get_active_instance_id().to_string();
+            let mc_ver = hud.get_active_instance_version().to_string();
+            let loader = hud.get_active_instance_loader().to_string();
+            let ui_inner = w.as_weak();
+            let dir_u = dir_c.clone();
+
+            tokio::spawn(async move {
+                let lang = active_lang(&dir_u);
+                if ptype == "modpacks" {
+                    let pack_id = format!(
+                        "pack_{}",
+                        std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_millis()
+                    );
+                    let res = omega_core::imports::install_modpack_version(
+                        &dir_u,
+                        &proj_id,
+                        Some(&ver_id),
+                        &mc_ver,
+                        &loader,
+                        &pack_id,
+                        None,
+                        None,
+                    )
+                    .await;
+                    if res.is_ok() {
+                        let new_inst = DbInstance {
+                            id: pack_id.clone(),
+                            name: title.clone(),
+                            mc_version: mc_ver,
+                            loader: if loader.is_empty() { "Fabric".into() } else { loader },
+                            x: 0.0,
+                            y: 0.0,
+                            icon: Some("end_crystal".to_string()),
+                            group_name: Some("folder_mods".to_string()),
+                            play_time_ms: Some(0),
+                            last_played_at: None,
+                        };
+                        if let Ok(conn) = omega_core::db::init_db(&dir_u) {
+                            let _ = omega_core::db::save_instance(&conn, &new_inst);
+                        }
+                        mutate_and_save_settings(&dir_u, None, |cfg| {
+                            cfg.active_instance_id = pack_id;
+                        });
+                    }
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(win) = ui_inner.upgrade() {
+                            let st = win.global::<CatalogState>();
+                            st.set_detail_installing(false);
+                            match res {
+                                Ok(_) => {
+                                    st.set_detail_open(false);
+                                    refresh_instances_list(&win, &dir_u);
+                                    let msg = match lang {
+                                        Lang::Uk => format!("Збірку «{title}» встановлено!"),
+                                        Lang::En => format!("Modpack \"{title}\" installed!"),
+                                        Lang::Ru => format!("Сборка «{title}» установлена!"),
+                                    };
+                                    show_toast(&win, msg, false);
+                                }
+                                Err(e) => show_toast(&win, e, true),
+                            }
+                        }
+                    });
+                } else {
+                    let p_arg = match ptype.as_str() {
+                        "shaders" => "shader",
+                        "tex" => "resourcepack",
+                        _ => "mod",
+                    };
+                    let res = omega_core::download::download_mod_version(
+                        &dir_u,
+                        &proj_id,
+                        Some(&ver_id),
+                        &mc_ver,
+                        &loader.to_lowercase(),
+                        &inst_id,
+                        Some(p_arg),
+                        None,
+                        None,
+                    )
+                    .await;
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(win) = ui_inner.upgrade() {
+                            let st = win.global::<CatalogState>();
+                            st.set_detail_installing(false);
+                            match res {
+                                Ok(file) => {
+                                    st.set_detail_open(false);
+                                    let cards = st.get_items();
+                                    for i in 0..cards.row_count() {
+                                        if let Some(mut c) = cards.row_data(i) {
+                                            if c.id == proj_id {
+                                                c.installed = true;
+                                                c.in_cart = false;
+                                                cards.set_row_data(i, c);
+                                            }
+                                        }
+                                    }
+                                    let msg = match lang {
+                                        Lang::Uk => format!("Встановлено: {file}"),
+                                        Lang::En => format!("Installed: {file}"),
+                                        Lang::Ru => format!("Установлено: {file}"),
+                                    };
+                                    show_toast(&win, msg, false);
+                                }
+                                Err(e) => show_toast(&win, e, true),
+                            }
+                        }
+                    });
+                }
             });
         });
     }

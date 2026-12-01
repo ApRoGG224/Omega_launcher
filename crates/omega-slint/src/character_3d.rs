@@ -2,6 +2,7 @@
 
 use image::{Rgba, RgbaImage};
 use std::collections::HashSet;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Vec3 {
@@ -14,11 +15,6 @@ impl Vec3 {
     #[inline]
     pub const fn new(x: f32, y: f32, z: f32) -> Self {
         Self { x, y, z }
-    }
-
-    #[inline]
-    pub fn add(self, o: Self) -> Self {
-        Self::new(self.x + o.x, self.y + o.y, self.z + o.z)
     }
 
     #[inline]
@@ -58,15 +54,6 @@ impl Vec3 {
         } else {
             self
         }
-    }
-
-    #[inline]
-    pub fn lerp(self, o: Self, t: f32) -> Self {
-        Self::new(
-            self.x + (o.x - self.x) * t,
-            self.y + (o.y - self.y) * t,
-            self.z + (o.z - self.z) * t,
-        )
     }
 }
 
@@ -853,7 +840,6 @@ pub struct StageCharacter {
     pub max_x: f32,
     pub floor_y: f32,
     pub platforms: Vec<WorldPlatform>,
-    pub on_dock: bool,
 
     pub state: RoamState,
     state_timer: f32,
@@ -885,6 +871,7 @@ pub struct StageCharacter {
 
     pub cursor_world_x: Option<f32>,
     pub cursor_world_y: Option<f32>,
+    pub last_pointer_time: Instant,
     pub surface_y: f32,
     rng_seed: u64,
     accum: f32,
@@ -920,7 +907,6 @@ impl StageCharacter {
             max_x: 54.0,
             floor_y: -36.0,
             platforms: Vec::new(),
-            on_dock: true,
             state: RoamState::Idle,
             state_timer: 2.2,
             walk_cycle: 0.0,
@@ -947,6 +933,7 @@ impl StageCharacter {
             rising_timer: 0.0,
             cursor_world_x: None,
             cursor_world_y: None,
+            last_pointer_time: Instant::now(),
             surface_y: -26.0,
             rng_seed: 0x9E37_79B9_7F4A_7C15,
             accum: 0.0,
@@ -1529,11 +1516,13 @@ impl StageCharacter {
 
     pub fn target_fps(&self) -> u64 {
         if self.is_dragging || matches!(self.state, RoamState::Dragged | RoamState::Falling) {
-            50
-        } else if matches!(self.state, RoamState::Idle | RoamState::Unconscious) {
-            34
+            45
+        } else if !matches!(self.state, RoamState::Idle | RoamState::Unconscious) {
+            30
+        } else if self.last_pointer_time.elapsed() < Duration::from_millis(900) {
+            20
         } else {
-            42
+            8
         }
     }
 
@@ -1602,32 +1591,32 @@ pub fn render_cape_3d_preview(
     RgbaImage::from_raw(w, h, ras.color).unwrap_or_else(|| RgbaImage::new(w, h))
 }
 
-pub fn render_crown_3d_preview(
+/// Renders the rotating Monarch Crown into an existing `SoftRasterizer` buffer without heap churn.
+pub fn render_crown_3d_preview_into<'a>(
+    ras: &'a mut SoftRasterizer,
     time_secs: f32,
-    w: u32,
-    h: u32,
     yaw_offset: f32,
     pitch_offset: f32,
-) -> RgbaImage {
-    let mut ras = SoftRasterizer::new(w, h, 32.0);
+) -> &'a [u8] {
+    ras.resize_clear(ras.width, ras.height);
     let bob_y = (time_secs * 2.0).sin() * 0.4;
     let view_xf = Mat4::translation(0.0, -7.8 + bob_y, -24.0)
         .mul(Mat4::rot_x(0.38 + pitch_offset))
         .mul(Mat4::rot_y(time_secs * 0.9 + yaw_offset));
-    render_monarch_crown(&mut ras, view_xf);
-    RgbaImage::from_raw(w, h, ras.color).unwrap_or_else(|| RgbaImage::new(w, h))
+    render_monarch_crown(ras, view_xf);
+    &ras.color
 }
 
-pub fn render_wardrobe_3d_preview(
-    ras: &mut SoftRasterizer,
+/// Renders the static 3D Wardrobe player into an existing `SoftRasterizer` buffer without cloning.
+pub fn render_wardrobe_3d_preview_into<'a>(
+    ras: &'a mut SoftRasterizer,
     skin: &RgbaImage,
     is_alex: bool,
     cape: Option<&RgbaImage>,
     crown_equipped: bool,
     focus_zone: &str,
-) -> RgbaImage {
-    let (w, h) = (ras.width, ras.height);
-    ras.resize_clear(w, h);
+) -> &'a [u8] {
+    ras.resize_clear(ras.width, ras.height);
     let (cam_y, cam_z, extra_rot_y) = match focus_zone {
         "head" => (-27.0, -28.0, 0.15),
         "back" => (-15.5, -48.0, std::f32::consts::PI + 0.22),
@@ -1647,5 +1636,5 @@ pub fn render_wardrobe_3d_preview(
     };
     let view_xf = Mat4::translation(0.0, cam_y, cam_z);
     render_player_into(ras, view_xf, skin, is_alex, cape, &pose);
-    RgbaImage::from_raw(w, h, ras.color.clone()).unwrap_or_else(|| RgbaImage::new(w, h))
+    &ras.color
 }

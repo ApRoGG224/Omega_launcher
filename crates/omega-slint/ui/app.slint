@@ -19,13 +19,14 @@ import {
 } from "screens/instances.slint";
 import {
     ModrinthScreenView, CatalogState, CatalogActions,
-    CatalogCardEntry, CartItemEntry
+    CatalogCardEntry, CartItemEntry, CatalogDetailVersionEntry
 } from "screens/modrinth.slint";
 import { AccountsScreenView, AccountsActions } from "screens/accounts.slint";
 import {
     ModalState, ModalActions,
-    CreateInstanceModal, ImportArchiveModal, InstanceEditorModal,
-    CartQueueModal, OmegaLoginModal, DeviceCodeModal
+    CreateInstanceModal, ImportArchiveModal, ExportInstanceModal,
+    InstanceEditorModal, CartQueueModal, CatalogDetailModal,
+    OmegaLoginModal, ElyLoginModal, DeviceCodeModal
 } from "screens/modals.slint";
 
 import {
@@ -50,7 +51,7 @@ export {
     StoreState, StoreActions, InsideSkinEntry, RecentSkinEntry, MicrosoftCapeEntry,
     InstancesState, InstancesActions, InstanceEntry, FolderEntry, VersionCatalogEntry,
     EditorModRow, EditorWorldRow, EditorScreenshotRow,
-    CatalogState, CatalogActions, CatalogCardEntry, CartItemEntry,
+    CatalogState, CatalogActions, CatalogCardEntry, CartItemEntry, CatalogDetailVersionEntry,
     AccountsActions, ModalState, ModalActions,
     ServersState, ServersActions, ServerEntry, MotdSpanEntry,
     FriendsState, FriendsActions, FriendRow, FriendRequestRow, SearchUserRow, ChatMessageRow,
@@ -58,16 +59,61 @@ export {
     SettingsState, SettingsActions, JavaEntry, BackgroundEntry, LayoutItemRow
 }
 export component MainWindow inherits Window {
-    title: "Omega Launcher (Native Rust + Slint)";
+    title: "Omega Launcher";
+    icon: @image-url("../../../src-tauri/icons/128x128.png");
     min-width: 1040px;
     min-height: 680px;
     preferred-width: 1140px;
     preferred-height: 730px;
-    background: #06090f;
+    background: #06080d;
     default-font-family: Theme.font-ui;
 
     in-out property <string> active-screen: "home";
     in-out property <bool> is-game-running: false;
+    property <bool> any-modal-open: InstancesState.create-modal-open
+        || InstancesState.import-modal-open
+        || InstancesState.export-modal-open
+        || InstancesState.editor-open
+        || CatalogState.cart-open
+        || CatalogState.detail-open
+        || ModalState.omega-login-open
+        || ModalState.ely-login-open
+        || ModalState.device-modal-open
+        || SettingsState.customizer-open
+        || ServersState.add-modal-open;
+
+    // Global key-capture scope wrapping the whole window so Escape works even inside focused inputs
+    key-scope := FocusScope {
+        width: 100%;
+        height: 100%;
+        capture-key-pressed(ev) => {
+            if (ev.text == Key.Escape) {
+                if (HudState.account-dropdown-open
+                    || InstancesState.folder-dropdown-open
+                    || CatalogState.loader-dropdown-open
+                    || CatalogState.sort-dropdown-open
+                    || root.any-modal-open)
+                {
+                    InstancesState.folder-dropdown-open = false;
+                    CatalogState.loader-dropdown-open = false;
+                    CatalogState.sort-dropdown-open = false;
+                    if (InstancesState.create-modal-open) { InstancesActions.close-create-modal(); }
+                    if (InstancesState.import-modal-open && !InstancesState.import-busy) { InstancesActions.close-import-modal(); }
+                    if (InstancesState.export-modal-open && !InstancesState.export-busy) { InstancesActions.close-export-modal(); }
+                    if (InstancesState.editor-open) { InstancesActions.close-editor(); }
+                    if (CatalogState.cart-open && !CatalogState.cart-installing) { CatalogActions.close-cart(); }
+                    if (CatalogState.detail-open && !CatalogState.detail-installing) { CatalogActions.close-details(); }
+                    if (ModalState.omega-login-open) { ModalActions.close-omega-login(); }
+                    if (ModalState.ely-login-open && !ModalState.ely-busy) { ModalActions.close-ely-login(); }
+                    if (ModalState.device-modal-open) { ModalActions.cancel-device-flow(); }
+                    if (SettingsState.customizer-open) { SettingsActions.close-customizer(); }
+                    if (ServersState.add-modal-open) { ServersActions.close-add-modal(); }
+                    HudActions.close-overlays();
+                    return accept;
+                }
+            }
+            return reject;
+        }
 
     // Layer 0: Atmosphere Background (Sharp Wallpaper + Pre-Blurred Screen Backdrop + Matte Scrim)
     Image {
@@ -235,22 +281,25 @@ export component MainWindow inherits Window {
         }
     }
 
-    // Center Floating HUD Capsule (Layer 2: HUD)
+    // Center Floating HUD Capsule (Layer 2: HUD) — smoothly hidden while modal overlays are open
     top_bar := TopBar {
         x: (root.width - self.width) / 2;
         y: 14px;
+        visible: !root.any-modal-open;
     }
 
     // Left Flank: GitHub Button
     GitHubButton {
         x: 24px;
         y: 19px;
+        visible: !root.any-modal-open;
     }
 
     // Right Flank: Sound Mute Button
     SoundButton {
         x: root.width - 24px - self.width;
         y: 19px;
+        visible: !root.any-modal-open;
     }
 
     // Click-outside overlay + Floating Account Popover Dropdown (unclipped over all layers)
@@ -269,25 +318,28 @@ export component MainWindow inherits Window {
         }
     }
 
-    // Layer 4 Overlays: CreateInstance, ImportArchive, InstanceEditor, CartQueue, OmegaLogin, DeviceCode
+    // Layer 4 Overlays: CreateInstance, ImportArchive, ExportInstance, InstanceEditor, CartQueue, CatalogDetail, OmegaLogin, ElyLogin, DeviceCode
     if InstancesState.create-modal-open : CreateInstanceModal {}
     if InstancesState.import-modal-open : ImportArchiveModal {}
+    if InstancesState.export-modal-open : ExportInstanceModal {}
     if InstancesState.editor-open : InstanceEditorModal {}
     if CatalogState.cart-open : CartQueueModal {}
+    if CatalogState.detail-open : CatalogDetailModal {}
     if ModalState.omega-login-open : OmegaLoginModal {}
+    if ModalState.ely-login-open : ElyLoginModal {}
     if ModalState.device-modal-open : DeviceCodeModal {}
     if SettingsState.customizer-open : MenuCustomizerModal {}
 
-    // Bottom-right Notification Toast Banner
+    // Top-center Notification Toast Banner (matches origin/master top: 72px centered)
     if HudState.toast-visible : Rectangle {
-        width: Math.min(360px, toast-txt.preferred-width + 44px);
-        height: 40px;
-        x: root.width - self.width - 20px;
-        y: root.height - self.height - 20px;
+        width: Math.min(460px, toast-txt.preferred-width + 44px);
+        height: 38px;
+        x: (root.width - self.width) / 2;
+        y: 72px;
         border-radius: 10px;
-        background: HudState.toast-is-error ? #3b1418f2 : #121826f2;
+        background: HudState.toast-is-error ? #3b1418f5 : #0d1117f5;
         border-width: 1px;
-        border-color: HudState.toast-is-error ? #ef444499 : #9b5cff80;
+        border-color: HudState.toast-is-error ? #ef444499 : #ffffff33;
 
         HorizontalLayout {
             padding-left: 14px;
@@ -310,5 +362,6 @@ export component MainWindow inherits Window {
             mouse-cursor: pointer;
             clicked => { HudActions.dismiss-toast(); }
         }
+    }
     }
 }

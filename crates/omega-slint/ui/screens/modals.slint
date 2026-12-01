@@ -1,7 +1,7 @@
 // Overlay Modals: CreateInstance (with 923+ Versions), ImportArchive, InstanceEditor, CartQueue, OmegaLogin, DeviceCode.
 import { ScrollView } from "std-widgets.slint";
 import { Theme, I18n, HudState } from "../globals.slint";
-import { ObsidianButton, InstanceIconBadge, PixelSpinner } from "../components.slint";
+import { ObsidianButton, ObsidianIconButton, ModalShell, InstanceIconBadge, PixelSpinner } from "../components.slint";
 import { InstancesState, InstancesActions } from "instances.slint";
 import { CatalogState, CatalogActions } from "modrinth.slint";
 
@@ -15,6 +15,12 @@ export global ModalState {
     in-out property <bool> omega-busy: false;
     in-out property <string> omega-error: "";
 
+    // Ely.by Profile Login & Skin Sync Modal
+    in-out property <bool> ely-login-open: false;
+    in-out property <string> ely-nickname: "";
+    in-out property <bool> ely-busy: false;
+    in-out property <string> ely-error: "";
+
     // Microsoft Device Code Modal
     in-out property <bool> device-modal-open: false;
     in-out property <string> device-user-code: "";
@@ -25,38 +31,11 @@ export global ModalState {
 export global ModalActions {
     callback close-omega-login();
     callback submit-omega-auth();
+    callback close-ely-login();
+    callback open-ely-website();
+    callback submit-ely-auth();
     callback copy-and-open-device-url();
     callback cancel-device-flow();
-}
-
-component ModalShell inherits Rectangle {
-    in property <length> dialog-width: 560px;
-    in property <length> dialog-height: 440px;
-    callback backdrop-clicked;
-
-    width: 100%;
-    height: 100%;
-    background: #04060ac4;
-
-    TouchArea {
-        clicked => { root.backdrop-clicked(); }
-    }
-
-    Rectangle {
-        width: Math.min(root.dialog-width, parent.width - 40px);
-        height: Math.min(root.dialog-height, parent.height - 40px);
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        border-radius: 14px;
-        background: #0d1117fa;
-        border-width: 1px;
-        border-color: #ffffff24;
-
-        // Swallow inner clicks
-        TouchArea {}
-
-        @children
-    }
 }
 
 export component CreateInstanceModal inherits ModalShell {
@@ -71,16 +50,16 @@ export component CreateInstanceModal inherits ModalShell {
         HorizontalLayout {
             alignment: space-between;
             Text {
-                text: "Создать сборку Minecraft";
+                text: I18n.create-modal-title;
                 color: #ffffff;
                 font-family: Theme.font-ui;
                 font-size: 17px;
                 font-weight: 800;
             }
-            ObsidianButton {
+            ObsidianIconButton {
                 width: 32px;
                 height: 32px;
-                text: "✕";
+                icon-source: @image-url("../../assets/svg/close.svg");
                 clicked => { InstancesActions.close-create-modal(); }
             }
         }
@@ -92,7 +71,7 @@ export component CreateInstanceModal inherits ModalShell {
                 horizontal-stretch: 1;
                 spacing: 6px;
                 Text {
-                    text: "Название:";
+                    text: I18n.name-label;
                     color: #94a3b8;
                     font-family: Theme.font-ui;
                     font-size: 12px;
@@ -120,7 +99,7 @@ export component CreateInstanceModal inherits ModalShell {
             VerticalLayout {
                 spacing: 6px;
                 Text {
-                    text: "Иконка:";
+                    text: I18n.icon-label;
                     color: #94a3b8;
                     font-family: Theme.font-ui;
                     font-size: 12px;
@@ -159,7 +138,7 @@ export component CreateInstanceModal inherits ModalShell {
                 horizontal-stretch: 1;
                 spacing: 6px;
                 Text {
-                    text: "Модлоадер:";
+                    text: I18n.loader-label;
                     color: #94a3b8;
                     font-family: Theme.font-ui;
                     font-size: 12px;
@@ -235,7 +214,9 @@ export component CreateInstanceModal inherits ModalShell {
                 horizontal-stretch: 1;
                 height: 32px;
                 font-size: 11.5px;
-                text: "⭐ Популярные";
+                has-icon: true;
+                icon-source: @image-url("../../assets/svg/star.svg");
+                text: I18n.popular-tab;
                 active: InstancesState.version-tab == "popular";
                 clicked => { InstancesActions.switch-version-tab("popular"); }
             }
@@ -243,7 +224,7 @@ export component CreateInstanceModal inherits ModalShell {
                 horizontal-stretch: 1;
                 height: 32px;
                 font-size: 11.5px;
-                text: "Релизы (" + InstancesState.releases-count + ")";
+                text: I18n.releases-tab + " (" + InstancesState.releases-count + ")";
                 active: InstancesState.version-tab == "releases";
                 clicked => { InstancesActions.switch-version-tab("releases"); }
             }
@@ -251,7 +232,7 @@ export component CreateInstanceModal inherits ModalShell {
                 horizontal-stretch: 1;
                 height: 32px;
                 font-size: 11.5px;
-                text: "Снапшоты (" + InstancesState.snapshots-count + ")";
+                text: I18n.snapshots-tab + " (" + InstancesState.snapshots-count + ")";
                 active: InstancesState.version-tab == "snapshots";
                 clicked => { InstancesActions.switch-version-tab("snapshots"); }
             }
@@ -286,7 +267,7 @@ export component CreateInstanceModal inherits ModalShell {
                 x: 10px;
                 width: parent.width - 20px;
                 height: 34px;
-                text: "Фильтр версий (например 1.20.1, 1.8.9, 25w...)";
+                text: I18n.version-filter-ph;
                 color: #64748b;
                 font-family: Theme.font-ui;
                 font-size: 12px;
@@ -302,9 +283,9 @@ export component CreateInstanceModal inherits ModalShell {
                 for ver in InstancesState.visible-versions : Rectangle {
                     height: 38px;
                     border-radius: 8px;
-                    background: InstancesState.create-version == ver.id ? #9b5cff29 : (vt.has-hover ? #192233 : #111622);
+                    background: InstancesState.create-version == ver.id ? #18202d : (vt.has-hover ? #161c28 : #0d1117);
                     border-width: 1px;
-                    border-color: InstancesState.create-version == ver.id ? #9b5cffb0 : #ffffff14;
+                    border-color: InstancesState.create-version == ver.id ? #38bdf873 : #ffffff14;
 
                     HorizontalLayout {
                         padding-left: 12px;
@@ -326,12 +307,12 @@ export component CreateInstanceModal inherits ModalShell {
                             width: vtag.preferred-width + 16px;
                             border-radius: 6px;
                             background: ver.tag-tone == "emerald" ? #10b98129
-                                      : ver.tag-tone == "violet" ? #9b5cff29
+                                      : ver.tag-tone == "violet" ? #38bdf824
                                       : ver.tag-tone == "amber" ? #f59e0b29 : #ffffff17;
                             vtag := Text {
                                 text: ver.tag;
                                 color: ver.tag-tone == "emerald" ? #34d399
-                                     : ver.tag-tone == "violet" ? #c4b5fd
+                                     : ver.tag-tone == "violet" ? #38bdf8
                                      : ver.tag-tone == "amber" ? #fbbf24 : #cbd5e1;
                                 font-family: Theme.font-ui;
                                 font-size: 10px;
@@ -350,7 +331,7 @@ export component CreateInstanceModal inherits ModalShell {
 
                 if InstancesState.visible-versions.length < InstancesState.total-filtered-versions : ObsidianButton {
                     height: 32px;
-                    text: "Показать ещё (" + (InstancesState.total-filtered-versions - InstancesState.visible-versions.length) + ")";
+                    text: I18n.show-more + " (" + (InstancesState.total-filtered-versions - InstancesState.visible-versions.length) + ")";
                     clicked => { InstancesActions.show-more-versions(); }
                 }
             }
@@ -360,8 +341,8 @@ export component CreateInstanceModal inherits ModalShell {
         HorizontalLayout {
             alignment: space-between;
             Text {
-                text: "Выбрано: " + InstancesState.create-loader + " " + InstancesState.create-version;
-                color: #c4b5fd;
+                text: I18n.selected-prefix + " " + InstancesState.create-loader + " " + InstancesState.create-version;
+                color: #38bdf8;
                 font-family: Theme.font-ui;
                 font-size: 12.5px;
                 font-weight: 700;
@@ -377,7 +358,7 @@ export component CreateInstanceModal inherits ModalShell {
                 ObsidianButton {
                     width: 160px;
                     primary: true;
-                    text: "Создать сборку";
+                    text: I18n.create-submit;
                     clicked => { InstancesActions.submit-create-instance(); }
                 }
             }
@@ -397,16 +378,16 @@ export component ImportArchiveModal inherits ModalShell {
         HorizontalLayout {
             alignment: space-between;
             Text {
-                text: "Импорт архива (.mrpack / .zip / Prism)";
+                text: I18n.import-modal-title;
                 color: #ffffff;
                 font-family: Theme.font-ui;
                 font-size: 16px;
                 font-weight: 800;
             }
-            ObsidianButton {
+            ObsidianIconButton {
                 width: 32px;
                 height: 32px;
-                text: "✕";
+                icon-source: @image-url("../../assets/svg/close.svg");
                 clicked => { InstancesActions.close-import-modal(); }
             }
         }
@@ -435,7 +416,7 @@ export component ImportArchiveModal inherits ModalShell {
                     x: 10px;
                     width: parent.width - 20px;
                     height: 38px;
-                    text: "/путь/к/архиву.mrpack или .zip";
+                    text: I18n.archive-path-ph;
                     color: #64748b;
                     font-family: Theme.font-ui;
                     font-size: 12px;
@@ -445,7 +426,7 @@ export component ImportArchiveModal inherits ModalShell {
             ObsidianButton {
                 width: 126px;
                 height: 38px;
-                text: "Выбрать файл";
+                text: I18n.choose-file;
                 clicked => { InstancesActions.pick-import-file(); }
             }
         }
@@ -473,7 +454,7 @@ export component ImportArchiveModal inherits ModalShell {
                     x: (parent.width - self.width) / 2;
                 }
                 Text {
-                    text: "Анализ архива...";
+                    text: I18n.inspecting-archive;
                     color: #94a3b8;
                     font-family: Theme.font-ui;
                     font-size: 13px;
@@ -504,13 +485,13 @@ export component ImportArchiveModal inherits ModalShell {
                     }
                     Text {
                         text: InstancesState.import-summary-format + " · " + InstancesState.import-summary-loader + " " + InstancesState.import-summary-version;
-                        color: #c4b5fd;
+                        color: #38bdf8;
                         font-family: Theme.font-ui;
                         font-size: 12.5px;
                         font-weight: 600;
                     }
                     Text {
-                        text: "Модов / файлов: " + InstancesState.import-summary-files;
+                        text: I18n.mods-files-label + " " + InstancesState.import-summary-files;
                         color: #94a3b8;
                         font-family: Theme.font-ui;
                         font-size: 11.5px;
@@ -519,7 +500,7 @@ export component ImportArchiveModal inherits ModalShell {
             }
 
             if !InstancesState.import-inspecting && !InstancesState.import-has-summary : Text {
-                text: "Укажите путь или выберите .mrpack / CurseForge .zip / Prism архив.";
+                text: I18n.import-hint;
                 color: #64748b;
                 font-family: Theme.font-ui;
                 font-size: 12.5px;
@@ -540,7 +521,7 @@ export component ImportArchiveModal inherits ModalShell {
             ObsidianButton {
                 width: 150px;
                 primary: true;
-                text: InstancesState.import-busy ? "Импорт..." : "Импортировать";
+                text: InstancesState.import-busy ? I18n.importing-dot : I18n.import-submit;
                 enabled: InstancesState.import-has-summary && !InstancesState.import-busy;
                 clicked => { InstancesActions.confirm-import(); }
             }
@@ -586,11 +567,32 @@ export component InstanceEditorModal inherits ModalShell {
                     }
                 }
             }
-            ObsidianButton {
-                width: 32px;
-                height: 32px;
-                text: "✕";
-                clicked => { InstancesActions.close-editor(); }
+            HorizontalLayout {
+                spacing: 6px;
+                ObsidianButton {
+                    height: 32px;
+                    width: 96px;
+                    font-size: 11.5px;
+                    has-icon: true;
+                    icon-source: @image-url("../../assets/svg/upload.svg");
+                    text: I18n.export-pack-btn;
+                    clicked => { InstancesActions.open-export-modal(InstancesState.editor-instance-id); }
+                }
+                ObsidianButton {
+                    height: 32px;
+                    width: 96px;
+                    font-size: 11.5px;
+                    has-icon: true;
+                    icon-source: @image-url("../../assets/svg/external_link.svg");
+                    text: I18n.shortcut-btn;
+                    clicked => { InstancesActions.create-shortcut(InstancesState.editor-instance-id); }
+                }
+                ObsidianIconButton {
+                    width: 32px;
+                    height: 32px;
+                    icon-source: @image-url("../../assets/svg/close.svg");
+                    clicked => { InstancesActions.close-editor(); }
+                }
             }
         }
 
@@ -598,14 +600,14 @@ export component InstanceEditorModal inherits ModalShell {
         HorizontalLayout {
             spacing: 6px;
             for tab-pair in [
-                { id: "mods", label: "Моды" },
-                { id: "resourcepacks", label: "Ресурсы" },
-                { id: "shaderpacks", label: "Шейдеры" },
-                { id: "worlds", label: "Миры" },
-                { id: "screenshots", label: "Скрины" },
-                { id: "notes", label: "Заметки" },
-                { id: "logs", label: "Логи" },
-                { id: "config", label: "Конфиг" }
+                { id: "mods", label: I18n.editor-mods },
+                { id: "resourcepacks", label: I18n.editor-res },
+                { id: "shaderpacks", label: I18n.editor-shaders },
+                { id: "worlds", label: I18n.editor-worlds },
+                { id: "screenshots", label: I18n.editor-screens },
+                { id: "notes", label: I18n.editor-notes },
+                { id: "logs", label: I18n.editor-logs },
+                { id: "config", label: I18n.editor-config }
             ] : ObsidianButton {
                 horizontal-stretch: 1;
                 height: 32px;
@@ -624,9 +626,9 @@ export component InstanceEditorModal inherits ModalShell {
             HorizontalLayout {
                 alignment: space-between;
                 Text {
-                    text: InstancesState.editor-tab == "mods" ? ("Моды: " + InstancesState.editor-mods.length)
-                        : (InstancesState.editor-tab == "resourcepacks" ? ("Ресурс-паки: " + InstancesState.editor-resourcepacks.length)
-                        : ("Шейдеры: " + InstancesState.editor-shaderpacks.length));
+                    text: InstancesState.editor-tab == "mods" ? (I18n.editor-mods + ": " + InstancesState.editor-mods.length)
+                        : (InstancesState.editor-tab == "resourcepacks" ? (I18n.editor-res + ": " + InstancesState.editor-resourcepacks.length)
+                        : (I18n.editor-shaders + ": " + InstancesState.editor-shaderpacks.length));
                     color: #94a3b8;
                     font-family: Theme.font-ui;
                     font-size: 12px;
@@ -634,19 +636,29 @@ export component InstanceEditorModal inherits ModalShell {
                 }
                 HorizontalLayout {
                     spacing: 8px;
-                    ObsidianButton {
-                        width: 140px;
+                    if InstancesState.editor-tab == "mods" : ObsidianButton {
+                        width: 158px;
                         height: 30px;
                         font-size: 11.5px;
-                        text: "Открыть папку";
+                        has-icon: true;
+                        icon-source: @image-url("../../assets/svg/refresh.svg");
+                        text: InstancesState.updating-mods ? I18n.updating-mods : I18n.update-all-mods;
+                        enabled: !InstancesState.updating-mods;
+                        clicked => { InstancesActions.update-all-mods(); }
+                    }
+                    ObsidianButton {
+                        width: 132px;
+                        height: 30px;
+                        font-size: 11.5px;
+                        text: I18n.open-folder;
                         clicked => { InstancesActions.open-editor-subfolder(InstancesState.editor-tab); }
                     }
                     ObsidianButton {
-                        width: 130px;
+                        width: 132px;
                         height: 30px;
                         font-size: 11.5px;
                         primary: true;
-                        text: "+ Добавить файл";
+                        text: I18n.add-file;
                         clicked => { InstancesActions.add-editor-file(InstancesState.editor-tab); }
                     }
                 }
@@ -691,16 +703,17 @@ export component InstanceEditorModal inherits ModalShell {
                                 height: 28px;
                                 y: 8px;
                                 font-size: 11px;
-                                text: row.enabled ? "Вкл" : "Выкл";
+                                text: row.enabled ? I18n.enabled-short : I18n.disabled-short;
                                 active: row.enabled;
                                 clicked => { InstancesActions.toggle-editor-item(InstancesState.editor-tab, idx); }
                             }
-                            ObsidianButton {
+                            ObsidianIconButton {
                                 width: 32px;
                                 height: 28px;
                                 y: 8px;
                                 danger: true;
-                                text: "✕";
+                                icon-size: 14px;
+                                icon-source: @image-url("../../assets/svg/trash.svg");
                                 clicked => { InstancesActions.delete-editor-item(InstancesState.editor-tab, idx); }
                             }
                         }
@@ -743,7 +756,7 @@ export component InstanceEditorModal inherits ModalShell {
                             width: 82px;
                             height: 30px;
                             danger: true;
-                            text: "Удалить";
+                            text: I18n.delete-btn;
                             clicked => { InstancesActions.delete-editor-item("worlds", idx); }
                         }
                     }
@@ -805,7 +818,7 @@ export component InstanceEditorModal inherits ModalShell {
                 ObsidianButton {
                     width: 160px;
                     primary: true;
-                    text: "Сохранить заметки";
+                    text: I18n.save-notes;
                     clicked => { InstancesActions.save-editor-notes(InstancesState.editor-notes); }
                 }
             }
@@ -840,7 +853,7 @@ export component InstanceEditorModal inherits ModalShell {
                 VerticalLayout {
                     horizontal-stretch: 1;
                     spacing: 4px;
-                    Text { text: "JVM аргументы:"; color: #94a3b8; font-size: 11.5px; font-weight: 700; }
+                    Text { text: I18n.jvm-args-label; color: #94a3b8; font-size: 11.5px; font-weight: 700; }
                     Rectangle {
                         height: 36px;
                         border-radius: 8px;
@@ -906,25 +919,25 @@ export component InstanceEditorModal inherits ModalShell {
                 spacing: 8px;
                 ObsidianButton {
                     horizontal-stretch: 1;
-                    text: InstancesState.editor-cfg-fullscreen ? "Fullscreen: ON" : "Fullscreen: OFF";
+                    text: "Fullscreen: " + (InstancesState.editor-cfg-fullscreen ? I18n.on-word : I18n.off-word);
                     active: InstancesState.editor-cfg-fullscreen;
                     clicked => { InstancesState.editor-cfg-fullscreen = !InstancesState.editor-cfg-fullscreen; }
                 }
                 ObsidianButton {
                     horizontal-stretch: 1;
-                    text: InstancesState.editor-cfg-gamemode ? "GameMode: ON" : "GameMode: OFF";
+                    text: "GameMode: " + (InstancesState.editor-cfg-gamemode ? I18n.on-word : I18n.off-word);
                     active: InstancesState.editor-cfg-gamemode;
                     clicked => { InstancesState.editor-cfg-gamemode = !InstancesState.editor-cfg-gamemode; }
                 }
                 ObsidianButton {
                     horizontal-stretch: 1;
-                    text: InstancesState.editor-cfg-mangohud ? "MangoHud: ON" : "MangoHud: OFF";
+                    text: "MangoHud: " + (InstancesState.editor-cfg-mangohud ? I18n.on-word : I18n.off-word);
                     active: InstancesState.editor-cfg-mangohud;
                     clicked => { InstancesState.editor-cfg-mangohud = !InstancesState.editor-cfg-mangohud; }
                 }
                 ObsidianButton {
                     horizontal-stretch: 1;
-                    text: InstancesState.editor-cfg-zink ? "Zink Vulkan: ON" : "Zink Vulkan: OFF";
+                    text: "Zink Vulkan: " + (InstancesState.editor-cfg-zink ? I18n.on-word : I18n.off-word);
                     active: InstancesState.editor-cfg-zink;
                     clicked => { InstancesState.editor-cfg-zink = !InstancesState.editor-cfg-zink; }
                 }
@@ -932,7 +945,7 @@ export component InstanceEditorModal inherits ModalShell {
 
             VerticalLayout {
                 spacing: 4px;
-                Text { text: "Pre-launch command:"; color: #94a3b8; font-size: 11.5px; font-weight: 700; }
+                Text { text: I18n.pre-launch-label; color: #94a3b8; font-size: 11.5px; font-weight: 700; }
                 Rectangle {
                     height: 34px;
                     border-radius: 8px;
@@ -953,7 +966,7 @@ export component InstanceEditorModal inherits ModalShell {
 
             VerticalLayout {
                 spacing: 4px;
-                Text { text: "Post-exit command:"; color: #94a3b8; font-size: 11.5px; font-weight: 700; }
+                Text { text: I18n.post-exit-label; color: #94a3b8; font-size: 11.5px; font-weight: 700; }
                 Rectangle {
                     height: 34px;
                     border-radius: 8px;
@@ -978,7 +991,7 @@ export component InstanceEditorModal inherits ModalShell {
                 ObsidianButton {
                     width: 180px;
                     primary: true;
-                    text: "Сохранить конфиг";
+                    text: I18n.save-config;
                     clicked => { InstancesActions.save-editor-config(); }
                 }
             }
@@ -999,23 +1012,23 @@ export component CartQueueModal inherits ModalShell {
             alignment: space-between;
             VerticalLayout {
                 Text {
-                    text: "Очередь установки (" + CatalogState.cart.length + ")";
+                    text: I18n.cart-title + " (" + CatalogState.cart.length + ")";
                     color: #ffffff;
                     font-family: Theme.font-ui;
                     font-size: 16px;
                     font-weight: 800;
                 }
                 Text {
-                    text: "Цель: " + HudState.active-instance-name + " (" + HudState.active-instance-loader + " " + HudState.active-instance-version + ")";
+                    text: I18n.cart-target + " " + HudState.active-instance-name + " (" + HudState.active-instance-loader + " " + HudState.active-instance-version + ")";
                     color: #94a3b8;
                     font-family: Theme.font-ui;
                     font-size: 11.5px;
                 }
             }
-            ObsidianButton {
+            ObsidianIconButton {
                 width: 32px;
                 height: 32px;
-                text: "✕";
+                icon-source: @image-url("../../assets/svg/close.svg");
                 enabled: !CatalogState.cart-installing;
                 clicked => { CatalogActions.close-cart(); }
             }
@@ -1026,7 +1039,7 @@ export component CartQueueModal inherits ModalShell {
             VerticalLayout {
                 spacing: 8px;
                 if CatalogState.cart.length == 0 : Text {
-                    text: "Очередь пуста.";
+                    text: I18n.cart-empty;
                     color: #64748b;
                     font-family: Theme.font-ui;
                     font-size: 13px;
@@ -1067,8 +1080,8 @@ export component CartQueueModal inherits ModalShell {
                                 overflow: elide;
                             }
                             Text {
-                                text: item.status == "done" ? "Установлено"
-                                    : (item.status == "installing" ? "Загрузка..."
+                                text: item.status == "done" ? I18n.installed-badge
+                                    : (item.status == "installing" ? I18n.downloading-dot
                                     : (item.status == "error" ? item.error-msg : item.project-type));
                                 color: item.status == "done" ? #34d399
                                      : (item.status == "error" ? #f87171 : #94a3b8);
@@ -1078,12 +1091,13 @@ export component CartQueueModal inherits ModalShell {
                             }
                         }
 
-                        ObsidianButton {
+                        ObsidianIconButton {
                             width: 30px;
                             height: 28px;
                             y: 2px;
-                            text: "✕";
                             danger: true;
+                            icon-size: 14px;
+                            icon-source: @image-url("../../assets/svg/trash.svg");
                             enabled: !CatalogState.cart-installing;
                             clicked => { CatalogActions.remove-cart-item(idx); }
                         }
@@ -1097,14 +1111,14 @@ export component CartQueueModal inherits ModalShell {
             spacing: 8px;
             ObsidianButton {
                 width: 110px;
-                text: "Закрыть";
+                text: I18n.close-btn;
                 enabled: !CatalogState.cart-installing;
                 clicked => { CatalogActions.close-cart(); }
             }
             ObsidianButton {
                 width: 170px;
                 primary: true;
-                text: CatalogState.cart-installing ? "Установка..." : "Установить всё";
+                text: CatalogState.cart-installing ? I18n.installing-dot : I18n.install-all;
                 enabled: !CatalogState.cart-installing && CatalogState.cart.length > 0;
                 clicked => { CatalogActions.install-cart-all(); }
             }
@@ -1124,16 +1138,16 @@ export component OmegaLoginModal inherits ModalShell {
         HorizontalLayout {
             alignment: space-between;
             Text {
-                text: "Аккаунт Omega Network";
+                text: I18n.omega-modal-title;
                 color: #ffffff;
                 font-family: Theme.font-ui;
                 font-size: 16px;
                 font-weight: 800;
             }
-            ObsidianButton {
+            ObsidianIconButton {
                 width: 32px;
                 height: 32px;
-                text: "✕";
+                icon-source: @image-url("../../assets/svg/close.svg");
                 clicked => { ModalActions.close-omega-login(); }
             }
         }
@@ -1143,14 +1157,14 @@ export component OmegaLoginModal inherits ModalShell {
             ObsidianButton {
                 horizontal-stretch: 1;
                 height: 34px;
-                text: "Вход";
+                text: I18n.sign-in-tab;
                 active: !ModalState.omega-is-signup;
                 clicked => { ModalState.omega-is-signup = false; ModalState.omega-error = ""; }
             }
             ObsidianButton {
                 horizontal-stretch: 1;
                 height: 34px;
-                text: "Регистрация";
+                text: I18n.sign-up-tab;
                 active: ModalState.omega-is-signup;
                 clicked => { ModalState.omega-is-signup = true; ModalState.omega-error = ""; }
             }
@@ -1175,7 +1189,7 @@ export component OmegaLoginModal inherits ModalShell {
                 x: 10px;
                 width: parent.width - 20px;
                 height: 38px;
-                text: "Никнейм Omega (3-16 симв.)";
+                text: I18n.omega-nick-ph;
                 color: #64748b;
                 font-size: 12.5px;
                 vertical-alignment: center;
@@ -1229,7 +1243,7 @@ export component OmegaLoginModal inherits ModalShell {
                 x: 10px;
                 width: parent.width - 20px;
                 height: 38px;
-                text: "Пароль (мин. 6 симв.)";
+                text: I18n.omega-pass-ph;
                 color: #64748b;
                 font-size: 12.5px;
                 vertical-alignment: center;
@@ -1249,7 +1263,7 @@ export component OmegaLoginModal inherits ModalShell {
                 horizontal-stretch: 1;
                 primary: true;
                 text: ModalState.omega-busy ? "..."
-                    : (ModalState.omega-is-signup ? "Создать аккаунт" : "Войти");
+                    : (ModalState.omega-is-signup ? I18n.create-account-btn : I18n.sign-in-tab);
                 enabled: !ModalState.omega-busy;
                 clicked => { ModalActions.submit-omega-auth(); }
             }
@@ -1273,7 +1287,7 @@ export component DeviceCodeModal inherits ModalShell {
         alignment: center;
 
         Text {
-            text: "Вход через Microsoft (Device Flow)";
+            text: I18n.ms-device-title;
             color: #ffffff;
             font-family: Theme.font-ui;
             font-size: 16px;
@@ -1282,7 +1296,7 @@ export component DeviceCodeModal inherits ModalShell {
         }
 
         Text {
-            text: "Введите этот одноразовый код в открывшемся окне браузера:";
+            text: I18n.ms-device-desc;
             color: #94a3b8;
             font-family: Theme.font-ui;
             font-size: 12.5px;
@@ -1329,13 +1343,477 @@ export component DeviceCodeModal inherits ModalShell {
             ObsidianButton {
                 horizontal-stretch: 1;
                 primary: true;
-                text: "Скопировать и открыть сайт";
+                text: I18n.copy-open-site;
                 clicked => { ModalActions.copy-and-open-device-url(); }
             }
             ObsidianButton {
                 width: 100px;
                 text: I18n.cancel;
                 clicked => { ModalActions.cancel-device-flow(); }
+            }
+        }
+    }
+}
+
+export component ElyLoginModal inherits ModalShell {
+    dialog-width: 440px;
+    dialog-height: 295px;
+    backdrop-clicked => { ModalActions.close-ely-login(); }
+
+    VerticalLayout {
+        padding: 22px;
+        spacing: 12px;
+
+        HorizontalLayout {
+            alignment: space-between;
+            Text {
+                text: I18n.ely-modal-title;
+                color: #ffffff;
+                font-family: Theme.font-ui;
+                font-size: 16px;
+                font-weight: 800;
+            }
+            ObsidianIconButton {
+                width: 32px;
+                height: 32px;
+                icon-source: @image-url("../../assets/svg/close.svg");
+                clicked => { ModalActions.close-ely-login(); }
+            }
+        }
+
+        Text {
+            text: I18n.ely-modal-desc;
+            color: #94a3b8;
+            font-family: Theme.font-ui;
+            font-size: 12.5px;
+            wrap: word-wrap;
+        }
+
+        Rectangle {
+            height: 38px;
+            border-radius: 9px;
+            background: #070a0f;
+            border-width: 1px;
+            border-color: ely-nick-in.has-focus ? #5796dc : #ffffff22;
+            ely-nick-in := TextInput {
+                x: 10px;
+                width: parent.width - 20px;
+                height: 38px;
+                text <=> ModalState.ely-nickname;
+                color: #ffffff;
+                font-family: Theme.font-ui;
+                font-size: 13px;
+                vertical-alignment: center;
+                accepted => { ModalActions.submit-ely-auth(); }
+            }
+            if ModalState.ely-nickname == "" : Text {
+                x: 10px;
+                width: parent.width - 20px;
+                height: 38px;
+                text: I18n.enter-nickname;
+                color: #64748b;
+                font-family: Theme.font-ui;
+                font-size: 12.5px;
+                vertical-alignment: center;
+            }
+        }
+
+        if ModalState.ely-error != "" : Text {
+            text: ModalState.ely-error;
+            color: #f87171;
+            font-family: Theme.font-ui;
+            font-size: 11.5px;
+            wrap: word-wrap;
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            ObsidianButton {
+                width: 168px;
+                text: I18n.ely-open-site;
+                clicked => { ModalActions.open-ely-website(); }
+            }
+            ObsidianButton {
+                horizontal-stretch: 1;
+                primary: true;
+                text: ModalState.ely-busy ? "..." : I18n.ely-submit;
+                enabled: !ModalState.ely-busy;
+                clicked => { ModalActions.submit-ely-auth(); }
+            }
+        }
+    }
+}
+
+export component ExportInstanceModal inherits ModalShell {
+    dialog-width: 520px;
+    dialog-height: 370px;
+    backdrop-clicked => { InstancesActions.close-export-modal(); }
+
+    VerticalLayout {
+        padding: 20px;
+        spacing: 12px;
+
+        HorizontalLayout {
+            alignment: space-between;
+            VerticalLayout {
+                Text {
+                    text: I18n.export-modal-title + ": " + InstancesState.export-instance-name;
+                    color: #ffffff;
+                    font-family: Theme.font-ui;
+                    font-size: 16px;
+                    font-weight: 800;
+                }
+                Text {
+                    text: InstancesState.export-instance-loader + " " + InstancesState.export-instance-version;
+                    color: #38bdf8;
+                    font-family: Theme.font-ui;
+                    font-size: 11.5px;
+                }
+            }
+            ObsidianIconButton {
+                width: 32px;
+                height: 32px;
+                icon-source: @image-url("../../assets/svg/close.svg");
+                enabled: !InstancesState.export-busy;
+                clicked => { InstancesActions.close-export-modal(); }
+            }
+        }
+
+        Text {
+            text: I18n.export-format-label;
+            color: #94a3b8;
+            font-family: Theme.font-ui;
+            font-size: 12px;
+            font-weight: 700;
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            ObsidianButton {
+                horizontal-stretch: 1;
+                height: 36px;
+                text: "Modrinth (.mrpack)";
+                active: InstancesState.export-format == "mrpack";
+                clicked => { InstancesState.export-format = "mrpack"; }
+            }
+            ObsidianButton {
+                horizontal-stretch: 1;
+                height: 36px;
+                text: "Omega Pack (.omega)";
+                active: InstancesState.export-format == "omega";
+                clicked => { InstancesState.export-format = "omega"; }
+            }
+        }
+
+        Text {
+            text: InstancesState.export-format == "mrpack" ? I18n.export-mrpack-desc : I18n.export-omega-desc;
+            color: #94a3b8;
+            font-family: Theme.font-ui;
+            font-size: 11.5px;
+            wrap: word-wrap;
+        }
+
+        Text {
+            text: I18n.export-dir-label;
+            color: #94a3b8;
+            font-family: Theme.font-ui;
+            font-size: 12px;
+            font-weight: 700;
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            Rectangle {
+                horizontal-stretch: 1;
+                height: 36px;
+                border-radius: 9px;
+                background: #070a0f;
+                border-width: 1px;
+                border-color: #ffffff22;
+                TextInput {
+                    x: 10px;
+                    width: parent.width - 20px;
+                    height: 36px;
+                    text <=> InstancesState.export-folder;
+                    color: #ffffff;
+                    font-family: Theme.font-ui;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+            }
+            ObsidianButton {
+                width: 132px;
+                height: 36px;
+                text: I18n.choose-folder;
+                clicked => { InstancesActions.pick-export-folder(); }
+            }
+        }
+
+        Rectangle { vertical-stretch: 1; }
+
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            ObsidianButton {
+                width: 110px;
+                text: I18n.cancel;
+                enabled: !InstancesState.export-busy;
+                clicked => { InstancesActions.close-export-modal(); }
+            }
+            ObsidianButton {
+                width: 170px;
+                primary: true;
+                text: InstancesState.export-busy ? "..." : I18n.export-submit;
+                enabled: !InstancesState.export-busy && InstancesState.export-folder != "";
+                clicked => { InstancesActions.confirm-export(); }
+            }
+        }
+    }
+}
+
+export component CatalogDetailModal inherits ModalShell {
+    dialog-width: 760px;
+    dialog-height: 580px;
+    backdrop-clicked => { CatalogActions.close-details(); }
+
+    VerticalLayout {
+        padding: 20px;
+        spacing: 12px;
+
+        // Project Header
+        HorizontalLayout {
+            alignment: space-between;
+            spacing: 12px;
+
+            HorizontalLayout {
+                spacing: 12px;
+                horizontal-stretch: 1;
+
+                Rectangle {
+                    width: 48px;
+                    height: 48px;
+                    border-radius: 10px;
+                    background: #12151b;
+                    border-width: 1px;
+                    border-color: #ffffff20;
+                    clip: true;
+
+                    if CatalogState.detail-has-icon : Image {
+                        width: 100%;
+                        height: 100%;
+                        source: CatalogState.detail-icon;
+                        image-fit: cover;
+                    }
+                    if !CatalogState.detail-has-icon : Image {
+                        width: 24px;
+                        height: 24px;
+                        x: 12px;
+                        y: 12px;
+                        source: @image-url("../../assets/svg/puzzle.svg");
+                        colorize: #94a3b8;
+                    }
+                }
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 2px;
+                    Text {
+                        text: CatalogState.detail-title;
+                        color: #ffffff;
+                        font-family: Theme.font-ui;
+                        font-size: 16.5px;
+                        font-weight: 800;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: CatalogState.detail-source + " · " + CatalogState.detail-downloads
+                            + (CatalogState.detail-author != "" ? (" · " + CatalogState.detail-author) : "");
+                        color: #94a3b8;
+                        font-family: Theme.font-ui;
+                        font-size: 11.5px;
+                    }
+                }
+            }
+
+            ObsidianIconButton {
+                width: 32px;
+                height: 32px;
+                icon-source: @image-url("../../assets/svg/close.svg");
+                enabled: !CatalogState.detail-installing;
+                clicked => { CatalogActions.close-details(); }
+            }
+        }
+
+        if CatalogState.detail-loading : Rectangle {
+            vertical-stretch: 1;
+            VerticalLayout {
+                alignment: center;
+                spacing: 10px;
+                PixelSpinner {
+                    size: 28px;
+                    x: (parent.width - self.width) / 2;
+                }
+                Text {
+                    text: I18n.detail-loading;
+                    color: #94a3b8;
+                    font-family: Theme.font-ui;
+                    font-size: 13px;
+                    horizontal-alignment: center;
+                }
+            }
+        }
+
+        if !CatalogState.detail-loading : HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: 14px;
+
+            // Left: Description Box
+            Rectangle {
+                horizontal-stretch: 1;
+                border-radius: 10px;
+                background: #090c12;
+                border-width: 1px;
+                border-color: #ffffff16;
+
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 8px;
+                    Text {
+                        text: I18n.detail-description;
+                        color: #e6e8ec;
+                        font-family: Theme.font-ui;
+                        font-size: 12.5px;
+                        font-weight: 700;
+                    }
+                    ScrollView {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            spacing: 8px;
+                            if CatalogState.detail-desc != "" : Text {
+                                text: CatalogState.detail-desc;
+                                color: #cbd5e1;
+                                font-family: Theme.font-ui;
+                                font-size: 12px;
+                                font-weight: 600;
+                                wrap: word-wrap;
+                            }
+                            Text {
+                                text: CatalogState.detail-body;
+                                color: #94a3b8;
+                                font-family: Theme.font-ui;
+                                font-size: 11.5px;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Right: Specific Versions Picker List
+            Rectangle {
+                width: 340px;
+                border-radius: 10px;
+                background: #090c12;
+                border-width: 1px;
+                border-color: #ffffff16;
+
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 8px;
+                    Text {
+                        text: I18n.detail-versions + " (" + CatalogState.detail-versions.length + ")";
+                        color: #e6e8ec;
+                        font-family: Theme.font-ui;
+                        font-size: 12.5px;
+                        font-weight: 700;
+                    }
+                    ScrollView {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            spacing: 6px;
+                            if CatalogState.detail-versions.length == 0 : Text {
+                                text: I18n.detail-no-versions;
+                                color: #64748b;
+                                font-size: 12px;
+                            }
+                            for ver in CatalogState.detail-versions : Rectangle {
+                                height: 54px;
+                                border-radius: 8px;
+                                background: CatalogState.detail-selected-version-id == ver.id
+                                    ? #252e40
+                                    : (dv.has-hover ? #151b26 : #101520);
+                                border-width: 1px;
+                                border-color: CatalogState.detail-selected-version-id == ver.id
+                                    ? #38bdf8 : #ffffff14;
+
+                                VerticalLayout {
+                                    padding: 8px;
+                                    spacing: 2px;
+                                    HorizontalLayout {
+                                        alignment: space-between;
+                                        Text {
+                                            horizontal-stretch: 1;
+                                            text: ver.name;
+                                            color: #ffffff;
+                                            font-family: Theme.font-ui;
+                                            font-size: 12px;
+                                            font-weight: 700;
+                                            overflow: elide;
+                                        }
+                                        Text {
+                                            text: ver.version-type;
+                                            color: ver.version-type == "release" ? #34d399 : #fbbf24;
+                                            font-size: 10px;
+                                            font-weight: 700;
+                                        }
+                                    }
+                                    Text {
+                                        text: ver.game-versions + (ver.loaders != "" ? (" · " + ver.loaders) : "")
+                                            + (ver.published != "" ? (" · " + ver.published) : "");
+                                        color: #94a3b8;
+                                        font-family: Theme.font-ui;
+                                        font-size: 10.5px;
+                                        overflow: elide;
+                                    }
+                                }
+
+                                dv := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { CatalogActions.select-detail-version(ver.id); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Modal Footer
+        HorizontalLayout {
+            alignment: space-between;
+            Text {
+                text: I18n.cart-target + " " + HudState.active-instance-name + " (" + HudState.active-instance-loader + " " + HudState.active-instance-version + ")";
+                color: #94a3b8;
+                font-family: Theme.font-ui;
+                font-size: 11.5px;
+                vertical-alignment: center;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                ObsidianButton {
+                    width: 100px;
+                    text: I18n.close-btn;
+                    enabled: !CatalogState.detail-installing;
+                    clicked => { CatalogActions.close-details(); }
+                }
+                ObsidianButton {
+                    width: 190px;
+                    primary: true;
+                    text: CatalogState.detail-installing ? I18n.installing-dot : I18n.detail-install-ver;
+                    enabled: !CatalogState.detail-loading && !CatalogState.detail-installing && CatalogState.detail-selected-version-id != "";
+                    clicked => { CatalogActions.install-detail-version(); }
+                }
             }
         }
     }

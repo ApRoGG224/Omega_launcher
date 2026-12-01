@@ -1,7 +1,7 @@
 // Real Supabase Friends Screen: Live Presence, OMG-XXXXXX Search, Friend Requests, Invites & DM Chat.
 import { ScrollView } from "std-widgets.slint";
 import { Theme, I18n, HudState, HudActions } from "../globals.slint";
-import { ObsidianButton, PixelSpinner } from "../components.slint";
+import { ObsidianButton, ObsidianIconButton, PixelSpinner } from "../components.slint";
 
 export struct FriendRow {
     friendship-id: string,
@@ -100,7 +100,7 @@ export component FriendsScreenView inherits Rectangle {
                 horizontal-alignment: center;
             }
             Text {
-                text: "Войдите в аккаунт Omega, чтобы видеть друзей онлайн в реальном времени, приглашать на сервер и переписываться.";
+                text: I18n.friends-guard-desc;
                 color: #94a3b8;
                 font-family: Theme.font-ui;
                 font-size: 12.5px;
@@ -128,9 +128,9 @@ export component FriendsScreenView inherits Rectangle {
         if FriendsState.invite-visible : Rectangle {
             height: 52px;
             border-radius: 10px;
-            background: #9b5cff29;
+            background: #141c2c;
             border-width: 1px;
-            border-color: #9b5cffb0;
+            border-color: #38bdf866;
 
             HorizontalLayout {
                 padding-left: 14px;
@@ -139,7 +139,7 @@ export component FriendsScreenView inherits Rectangle {
 
                 Text {
                     horizontal-stretch: 1;
-                    text: FriendsState.invite-from-name + " приглашает на сервер " + FriendsState.invite-server-ip + " (" + FriendsState.invite-mc-version + ")";
+                    text: FriendsState.invite-from-name + " " + I18n.invite-verb + " " + FriendsState.invite-server-ip + " (" + FriendsState.invite-mc-version + ")";
                     color: #ffffff;
                     font-family: Theme.font-ui;
                     font-size: 13px;
@@ -148,18 +148,18 @@ export component FriendsScreenView inherits Rectangle {
                     overflow: elide;
                 }
                 ObsidianButton {
-                    width: 130px;
+                    width: 134px;
                     height: 32px;
                     y: 10px;
                     primary: true;
-                    text: "Присоединиться";
+                    text: I18n.join-btn;
                     clicked => { FriendsActions.accept-invite(); }
                 }
-                ObsidianButton {
+                ObsidianIconButton {
                     width: 32px;
                     height: 32px;
                     y: 10px;
-                    text: "✕";
+                    icon-source: @image-url("../../assets/svg/close.svg");
                     clicked => { FriendsActions.dismiss-invite(); }
                 }
             }
@@ -174,25 +174,25 @@ export component FriendsScreenView inherits Rectangle {
                 spacing: 8px;
                 ObsidianButton {
                     width: 112px;
-                    text: "Друзья (" + FriendsState.friends.length + ")";
+                    text: I18n.friends-tab-friends + " (" + FriendsState.friends.length + ")";
                     active: FriendsState.active-tab == "friends";
                     clicked => { FriendsActions.switch-tab("friends"); }
                 }
                 ObsidianButton {
-                    width: 120px;
-                    text: "Заявки (" + FriendsState.requests.length + ")";
+                    width: 124px;
+                    text: I18n.friends-tab-requests + " (" + FriendsState.requests.length + ")";
                     active: FriendsState.active-tab == "reqs";
                     clicked => { FriendsActions.switch-tab("reqs"); }
                 }
                 ObsidianButton {
                     width: 96px;
-                    text: "Чаты";
+                    text: I18n.friends-tab-chats;
                     active: FriendsState.active-tab == "chats";
                     clicked => { FriendsActions.switch-tab("chats"); }
                 }
                 ObsidianButton {
-                    width: 134px;
-                    text: "Найти игроков";
+                    width: 138px;
+                    text: I18n.find-players;
                     active: FriendsState.active-tab == "search";
                     clicked => { FriendsActions.switch-tab("search"); }
                 }
@@ -232,7 +232,7 @@ export component FriendsScreenView inherits Rectangle {
                             height: 13px;
                             y: 11.5px;
                             source: @image-url("../../assets/svg/copy.svg");
-                            colorize: #c4b5fd;
+                            colorize: #e6e8ec;
                         }
                     }
                     TouchArea {
@@ -243,7 +243,7 @@ export component FriendsScreenView inherits Rectangle {
 
                 ObsidianButton {
                     width: 98px;
-                    text: FriendsState.loading ? "..." : "Обновить";
+                    text: FriendsState.loading ? "..." : I18n.refresh-btn;
                     enabled: !FriendsState.loading;
                     clicked => { FriendsActions.refresh(); }
                 }
@@ -259,7 +259,7 @@ export component FriendsScreenView inherits Rectangle {
                 if FriendsState.friends.length == 0 : Rectangle {
                     height: 140px;
                     Text {
-                        text: "Пока нет друзей. Перейдите в 'Найти игроков' и введите код OMG-XXXXXX или ник!";
+                        text: I18n.friends-empty;
                         color: #94a3b8;
                         font-size: 13px;
                         horizontal-alignment: center;
@@ -272,7 +272,7 @@ export component FriendsScreenView inherits Rectangle {
                     border-radius: 12px;
                     background: #0d1117eb;
                     border-width: 1px;
-                    border-color: fr.status == "in_game" ? #9b5cff66 : (fr.status == "online" ? #22c55e44 : #ffffff18);
+                    border-color: fr.status == "in_game" ? #38bdf866 : (fr.status == "online" ? #22c55e44 : #ffffff14);
 
                     HorizontalLayout {
                         padding: 12px;
@@ -297,7 +297,7 @@ export component FriendsScreenView inherits Rectangle {
                                 border-radius: 5px;
                                 border-width: 1.5px;
                                 border-color: #0d1117;
-                                background: fr.status == "in_game" ? #9b5cff
+                                background: fr.status == "in_game" ? #38bdf8
                                           : (fr.status == "online" ? #22c55e : #64748b);
                             }
                         }
@@ -316,9 +316,9 @@ export component FriendsScreenView inherits Rectangle {
                             }
                             Text {
                                 text: fr.status == "in_game"
-                                    ? ("В игре: " + fr.mc-version + (fr.server-ip != "" ? (" · " + fr.server-ip) : ""))
-                                    : (fr.status == "online" ? "В сети (в меню)" : "Не в сети");
-                                color: fr.status == "in_game" ? #c4b5fd
+                                    ? (I18n.in-game-prefix + " " + fr.mc-version + (fr.server-ip != "" ? (" · " + fr.server-ip) : ""))
+                                    : (fr.status == "online" ? I18n.online-menu : I18n.offline-label);
+                                color: fr.status == "in_game" ? #38bdf8
                                      : (fr.status == "online" ? #34d399 : #64748b);
                                 font-family: Theme.font-ui;
                                 font-size: 11.5px;
@@ -332,29 +332,27 @@ export component FriendsScreenView inherits Rectangle {
                                 height: 34px;
                                 y: 6px;
                                 primary: true;
-                                text: "Присоединиться";
+                                text: I18n.join-btn;
                                 clicked => { FriendsActions.join-friend(idx); }
                             }
                             if fr.status != "offline" : ObsidianButton {
                                 width: 104px;
                                 height: 34px;
                                 y: 6px;
-                                text: "Пригласить";
+                                text: I18n.invite-btn;
                                 clicked => { FriendsActions.invite-friend(idx); }
                             }
                             ObsidianButton {
                                 width: 88px;
                                 height: 34px;
                                 y: 6px;
-                                text: "Написать";
+                                text: I18n.message-btn;
                                 clicked => { FriendsActions.open-chat-with(idx); }
                             }
-                            ObsidianButton {
-                                width: 34px;
-                                height: 34px;
+                            ObsidianIconButton {
                                 y: 6px;
                                 danger: true;
-                                text: "✕";
+                                icon-source: @image-url("../../assets/svg/trash.svg");
                                 clicked => { FriendsActions.remove-friend(idx); }
                             }
                         }
@@ -369,7 +367,7 @@ export component FriendsScreenView inherits Rectangle {
             VerticalLayout {
                 spacing: 8px;
                 if FriendsState.requests.length == 0 : Text {
-                    text: "Нет активных заявок в друзья.";
+                    text: I18n.no-requests;
                     color: #94a3b8;
                     font-size: 13px;
                     horizontal-alignment: center;
@@ -394,7 +392,7 @@ export component FriendsScreenView inherits Rectangle {
                                 font-weight: 700;
                             }
                             Text {
-                                text: req.incoming ? "Входящая заявка" : "Исходящая заявка (ожидание)";
+                                text: req.incoming ? I18n.incoming-req : I18n.outgoing-req;
                                 color: #94a3b8;
                                 font-size: 11px;
                             }
@@ -403,14 +401,14 @@ export component FriendsScreenView inherits Rectangle {
                             width: 96px;
                             height: 32px;
                             primary: true;
-                            text: "Принять";
+                            text: I18n.accept-btn;
                             clicked => { FriendsActions.accept-request(idx); }
                         }
                         ObsidianButton {
                             width: 96px;
                             height: 32px;
                             danger: true;
-                            text: req.incoming ? "Отклонить" : "Отменить";
+                            text: req.incoming ? I18n.decline-btn : I18n.cancel-req-btn;
                             clicked => { FriendsActions.decline-request(idx); }
                         }
                     }
@@ -438,7 +436,7 @@ export component FriendsScreenView inherits Rectangle {
                         for fr[idx] in FriendsState.friends : Rectangle {
                             height: 42px;
                             border-radius: 8px;
-                            background: FriendsState.active-chat-user-id == fr.user-id ? #9b5cff2e : #141a26;
+                            background: FriendsState.active-chat-user-id == fr.user-id ? #252e40 : #141a26;
                             HorizontalLayout {
                                 padding-left: 10px;
                                 padding-right: 10px;
@@ -473,8 +471,8 @@ export component FriendsScreenView inherits Rectangle {
 
                     Text {
                         text: FriendsState.active-chat-username != ""
-                            ? ("Чат с " + FriendsState.active-chat-username)
-                            : "Выберите друга для чата";
+                            ? (I18n.chat-with-prefix + " " + FriendsState.active-chat-username)
+                            : I18n.select-friend-chat;
                         color: #ffffff;
                         font-size: 14px;
                         font-weight: 800;
@@ -490,9 +488,9 @@ export component FriendsScreenView inherits Rectangle {
                                     width: Math.min(420px, mtxt.preferred-width + 24px);
                                     height: mtxt.preferred-height + 16px;
                                     border-radius: 10px;
-                                    background: msg.from-me ? #9b5cff38 : #182030;
+                                    background: msg.from-me ? #252e40 : #182030;
                                     border-width: 1px;
-                                    border-color: msg.from-me ? #9b5cff80 : #ffffff18;
+                                    border-color: msg.from-me ? #ffffff38 : #ffffff18;
                                     mtxt := Text {
                                         x: 12px;
                                         y: 8px;
@@ -532,7 +530,7 @@ export component FriendsScreenView inherits Rectangle {
                                 x: 10px;
                                 width: parent.width - 20px;
                                 height: 38px;
-                                text: "Написать сообщение...";
+                                text: I18n.msg-placeholder;
                                 color: #64748b;
                                 font-size: 12px;
                                 vertical-alignment: center;
@@ -542,7 +540,7 @@ export component FriendsScreenView inherits Rectangle {
                             width: 110px;
                             height: 38px;
                             primary: true;
-                            text: "Отправить";
+                            text: I18n.send-btn;
                             clicked => { FriendsActions.send-chat-message(FriendsState.chat-input); }
                         }
                     }
@@ -578,7 +576,7 @@ export component FriendsScreenView inherits Rectangle {
                         x: 10px;
                         width: parent.width - 20px;
                         height: 38px;
-                        text: "Введите ник или код друга (OMG-XXXXXX)...";
+                        text: I18n.search-player-ph;
                         color: #64748b;
                         font-size: 12.5px;
                         vertical-alignment: center;
@@ -588,7 +586,7 @@ export component FriendsScreenView inherits Rectangle {
                     width: 120px;
                     height: 38px;
                     primary: true;
-                    text: "Найти";
+                    text: I18n.search-btn;
                     clicked => { FriendsActions.search-users(FriendsState.search-query); }
                 }
             }
@@ -619,7 +617,7 @@ export component FriendsScreenView inherits Rectangle {
                                 height: 32px;
                                 primary: !u.already-sent;
                                 enabled: !u.already-sent;
-                                text: u.already-sent ? "Отправлено ✓" : "+ Добавить";
+                                text: u.already-sent ? I18n.sent-check : I18n.add-friend-plus;
                                 clicked => { FriendsActions.send-friend-request(idx); }
                             }
                         }

@@ -1,7 +1,8 @@
 // Async Game Launch, Live Console Filtering/Export, Playtime Recording, & 3-Mode Window Lifecycle.
 
 use omega_core::customization::LaunchWindowMode;
-use omega_core::launch::{launch_game, kill_minecraft, run_post_exit_command, LaunchOptions};
+use omega_core::i18n::{tr, Lang};
+use omega_core::launch::{kill_minecraft, launch_game, run_post_exit_command, LaunchOptions};
 use slint::{ComponentHandle, ModelRc, VecModel};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,9 +12,10 @@ use std::time::{Duration, Instant};
 use crate::bridge_instances::refresh_instances_list;
 use crate::bridge_social::SocialRuntime;
 use crate::state::{
-    copy_to_clipboard, load_or_init_settings, save_file_native, show_toast, sync_launch_state,
+    active_lang, copy_to_clipboard, load_or_init_settings, prepare_wallpaper_images,
+    rgba_to_slint_image, save_file_native, show_toast, sync_launch_state,
 };
-use crate::{ConsoleActions, ConsoleLogLine, ConsoleState, HudActions, MainWindow};
+use crate::{ConsoleActions, ConsoleLogLine, ConsoleState, HudActions, HudState, MainWindow};
 
 pub struct ConsoleStore {
     pub lines: StdMutex<Vec<ConsoleLogLine>>,
@@ -148,6 +150,7 @@ pub fn wire_launch_and_console(
     {
         let ui_w = ui.as_weak();
         let con_c = console.clone();
+        let dir_c = data_dir.clone();
         c_acts.on_copy_logs(move || {
             let text: String = con_c
                 .lines
@@ -159,7 +162,12 @@ pub fn wire_launch_and_console(
                 .join("\n");
             if let Some(w) = ui_w.upgrade() {
                 if copy_to_clipboard(&text) {
-                    show_toast(&w, "Логи скопированы в буфер обмена", false);
+                    let lang = active_lang(&dir_c);
+                    show_toast(
+                        &w,
+                        tr(lang, "Логи скопійовано в буфер обміну", "Логи скопированы в буфер обмена", "Logs copied to clipboard"),
+                        false,
+                    );
                 }
             }
         });
@@ -167,6 +175,7 @@ pub fn wire_launch_and_console(
     {
         let ui_w = ui.as_weak();
         let con_c = console.clone();
+        let dir_c = data_dir.clone();
         c_acts.on_export_logs(move || {
             let text: String = con_c
                 .lines
@@ -177,9 +186,12 @@ pub fn wire_launch_and_console(
                 .collect::<Vec<_>>()
                 .join("\n");
             let ui_inner = ui_w.clone();
+            let dir_u = dir_c.clone();
             tokio::spawn(async move {
-                if let Some(path) = tokio::task::spawn_blocking(|| {
-                    save_file_native("Экспорт логов Minecraft", "omega-latest.log")
+                let lang = active_lang(&dir_u);
+                let dlg_title = tr(lang, "Експорт логів Minecraft", "Экспорт логов Minecraft", "Export Minecraft logs");
+                if let Some(path) = tokio::task::spawn_blocking(move || {
+                    save_file_native(dlg_title, "omega-latest.log")
                 })
                 .await
                 .ok()
@@ -188,7 +200,13 @@ pub fn wire_launch_and_console(
                     let _ = std::fs::write(&path, text);
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(w) = ui_inner.upgrade() {
-                            show_toast(&w, format!("Сохранено в {}", path.display()), false);
+                            let p = path.display();
+                            let msg = match lang {
+                                Lang::Uk => format!("Збережено в {p}"),
+                                Lang::En => format!("Saved to {p}"),
+                                Lang::Ru => format!("Сохранено в {p}"),
+                            };
+                            show_toast(&w, msg, false);
                         }
                     });
                 }
@@ -295,65 +313,13 @@ pub fn wire_launch_and_console(
                 let _ = omega_core::auth::try_refresh_cached_token(&dir_u, Some(&log_cb)).await;
             }
 
-            let root = dir_u.join("minecraft");
-            let client = reqwest::Client::new();
-            let java_bin = if !settings.java_path.is_empty() {
-                settings.java_path.clone()
-            } else {
-                omega_core::java::ensure_java(&mc_ver, &root, Some(&log_cb))
-                    .await
-                    .unwrap_or_else(|_| "java".to_string())
-            };
-
-            let target_version = if loader.eq_ignore_ascii_case("Vanilla") {
-                match omega_core::installer::ensure_vanilla(&client, &mc_ver, &root, Some(&log_cb))
-                    .await
-                {
-                    Ok(_) => mc_ver.clone(),
-                    Err(e) => {
-                        lf_u.store(false, Ordering::SeqCst);
-                        let ui_e = ui_async.clone();
-                        let _ = slint::invoke_from_event_loop(move || {
-                            if let Some(win) = ui_e.upgrade() {
-                                sync_launch_state(&win, "idle", false);
-                                show_toast(&win, format!("Ошибка подготовки: {e}"), true);
-                            }
-                        });
-                        return;
-                    }
-                }
-            } else {
-                match omega_core::installer::install_loader(
-                    &mc_ver,
-                    &loader,
-                    &root,
-                    &java_bin,
-                    Some(&log_cb),
-                )
-                .await
-                {
-                    Ok(v) => v,
-                    Err(e) => {
-                        lf_u.store(false, Ordering::SeqCst);
-                        let ui_e = ui_async.clone();
-                        let _ = slint::invoke_from_event_loop(move || {
-                            if let Some(win) = ui_e.upgrade() {
-                                sync_launch_state(&win, "idle", false);
-                                show_toast(&win, format!("Ошибка установки {loader}: {e}"), true);
-                            }
-                        });
-                        return;
-                    }
-                }
-            };
-
             if ct_u.load(Ordering::SeqCst) {
                 lf_u.store(false, Ordering::SeqCst);
                 return;
             }
 
             let mut opts = LaunchOptions::basic(
-                target_version,
+                mc_ver.clone(),
                 inst_id.clone(),
                 settings.active_account_name.clone(),
                 settings.ram_mb,
@@ -394,6 +360,11 @@ pub fn wire_launch_and_console(
                             sync_launch_state(&win, "running", true);
                             win.global::<ConsoleState>().set_game_pid(pid as i32);
                             if hide_win {
+                                // Free large decoded wallpaper & stage sprites while hibernating to keep background RAM minimal
+                                let hud = win.global::<HudState>();
+                                hud.set_bg_image(slint::Image::default());
+                                hud.set_bg_blurred_image(slint::Image::default());
+                                hud.set_stage_char_image(slint::Image::default());
                                 let _ = win.window().hide();
                             }
                         }
@@ -491,6 +462,7 @@ pub fn wire_launch_and_console(
                         .unwrap_or(0);
 
                     let ui_exit = ui_async;
+                    let bg_idx_restore = settings.bg_index;
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(win) = ui_exit.upgrade() {
                             sync_launch_state(&win, "idle", false);
@@ -498,10 +470,29 @@ pub fn wire_launch_and_console(
                             refresh_instances_list(&win, &dir_u);
                             con_u.push(
                                 &win,
-                                &format!("[launcher/INFO] Minecraft завершился (код {exit_code})."),
+                                &format!("[launcher/INFO] Minecraft exited (code {exit_code})."),
                             );
                             if hide_win {
                                 let _ = win.window().show();
+                                let ui_bg = win.as_weak();
+                                tokio::spawn(async move {
+                                    if let Ok(Some((sharp, blurred))) =
+                                        tokio::task::spawn_blocking(move || {
+                                            prepare_wallpaper_images(bg_idx_restore)
+                                        })
+                                        .await
+                                    {
+                                        let _ = slint::invoke_from_event_loop(move || {
+                                            if let Some(w) = ui_bg.upgrade() {
+                                                let hud = w.global::<HudState>();
+                                                hud.set_bg_image(rgba_to_slint_image(&sharp));
+                                                hud.set_bg_blurred_image(rgba_to_slint_image(
+                                                    &blurred,
+                                                ));
+                                            }
+                                        });
+                                    }
+                                });
                             }
                         }
                     });
@@ -509,11 +500,17 @@ pub fn wire_launch_and_console(
                 Err(e) => {
                     lf_u.store(false, Ordering::SeqCst);
                     let ui_e = ui_async;
+                    let dir_err = dir_u;
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(win) = ui_e.upgrade() {
                             sync_launch_state(&win, "idle", false);
-                            con_u.push(&win, &format!("[launcher/ERROR] Ошибка запуска: {e}"));
-                            show_toast(&win, format!("Ошибка запуска: {e}"), true);
+                            con_u.push(&win, &format!("[launcher/ERROR] Launch failed: {e}"));
+                            let msg = match active_lang(&dir_err) {
+                                Lang::Uk => format!("Помилка запуску: {e}"),
+                                Lang::En => format!("Launch error: {e}"),
+                                Lang::Ru => format!("Ошибка запуска: {e}"),
+                            };
+                            show_toast(&win, msg, true);
                         }
                     });
                 }
