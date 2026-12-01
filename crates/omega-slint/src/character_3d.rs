@@ -369,6 +369,108 @@ impl SoftRasterizer {
         }
     }
 
+    /// Renders a continuous 2-segment skinned limb (top, shared joint ring at bend/2, bottom at bend)
+    /// so bent knees and elbows stay watertight with zero gaps.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_mc_skinned_limb(
+        &mut self,
+        root_xf: Mat4,
+        img: &RgbaImage,
+        sx: f32,
+        sy: f32,
+        sz: f32,
+        bend: f32,
+        u: f32,
+        v: f32,
+        uw: f32,
+        uh: f32,
+        ud: f32,
+        double_sided: bool,
+    ) {
+        let hx = sx * 0.5;
+        let hz = sz * 0.5;
+        let pad_y = (sy - uh) * 0.5;
+        let top_y = pad_y;
+        let joint_y = -uh * 0.5;
+        let bot_y = joint_y - pad_y;
+
+        let mid_xf = root_xf
+            .mul(Mat4::translation(0.0, joint_y, 0.0))
+            .mul(Mat4::rot_x(bend * 0.5));
+        let bot_xf = root_xf
+            .mul(Mat4::translation(0.0, joint_y, 0.0))
+            .mul(Mat4::rot_x(bend));
+
+        let ring = |xf: Mat4, y: f32| -> [Vec3; 4] {
+            [
+                xf.transform_point(Vec3::new(-hx, y, hz)),  // 0 FL
+                xf.transform_point(Vec3::new(hx, y, hz)),   // 1 FR
+                xf.transform_point(Vec3::new(hx, y, -hz)),  // 2 BR
+                xf.transform_point(Vec3::new(-hx, y, -hz)), // 3 BL
+            ]
+        };
+
+        let top = ring(root_xf, top_y);
+        let mid = ring(mid_xf, 0.0);
+        let bot = ring(bot_xf, bot_y);
+
+        let st = v + ud;
+        let smid = st + uh * 0.5;
+        let sbot = st + uh;
+
+        // (left_col, right_col, u0, u1) ordered so (p3 - p0) x (p1 - p0) points outward
+        let side_specs = [
+            (0usize, 1usize, u + ud, u + ud + uw),                     // Front (+Z)
+            (2usize, 3usize, u + ud + uw + ud, u + ud + uw * 2.0 + ud), // Back (-Z)
+            (3usize, 0usize, u, u + ud),                               // Left (-X)
+            (1usize, 2usize, u + ud + uw, u + ud + uw + ud),           // Right (+X)
+        ];
+
+        for &(a, b, u0, u1) in &side_specs {
+            self.draw_quad_camera(
+                top[a],
+                top[b],
+                mid[b],
+                mid[a],
+                FaceFill::Texture { img, u0, v0: st, u1, v1: smid, flip_x: false },
+                double_sided,
+            );
+            self.draw_quad_camera(
+                mid[a],
+                mid[b],
+                bot[b],
+                bot[a],
+                FaceFill::Texture { img, u0, v0: smid, u1, v1: sbot, flip_x: false },
+                double_sided,
+            );
+        }
+
+        // Top (+Y) & Bottom (-Y) caps
+        self.draw_quad_camera(
+            top[3],
+            top[2],
+            top[1],
+            top[0],
+            FaceFill::Texture { img, u0: u + ud, v0: v, u1: u + ud + uw, v1: v + ud, flip_x: false },
+            double_sided,
+        );
+        self.draw_quad_camera(
+            bot[0],
+            bot[1],
+            bot[2],
+            bot[3],
+            FaceFill::Texture {
+                img,
+                u0: u + ud + uw,
+                v0: v,
+                u1: u + ud + uw * 2.0,
+                v1: v + ud,
+                flip_x: false,
+            },
+            double_sided,
+        );
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn draw_mc_box(
         &mut self,
@@ -387,50 +489,6 @@ impl SoftRasterizer {
         ud: f32,
         double_sided: bool,
     ) {
-        self.draw_mc_box_part(
-            view_xf,
-            img,
-            cx,
-            cy,
-            cz,
-            sx,
-            sy,
-            sz,
-            u,
-            v,
-            uw,
-            uh,
-            ud,
-            0.0,
-            uh,
-            true,
-            true,
-            double_sided,
-        );
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn draw_mc_box_part(
-        &mut self,
-        view_xf: Mat4,
-        img: &RgbaImage,
-        cx: f32,
-        cy: f32,
-        cz: f32,
-        sx: f32,
-        sy: f32,
-        sz: f32,
-        u: f32,
-        v: f32,
-        uw: f32,
-        _uh: f32,
-        ud: f32,
-        v_sub_top: f32,
-        v_sub_bot: f32,
-        draw_top: bool,
-        draw_bot: bool,
-        double_sided: bool,
-    ) {
         let hx = sx * 0.5;
         let hy = sy * 0.5;
         let hz = sz * 0.5;
@@ -445,104 +503,24 @@ impl SoftRasterizer {
             view_xf.transform_point(Vec3::new(cx - hx, cy + hy, cz - hz)),
         ];
 
-        let st = v + ud + v_sub_top;
-        let sb = v + ud + v_sub_bot;
+        let st = v + ud;
+        let sb = st + uh;
 
-        // Front (+Z)
-        self.draw_quad_camera(
-            verts[3],
-            verts[2],
-            verts[1],
-            verts[0],
-            FaceFill::Texture {
-                img,
-                u0: u + ud,
-                v0: st,
-                u1: u + ud + uw,
-                v1: sb,
-                flip_x: false,
-            },
-            double_sided,
-        );
-        // Back (-Z)
-        self.draw_quad_camera(
-            verts[6],
-            verts[7],
-            verts[4],
-            verts[5],
-            FaceFill::Texture {
-                img,
-                u0: u + ud + uw + ud,
-                v0: st,
-                u1: u + ud + uw + ud + uw,
-                v1: sb,
-                flip_x: false,
-            },
-            double_sided,
-        );
-        // Left (-X)
-        self.draw_quad_camera(
-            verts[7],
-            verts[3],
-            verts[0],
-            verts[4],
-            FaceFill::Texture {
-                img,
-                u0: u,
-                v0: st,
-                u1: u + ud,
-                v1: sb,
-                flip_x: false,
-            },
-            double_sided,
-        );
-        // Right (+X)
-        self.draw_quad_camera(
-            verts[2],
-            verts[6],
-            verts[5],
-            verts[1],
-            FaceFill::Texture {
-                img,
-                u0: u + ud + uw,
-                v0: st,
-                u1: u + ud + uw + ud,
-                v1: sb,
-                flip_x: false,
-            },
-            double_sided,
-        );
-        if draw_top {
+        let faces = [
+            (3, 2, 1, 0, u + ud, st, u + ud + uw, sb),                           // Front (+Z)
+            (6, 7, 4, 5, u + ud + uw + ud, st, u + ud + uw + ud + uw, sb),       // Back (-Z)
+            (7, 3, 0, 4, u, st, u + ud, sb),                                     // Left (-X)
+            (2, 6, 5, 1, u + ud + uw, st, u + ud + uw + ud, sb),                 // Right (+X)
+            (7, 6, 2, 3, u + ud, v, u + ud + uw, v + ud),                        // Top (+Y)
+            (0, 1, 5, 4, u + ud + uw, v, u + ud + uw * 2.0, v + ud),             // Bottom (-Y)
+        ];
+        for (a, b, c, d, u0, v0, u1, v1) in faces {
             self.draw_quad_camera(
-                verts[7],
-                verts[6],
-                verts[2],
-                verts[3],
-                FaceFill::Texture {
-                    img,
-                    u0: u + ud,
-                    v0: v,
-                    u1: u + ud + uw,
-                    v1: v + ud,
-                    flip_x: false,
-                },
-                double_sided,
-            );
-        }
-        if draw_bot {
-            self.draw_quad_camera(
-                verts[0],
-                verts[1],
-                verts[5],
-                verts[4],
-                FaceFill::Texture {
-                    img,
-                    u0: u + ud + uw,
-                    v0: v,
-                    u1: u + ud + uw * 2.0,
-                    v1: v + ud,
-                    flip_x: false,
-                },
+                verts[a],
+                verts[b],
+                verts[c],
+                verts[d],
+                FaceFill::Texture { img, u0, v0, u1, v1, flip_x: false },
                 double_sided,
             );
         }
@@ -683,23 +661,12 @@ pub fn render_player_into(
         .mul(Mat4::rot_z(pose.l_arm_z))
         .mul(Mat4::rot_x(pose.l_arm_x))
         .mul(Mat4::translation(0.0, 1.0, 0.0));
-    r.draw_mc_box_part(
-        l_arm_root, skin, 0.0, -3.0, 0.0, arm_w, 6.0, 4.0, l_arm_u, l_arm_v, arm_w, 12.0, 4.0, 0.0, 6.0, true, false, false,
+    r.draw_mc_skinned_limb(
+        l_arm_root, skin, arm_w, 12.0, 4.0, -pose.l_elbow.abs(), l_arm_u, l_arm_v, arm_w, 12.0, 4.0, false,
     );
     if modern {
-        r.draw_mc_box_part(
-            l_arm_root, skin, 0.0, -3.0, 0.0, arm_w + 0.5, 6.2, 4.5, 48.0, 48.0, arm_w, 12.0, 4.0, 0.0, 6.0, true, false, true,
-        );
-    }
-    let l_forearm = l_arm_root
-        .mul(Mat4::translation(0.0, -6.0, 0.0))
-        .mul(Mat4::rot_x(-pose.l_elbow.abs()));
-    r.draw_mc_box_part(
-        l_forearm, skin, 0.0, -3.0, 0.0, arm_w, 6.0, 4.0, l_arm_u, l_arm_v, arm_w, 12.0, 4.0, 6.0, 12.0, false, true, false,
-    );
-    if modern {
-        r.draw_mc_box_part(
-            l_forearm, skin, 0.0, -3.0, 0.0, arm_w + 0.5, 6.2, 4.5, 48.0, 48.0, arm_w, 12.0, 4.0, 6.0, 12.0, false, true, true,
+        r.draw_mc_skinned_limb(
+            l_arm_root, skin, arm_w + 0.5, 12.4, 4.5, -pose.l_elbow.abs(), 48.0, 48.0, arm_w, 12.0, 4.0, true,
         );
     }
 
@@ -709,23 +676,12 @@ pub fn render_player_into(
         .mul(Mat4::rot_z(pose.r_arm_z))
         .mul(Mat4::rot_x(pose.r_arm_x))
         .mul(Mat4::translation(0.0, 1.0, 0.0));
-    r.draw_mc_box_part(
-        r_arm_root, skin, 0.0, -3.0, 0.0, arm_w, 6.0, 4.0, 40.0, 16.0, arm_w, 12.0, 4.0, 0.0, 6.0, true, false, false,
+    r.draw_mc_skinned_limb(
+        r_arm_root, skin, arm_w, 12.0, 4.0, -pose.r_elbow.abs(), 40.0, 16.0, arm_w, 12.0, 4.0, false,
     );
     if modern {
-        r.draw_mc_box_part(
-            r_arm_root, skin, 0.0, -3.0, 0.0, arm_w + 0.5, 6.2, 4.5, 40.0, 32.0, arm_w, 12.0, 4.0, 0.0, 6.0, true, false, true,
-        );
-    }
-    let r_forearm = r_arm_root
-        .mul(Mat4::translation(0.0, -6.0, 0.0))
-        .mul(Mat4::rot_x(-pose.r_elbow.abs()));
-    r.draw_mc_box_part(
-        r_forearm, skin, 0.0, -3.0, 0.0, arm_w, 6.0, 4.0, 40.0, 16.0, arm_w, 12.0, 4.0, 6.0, 12.0, false, true, false,
-    );
-    if modern {
-        r.draw_mc_box_part(
-            r_forearm, skin, 0.0, -3.0, 0.0, arm_w + 0.5, 6.2, 4.5, 40.0, 32.0, arm_w, 12.0, 4.0, 6.0, 12.0, false, true, true,
+        r.draw_mc_skinned_limb(
+            r_arm_root, skin, arm_w + 0.5, 12.4, 4.5, -pose.r_elbow.abs(), 40.0, 32.0, arm_w, 12.0, 4.0, true,
         );
     }
 
@@ -736,23 +692,12 @@ pub fn render_player_into(
         .mul(Mat4::translation(2.0, 12.0, 0.0))
         .mul(Mat4::rot_z(pose.l_leg_z))
         .mul(Mat4::rot_x(pose.l_leg_x));
-    r.draw_mc_box_part(
-        l_leg_root, skin, 0.0, -3.0, 0.0, 4.0, 6.0, 4.0, l_leg_u, l_leg_v, 4.0, 12.0, 4.0, 0.0, 6.0, true, false, false,
+    r.draw_mc_skinned_limb(
+        l_leg_root, skin, 4.0, 12.0, 4.0, pose.l_knee.abs(), l_leg_u, l_leg_v, 4.0, 12.0, 4.0, false,
     );
     if modern {
-        r.draw_mc_box_part(
-            l_leg_root, skin, 0.0, -3.0, 0.0, 4.4, 6.2, 4.4, 0.0, 48.0, 4.0, 12.0, 4.0, 0.0, 6.0, true, false, true,
-        );
-    }
-    let l_shin = l_leg_root
-        .mul(Mat4::translation(0.0, -6.0, 0.0))
-        .mul(Mat4::rot_x(pose.l_knee.abs()));
-    r.draw_mc_box_part(
-        l_shin, skin, 0.0, -3.0, 0.0, 4.0, 6.0, 4.0, l_leg_u, l_leg_v, 4.0, 12.0, 4.0, 6.0, 12.0, false, true, false,
-    );
-    if modern {
-        r.draw_mc_box_part(
-            l_shin, skin, 0.0, -3.0, 0.0, 4.4, 6.2, 4.4, 0.0, 48.0, 4.0, 12.0, 4.0, 6.0, 12.0, false, true, true,
+        r.draw_mc_skinned_limb(
+            l_leg_root, skin, 4.4, 12.4, 4.4, pose.l_knee.abs(), 0.0, 48.0, 4.0, 12.0, 4.0, true,
         );
     }
 
@@ -761,23 +706,12 @@ pub fn render_player_into(
         .mul(Mat4::translation(-2.0, 12.0, 0.0))
         .mul(Mat4::rot_z(pose.r_leg_z))
         .mul(Mat4::rot_x(pose.r_leg_x));
-    r.draw_mc_box_part(
-        r_leg_root, skin, 0.0, -3.0, 0.0, 4.0, 6.0, 4.0, 0.0, 16.0, 4.0, 12.0, 4.0, 0.0, 6.0, true, false, false,
+    r.draw_mc_skinned_limb(
+        r_leg_root, skin, 4.0, 12.0, 4.0, pose.r_knee.abs(), 0.0, 16.0, 4.0, 12.0, 4.0, false,
     );
     if modern {
-        r.draw_mc_box_part(
-            r_leg_root, skin, 0.0, -3.0, 0.0, 4.4, 6.2, 4.4, 0.0, 32.0, 4.0, 12.0, 4.0, 0.0, 6.0, true, false, true,
-        );
-    }
-    let r_shin = r_leg_root
-        .mul(Mat4::translation(0.0, -6.0, 0.0))
-        .mul(Mat4::rot_x(pose.r_knee.abs()));
-    r.draw_mc_box_part(
-        r_shin, skin, 0.0, -3.0, 0.0, 4.0, 6.0, 4.0, 0.0, 16.0, 4.0, 12.0, 4.0, 6.0, 12.0, false, true, false,
-    );
-    if modern {
-        r.draw_mc_box_part(
-            r_shin, skin, 0.0, -3.0, 0.0, 4.4, 6.2, 4.4, 0.0, 32.0, 4.0, 12.0, 4.0, 6.0, 12.0, false, true, true,
+        r.draw_mc_skinned_limb(
+            r_leg_root, skin, 4.4, 12.4, 4.4, pose.r_knee.abs(), 0.0, 32.0, 4.0, 12.0, 4.0, true,
         );
     }
 
@@ -1714,5 +1648,26 @@ mod tests {
         // Gold crown pixels must be visible near the top of the head
         let has_gold = raw.chunks_exact(4).any(|px| px[3] > 200 && px[0] > 170 && px[1] > 120 && px[2] < 60);
         assert!(has_gold, "Expected gold crown pixels to be rendered outward-facing");
+    }
+
+    #[test]
+    fn bent_knees_stay_watertight_without_horizontal_gap() {
+        let aprogg = image::load_from_memory(include_bytes!("../assets/skins/aprogg.png"))
+            .unwrap()
+            .to_rgba8();
+        let mut ch = StageCharacter::new(aprogg, false, None, false);
+        ch.pose.l_knee = 0.45;
+        ch.pose.r_knee = 0.45;
+        ch.pose.l_leg_x = 0.0;
+        ch.pose.r_leg_x = 0.0;
+
+        let raw = ch.render_sprite();
+        let w = StageCharacter::SPRITE_W as usize;
+        // Center of left leg x (~130 + 16 = ~146) along vertical knee region (y ~ 225..295) must be solid opaque
+        let leg_x = w / 2 + 16;
+        let opaque_rows = (225..295)
+            .filter(|&y| raw[(y * w + leg_x) * 4 + 3] > 200)
+            .count();
+        assert!(opaque_rows >= 65, "Expected continuous leg pixels across knee, got {opaque_rows}");
     }
 }
