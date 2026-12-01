@@ -171,27 +171,27 @@ export component FriendsScreenView inherits Rectangle {
             spacing: 10px;
 
             HorizontalLayout {
-                spacing: 8px;
+                spacing: 6px;
                 ObsidianButton {
-                    width: 112px;
+                    width: 102px;
                     text: I18n.friends-tab-friends + " (" + FriendsState.friends.length + ")";
                     active: FriendsState.active-tab == "friends";
                     clicked => { FriendsActions.switch-tab("friends"); }
                 }
                 ObsidianButton {
-                    width: 124px;
+                    width: 112px;
                     text: I18n.friends-tab-requests + " (" + FriendsState.requests.length + ")";
                     active: FriendsState.active-tab == "reqs";
                     clicked => { FriendsActions.switch-tab("reqs"); }
                 }
                 ObsidianButton {
-                    width: 96px;
+                    width: 84px;
                     text: I18n.friends-tab-chats;
                     active: FriendsState.active-tab == "chats";
                     clicked => { FriendsActions.switch-tab("chats"); }
                 }
                 ObsidianButton {
-                    width: 138px;
+                    width: 126px;
                     text: I18n.find-players;
                     active: FriendsState.active-tab == "search";
                     clicked => { FriendsActions.switch-tab("search"); }

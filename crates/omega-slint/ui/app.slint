@@ -61,11 +61,11 @@ export {
 export component MainWindow inherits Window {
     title: "Omega Launcher";
     icon: @image-url("../../../src-tauri/icons/128x128.png");
-    min-width: 1040px;
-    min-height: 680px;
-    preferred-width: 1140px;
-    preferred-height: 730px;
-    background: #06080d;
+    min-width: 820px;
+    min-height: 520px;
+    preferred-width: 960px;
+    preferred-height: 590px;
+    background: #06090f;
     default-font-family: Theme.font-ui;
 
     in-out property <string> active-screen: "home";
@@ -115,51 +115,48 @@ export component MainWindow inherits Window {
             return reject;
         }
 
-    // Layer 0: Atmosphere Background (Sharp Wallpaper + Pre-Blurred Screen Backdrop + Matte Scrim)
-    Image {
+    // Layer 0: Atmosphere Background (Only mounted and visible on Home screen)
+    if root.active-screen == "home" : Rectangle {
         width: 100%;
         height: 100%;
-        source: HudState.bg-image;
-        image-fit: cover;
+        background: transparent;
+
+        Image {
+            width: 100%;
+            height: 100%;
+            source: HudState.bg-image;
+            image-fit: cover;
+        }
+
+        // Matte edge framing gradients matching layer0-atmosphere.css
+        Rectangle {
+            width: 100%;
+            height: 220px;
+            y: 0px;
+            background: @linear-gradient(180deg, #06090fd9 0%, #06090f8c 35%, #06090f26 70%, transparent 100%);
+        }
+
+        Rectangle {
+            width: 100%;
+            height: 250px;
+            y: parent.height - self.height;
+            background: @linear-gradient(0deg, #04060bef 0%, #04060ba6 40%, #04060b33 72%, transparent 100%);
+        }
+
+        // Custom background color tint (MenuCustomizerModal)
+        if HudState.bg-tint-alpha > 0.01 : Rectangle {
+            width: 100%;
+            height: 100%;
+            background: HudState.bg-tint-color;
+            opacity: HudState.bg-tint-alpha;
+        }
     }
 
-    // Matte edge framing gradients matching layer0-atmosphere.css
-    Rectangle {
-        width: 100%;
-        height: 220px;
-        y: 0px;
-        background: @linear-gradient(180deg, #06090fd9 0%, #06090f8c 35%, #06090f26 70%, transparent 100%);
-    }
-
-    Rectangle {
-        width: 100%;
-        height: 250px;
-        y: parent.height - self.height;
-        background: @linear-gradient(0deg, #04060bef 0%, #04060ba6 40%, #04060b33 72%, transparent 100%);
-    }
-
-    // Custom background color tint (MenuCustomizerModal)
-    if HudState.bg-tint-alpha > 0.01 : Rectangle {
-        width: 100%;
-        height: 100%;
-        background: HudState.bg-tint-color;
-        opacity: HudState.bg-tint-alpha;
-    }
-
-    // Pre-blurred dark backdrop smoothly fading in on non-home sub-screens
-    Image {
-        width: 100%;
-        height: 100%;
-        source: HudState.bg-blurred-image;
-        image-fit: cover;
-        opacity: root.active-screen == "home" ? 0.0 : 0.94;
-        animate opacity { duration: 180ms; }
-    }
-
+    // Solid matte obsidian backdrop on non-home screens (hides Home wallpaper & 3D stage completely)
     if root.active-screen != "home" : Rectangle {
         width: 100%;
         height: 100%;
-        background: #080b1170;
+        background: #06090f;
     }
 
     // Layer 1: Interactive 3D Stage (Tight-Sprite Character + Ground Contact Shadow + Grab/Punch TouchArea)
@@ -288,18 +285,18 @@ export component MainWindow inherits Window {
         visible: !root.any-modal-open;
     }
 
-    // Left Flank: GitHub Button
+    // Left Flank: GitHub Button (aligned with TopBar center, home screen only like origin/master)
     GitHubButton {
-        x: 24px;
-        y: 19px;
-        visible: !root.any-modal-open;
+        x: 18px;
+        y: 18px;
+        visible: !root.any-modal-open && root.active-screen == "home";
     }
 
-    // Right Flank: Sound Mute Button
+    // Right Flank: Sound Mute Button (aligned with TopBar center, home screen only like origin/master)
     SoundButton {
-        x: root.width - 24px - self.width;
-        y: 19px;
-        visible: !root.any-modal-open;
+        x: root.width - 18px - self.width;
+        y: 18px;
+        visible: !root.any-modal-open && root.active-screen == "home";
     }
 
     // Click-outside overlay + Floating Account Popover Dropdown (unclipped over all layers)

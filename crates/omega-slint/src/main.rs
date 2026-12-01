@@ -304,4 +304,123 @@ mod tests {
         drop(listener);
         let _ = std::fs::remove_file(&sock);
     }
+
+    #[test]
+    #[ignore]
+    fn visual_snapshot_verify_ui_states() {
+        std::env::set_var("SLINT_BACKEND", "winit-software");
+        let ui = MainWindow::new().expect("create MainWindow");
+        let out_dir = std::env::temp_dir().join("omega_slint_snapshots");
+        let _ = std::fs::create_dir_all(&out_dir);
+
+        // Populate mock catalog items so Modrinth view + Loader dropdown renders realistically
+        let mock_cards: Vec<CatalogCardEntry> = (0..6)
+            .map(|i| CatalogCardEntry {
+                id: format!("mod_{i}").into(),
+                slug: format!("mod-{i}").into(),
+                title: format!("Sodium Optimization #{i}").into(),
+                author: "jellysquid3".into(),
+                desc: "Modern rendering engine and client-side optimization mod for Minecraft.".into(),
+                downloads_formatted: "42.5M".into(),
+                source: "Modrinth".into(),
+                project_type: "mods".into(),
+                loader_1: "fabric".into(),
+                loader_2: "neoforge".into(),
+                loader_more: "".into(),
+                icon_image: Default::default(),
+                ambient_backdrop: Default::default(),
+                has_icon: false,
+                installed: false,
+                in_cart: false,
+            })
+            .collect();
+        ui.global::<CatalogState>()
+            .set_items(slint::ModelRc::new(slint::VecModel::from(mock_cards)));
+
+        ui.show().expect("show MainWindow");
+
+        let ui_w = ui.as_weak();
+        let dir_c = out_dir.clone();
+        slint::Timer::single_shot(std::time::Duration::from_millis(120), move || {
+            if let Some(w) = ui_w.upgrade() {
+                let save = |name: &str| {
+                    if let Ok(buf) = w.window().take_snapshot() {
+                        let img = image::RgbaImage::from_raw(
+                            buf.width(),
+                            buf.height(),
+                            buf.as_bytes().to_vec(),
+                        );
+                        if let Some(rgba) = img {
+                            let _ = rgba.save(dir_c.join(name));
+                        }
+                    }
+                };
+
+                // 1) Modrinth screen + Loader dropdown open (checks opaque non-home backdrop + compact dropdown)
+                w.set_active_screen("modrinth".into());
+                w.global::<CatalogState>().set_loader_dropdown_open(true);
+                save("verify_modrinth_dropdown.png");
+                w.global::<CatalogState>().set_loader_dropdown_open(false);
+
+                // 2) Instances screen + Folder dropdown open
+                w.set_active_screen("instances".into());
+                w.global::<InstancesState>().set_folder_dropdown_open(true);
+                save("verify_instances_dropdown.png");
+                w.global::<InstancesState>().set_folder_dropdown_open(false);
+
+                // 3) Home screen + Account dropdown open
+                w.set_active_screen("home".into());
+                w.global::<HudState>().set_account_dropdown_open(true);
+                save("verify_account_dropdown.png");
+                w.global::<HudState>().set_account_dropdown_open(false);
+
+                // 4) Home screen + GitHub tooltip hover
+                w.window().dispatch_event(slint::platform::WindowEvent::PointerMoved {
+                    position: slint::LogicalPosition::new(37.0, 37.0),
+                });
+                let w2 = w.as_weak();
+                let dir2 = dir_c.clone();
+                slint::Timer::single_shot(std::time::Duration::from_millis(160), move || {
+                    if let Some(w_inner) = w2.upgrade() {
+                        if let Ok(buf) = w_inner.window().take_snapshot() {
+                            if let Some(rgba) = image::RgbaImage::from_raw(
+                                buf.width(),
+                                buf.height(),
+                                buf.as_bytes().to_vec(),
+                            ) {
+                                let _ = rgba.save(dir2.join("verify_tooltip_github.png"));
+                            }
+                        }
+                        // 5) Hover TopBar nav button ("Servers" around x=528, y=37)
+                        w_inner.window().dispatch_event(
+                            slint::platform::WindowEvent::PointerMoved {
+                                position: slint::LogicalPosition::new(528.0, 37.0),
+                            },
+                        );
+                        let w3 = w_inner.as_weak();
+                        let dir3 = dir2.clone();
+                        slint::Timer::single_shot(std::time::Duration::from_millis(160), move || {
+                            if let Some(w_last) = w3.upgrade() {
+                                if let Ok(buf) = w_last.window().take_snapshot() {
+                                    if let Some(rgba) = image::RgbaImage::from_raw(
+                                        buf.width(),
+                                        buf.height(),
+                                        buf.as_bytes().to_vec(),
+                                    ) {
+                                        let _ = rgba.save(dir3.join("verify_tooltip_topbar.png"));
+                                    }
+                                }
+                            }
+                            let _ = slint::quit_event_loop();
+                        });
+                    } else {
+                        let _ = slint::quit_event_loop();
+                    }
+                });
+                return;
+            }
+            let _ = slint::quit_event_loop();
+        });
+        let _ = slint::run_event_loop_until_quit();
+    }
 }

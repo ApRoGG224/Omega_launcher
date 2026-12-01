@@ -54,7 +54,10 @@ export global CatalogState {
 
     in-out property <bool> loading: false;
     in-out property <bool> loading-more: false;
+    in-out property <bool> loading-prev: false;
     in-out property <bool> has-more: true;
+    in-out property <int> window-start: 0;
+    in-out property <length> scroll-y: 0px;
     in-out property <string> error: "";
     in-out property <[CatalogCardEntry]> items: [];
 
@@ -98,6 +101,7 @@ export global CatalogActions {
     callback set-loader(string);
     callback set-sort(string);
     callback load-more();
+    callback load-prev();
     callback toggle-card-action(int);
     callback open-details(int);
     callback close-details();
@@ -116,7 +120,7 @@ component CatTabBtn inherits Rectangle {
     callback clicked;
 
     height: 36px;
-    width: t.preferred-width + 26px;
+    width: t.preferred-width + 20px;
     border-radius: Theme.button-radius;
     background: active ? #252e40 : (ta.has-hover ? #1c2230 : #121620cc);
     border-width: 1px;
@@ -182,7 +186,7 @@ export component ModrinthScreenView inherits Rectangle {
                 // Target instance badge
                 Rectangle {
                     height: 36px;
-                    width: inst-lbl.preferred-width + 44px;
+                    width: Math.min(200px, inst-lbl.preferred-width + 42px);
                     border-radius: 10px;
                     background: #101520e0;
                     border-width: 1px;
@@ -202,12 +206,14 @@ export component ModrinthScreenView inherits Rectangle {
                             corner-radius: 5px;
                         }
                         inst-lbl := Text {
+                            horizontal-stretch: 1;
                             text: HudState.active-instance-name + " · " + HudState.active-instance-version;
                             color: #cbd5e1;
                             font-family: Theme.font-ui;
                             font-size: 11.5px;
                             font-weight: 700;
                             vertical-alignment: center;
+                            overflow: elide;
                         }
                     }
                 }
@@ -406,7 +412,31 @@ export component ModrinthScreenView inherits Rectangle {
                 vertical-alignment: center;
             }
 
-            if !CatalogState.loading : ScrollView {
+            if !CatalogState.loading : cat-scroll := ScrollView {
+                content-y <=> CatalogState.scroll-y;
+
+                function check-infinite-edges() {
+                    if (CatalogState.loading || CatalogState.loading-more || CatalogState.loading-prev || CatalogState.items.length == 0) {
+                        return;
+                    }
+                    if (CatalogState.has-more
+                        && self.content-height > self.visible-height
+                        && (self.content-height + self.content-y - self.visible-height) < 180px)
+                    {
+                        CatalogActions.load-more();
+                    } else if (CatalogState.window-start > 0 && self.content-y > -90px) {
+                        CatalogActions.load-prev();
+                    }
+                }
+
+                scrolled => {
+                    self.check-infinite-edges();
+                }
+
+                changed content-y => {
+                    self.check-infinite-edges();
+                }
+
                 VerticalLayout {
                     spacing: 12px;
                     padding-bottom: 12px;
@@ -606,16 +636,25 @@ export component ModrinthScreenView inherits Rectangle {
                         }
                     }
 
-                    if CatalogState.has-more && CatalogState.items.length > 0 : HorizontalLayout {
-                        alignment: center;
-                        padding-top: 6px;
-                        ObsidianButton {
-                            width: 220px;
-                            text: CatalogState.loading-more ? "..." : I18n.load-more;
-                            enabled: !CatalogState.loading-more;
-                            clicked => { CatalogActions.load-more(); }
-                        }
-                    }
+                }
+            }
+
+            // Floating compact loading pill so ScrollView content geometry never shifts
+            if CatalogState.loading-more || CatalogState.loading-prev : Rectangle {
+                width: 42px;
+                height: 30px;
+                x: (parent.width - self.width) / 2;
+                y: CatalogState.loading-prev ? 8px : parent.height - self.height - 8px;
+                border-radius: 9px;
+                background: #0d1117f2;
+                border-width: 1px;
+                border-color: #ffffff24;
+
+                PixelSpinner {
+                    size: 18px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    block-color: #e6e8ec;
                 }
             }
         }
@@ -633,16 +672,17 @@ export component ModrinthScreenView inherits Rectangle {
 
     // Floating Loader Dropdown Menu
     if CatalogState.loader-dropdown-open : Rectangle {
-        x: parent.width - 332px;
+        x: parent.width - 330px;
         y: 94px;
         width: 146px;
+        height: loader-menu.preferred-height;
         border-radius: 10px;
         background: #0d1117fa;
         border-width: 1px;
         border-color: #ffffff24;
         TouchArea {}
 
-        VerticalLayout {
+        loader-menu := VerticalLayout {
             padding: 5px;
             spacing: 4px;
             for l in ["", "fabric", "forge", "neoforge", "quilt"] : Rectangle {
@@ -674,13 +714,14 @@ export component ModrinthScreenView inherits Rectangle {
         x: parent.width - 174px;
         y: 94px;
         width: 170px;
+        height: sort-menu.preferred-height;
         border-radius: 10px;
         background: #0d1117fa;
         border-width: 1px;
         border-color: #ffffff24;
         TouchArea {}
 
-        VerticalLayout {
+        sort-menu := VerticalLayout {
             padding: 5px;
             spacing: 4px;
             for s in ["p", "r", "u"] : Rectangle {

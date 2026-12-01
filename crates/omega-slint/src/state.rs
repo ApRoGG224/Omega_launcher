@@ -22,6 +22,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
 static TOAST_GEN: AtomicU64 = AtomicU64::new(0);
+static IS_HOME_SCREEN: AtomicBool = AtomicBool::new(true);
 
 thread_local! {
     static TOAST_TIMER: RefCell<Option<Timer>> = const { RefCell::new(None) };
@@ -887,6 +888,9 @@ pub fn wire_hud(ui: &MainWindow, data_dir: PathBuf, stage: Arc<StdMutex<StageCha
         let mut cur_idx = initial_idx;
         loop {
             tick.tick().await;
+            if !IS_HOME_SCREEN.load(Ordering::Relaxed) {
+                continue;
+            }
             let s = load_or_init_settings(&dir_bg);
             if !s.bg_autoplay {
                 continue;
@@ -922,8 +926,24 @@ pub fn wire_hud(ui: &MainWindow, data_dir: PathBuf, stage: Arc<StdMutex<StageCha
                 hud.set_offline_add_open(false);
                 hud.set_active_screen(screen.clone());
                 w.set_active_screen(screen.clone());
+
+                let on_home = screen == "home";
+                IS_HOME_SCREEN.store(on_home, Ordering::Relaxed);
+                STAGE_TIMER.with(|cell| {
+                    if let Some(timer) = cell.borrow().as_ref() {
+                        if on_home {
+                            timer.restart();
+                        } else {
+                            timer.stop();
+                        }
+                    }
+                });
+                crate::bridge_store::sync_cos_timer(&w);
+
                 if screen == "servers" {
                     crate::bridge_social::refresh_and_ping_servers(&w, dir_c.clone());
+                } else if screen == "modrinth" {
+                    crate::bridge_catalog::ensure_initial_loaded(&w);
                 } else if screen == "store" {
                     let cur_tab = w.global::<crate::StoreState>().get_active_tab();
                     w.global::<crate::StoreActions>().invoke_switch_tab(cur_tab);
@@ -1377,9 +1397,9 @@ pub fn wire_stage_3d(
     {
         let align = align_cache.lock().unwrap().clone();
         let mut g = stage.lock().unwrap();
-        g.update_window_bounds(1140.0, 730.0, &align);
-        let (feet_sx, feet_sy) = g.world_to_screen(g.cur_x, g.cur_y, 1140.0, 730.0);
-        let (_sh_sx, sh_sy) = g.world_to_screen(g.cur_x, g.surface_y, 1140.0, 730.0);
+        g.update_window_bounds(960.0, 590.0, &align);
+        let (feet_sx, feet_sy) = g.world_to_screen(g.cur_x, g.cur_y, 960.0, 590.0);
+        let (_sh_sx, sh_sy) = g.world_to_screen(g.cur_x, g.surface_y, 960.0, 590.0);
         let height_above = (g.cur_y - g.surface_y).max(0.0);
         let shadow_scale = (1.0 - height_above * 0.02).max(0.35);
         let shadow_op = (0.55 - height_above * 0.018).max(0.0);
@@ -1526,8 +1546,8 @@ pub fn wire_stage_3d(
 
             let sz = w.window().size();
             let sf = w.window().scale_factor().max(0.5);
-            let win_w = (sz.width as f32 / sf).max(900.0);
-            let win_h = (sz.height as f32 / sf).max(600.0);
+            let win_w = (sz.width as f32 / sf).max(640.0);
+            let win_h = (sz.height as f32 / sf).max(440.0);
             let align_prop = w.global::<HudState>().get_bottombar_alignment();
             let align_code = match align_prop.as_str() {
                 "left" => 1,

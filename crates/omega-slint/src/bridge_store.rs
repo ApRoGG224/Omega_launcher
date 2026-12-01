@@ -3,10 +3,30 @@
 use futures_util::stream::{self, StreamExt};
 use omega_core::customization::{load_recent_skins, save_recent_skins, RecentSkinItem};
 use slint::{ComponentHandle, Image as SlintImage, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
+use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+thread_local! {
+    static STORE_COS_TIMER: RefCell<Option<slint::Timer>> = const { RefCell::new(None) };
+}
+
+/// Starts the Store 3D cosmetics preview timer only while Store -> Cosmetics is active.
+pub fn sync_cos_timer(ui: &MainWindow) {
+    let active = ui.get_active_screen() == "store"
+        && ui.global::<StoreState>().get_active_tab() == "cos";
+    STORE_COS_TIMER.with(|cell| {
+        if let Some(timer) = cell.borrow().as_ref() {
+            if active {
+                timer.restart();
+            } else {
+                timer.stop();
+            }
+        }
+    });
+}
 
 use crate::character_3d::{
     render_cape_3d_preview, render_crown_3d_preview_into, render_wardrobe_3d_preview_into,
@@ -397,10 +417,6 @@ pub fn wire_store(
     let ward_front = Arc::new(StdMutex::new(vec![0u8; 360 * 420 * 4]));
     let (cos_tx, cos_rx) = std::sync::mpsc::sync_channel::<CosTick>(1);
 
-    thread_local! {
-        static STORE_COS_TIMER: std::cell::RefCell<Option<slint::Timer>> = const { std::cell::RefCell::new(None) };
-    }
-
     fn compute_wardrobe_key(
         skin: &[u8],
         is_alex: bool,
@@ -542,6 +558,7 @@ pub fn wire_store(
                 }
             },
         );
+        timer.stop();
         *cell.borrow_mut() = Some(timer);
     });
 
@@ -557,6 +574,7 @@ pub fn wire_store(
             if let Some(w) = ui_w.upgrade() {
                 let st = w.global::<StoreState>();
                 st.set_active_tab(tab.clone());
+                sync_cos_timer(&w);
                 if tab == "skins" && !loaded_f.load(Ordering::Relaxed) {
                     st.set_skins_loading(true);
                     page_c.store(1, Ordering::Relaxed);

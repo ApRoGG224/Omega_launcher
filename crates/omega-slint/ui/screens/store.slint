@@ -98,7 +98,7 @@ component StoreTabPill inherits Rectangle {
     callback clicked;
 
     height: 36px;
-    width: txt.preferred-width + 30px;
+    width: txt.preferred-width + 22px;
     border-radius: Theme.button-radius;
     background: active ? #252e40 : (t.has-hover ? #1c2230 : #121620cc);
     border-width: 1px;
@@ -161,10 +161,13 @@ export component StoreScreenView inherits Rectangle {
 
             if StoreState.active-tab == "skins" : HorizontalLayout {
                 spacing: 8px;
+                horizontal-stretch: 1;
 
                 // Search input
                 Rectangle {
-                    width: 220px;
+                    horizontal-stretch: 1;
+                    min-width: 130px;
+                    max-width: 220px;
                     height: 36px;
                     border-radius: 9px;
                     background: #090c11eb;
@@ -219,7 +222,7 @@ export component StoreScreenView inherits Rectangle {
 
                 // Steve / Alex Toggle
                 ObsidianButton {
-                    width: 90px;
+                    width: 76px;
                     text: StoreState.skin-model == "slim" ? "Alex" : "Steve";
                     active: true;
                     clicked => {
@@ -228,13 +231,13 @@ export component StoreScreenView inherits Rectangle {
                 }
 
                 ObsidianButton {
-                    width: 132px;
+                    width: 118px;
                     text: I18n.upload-png;
                     clicked => { StoreActions.upload-custom-skin(); }
                 }
 
                 ObsidianButton {
-                    width: 124px;
+                    width: 114px;
                     primary: true;
                     text: I18n.login-ely;
                     clicked => { StoreActions.login-ely(); }

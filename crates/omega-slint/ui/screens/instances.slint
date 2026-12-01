@@ -457,6 +457,7 @@ export component InstancesScreenView inherits Rectangle {
             x: 4px;
             y: 48px;
             width: 210px;
+            height: folder-menu.preferred-height;
             border-radius: 10px;
             background: #0d1117fa;
             border-width: 1px;
@@ -464,7 +465,7 @@ export component InstancesScreenView inherits Rectangle {
 
             TouchArea {}
 
-            VerticalLayout {
+            folder-menu := VerticalLayout {
                 padding: 5px;
                 spacing: 4px;
                 for folder in InstancesState.folders : Rectangle {
