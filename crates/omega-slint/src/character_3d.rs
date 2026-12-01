@@ -206,7 +206,8 @@ impl SoftRasterizer {
     ) {
         let e1 = p1.sub(p0);
         let e2 = p3.sub(p0);
-        let norm = e1.cross(e2).normalize();
+        // Winding is (TL, TR, BR, BL) so (p3 - p0) x (p1 - p0) points outward from the face
+        let norm = e2.cross(e1).normalize();
 
         // Backface culling in camera space (camera looks toward -Z from origin)
         let to_cam = Vec3::new(-p0.x, -p0.y, -p0.z);
@@ -553,25 +554,40 @@ fn render_monarch_crown(r: &mut SoftRasterizer, head_view: Mat4) {
     const GOLD: [u8; 4] = [245, 184, 27, 255];
     const RUBY: [u8; 4] = [223, 22, 56, 255];
 
-    // Exact voxel coordinates from master cosmetics3D.ts (neck at y=0, crown sits cleanly on top edge)
-    r.draw_solid_box(head_view, 0.0, 7.6, 4.5, 9.4, 1.3, 0.4, GOLD);
-    r.draw_solid_box(head_view, 0.0, 7.6, -4.5, 9.4, 1.3, 0.4, GOLD);
-    r.draw_solid_box(head_view, -4.5, 7.6, 0.0, 0.4, 1.3, 8.6, GOLD);
-    r.draw_solid_box(head_view, 4.5, 7.6, 0.0, 0.4, 1.3, 8.6, GOLD);
+    // Sit cleanly outside the 8.8x8.8x8.8 hat outer layer (+/-4.4, top y=8.4) so nothing clips or z-fights
+    r.draw_solid_box(head_view, 0.0, 7.95, 4.65, 9.7, 1.3, 0.4, GOLD);
+    r.draw_solid_box(head_view, 0.0, 7.95, -4.65, 9.7, 1.3, 0.4, GOLD);
+    r.draw_solid_box(head_view, -4.65, 7.95, 0.0, 0.4, 1.3, 8.9, GOLD);
+    r.draw_solid_box(head_view, 4.65, 7.95, 0.0, 0.4, 1.3, 8.9, GOLD);
 
-    for (cx, cz) in [(-4.5, -4.5), (4.5, -4.5), (-4.5, 4.5), (4.5, 4.5)] {
-        r.draw_solid_box(head_view, cx, 8.6, cz, 0.8, 1.2, 0.8, GOLD);
+    for (cx, cz) in [(-4.65, -4.65), (4.65, -4.65), (-4.65, 4.65), (4.65, 4.65)] {
+        r.draw_solid_box(head_view, cx, 8.95, cz, 0.8, 1.2, 0.8, GOLD);
     }
 
-    r.draw_solid_box(head_view, 0.0, 8.9, 4.5, 1.6, 1.9, 0.5, GOLD);
-    r.draw_solid_box(head_view, 0.0, 8.8, -4.5, 1.6, 1.7, 0.5, GOLD);
-    r.draw_solid_box(head_view, -4.5, 8.8, 0.0, 0.5, 1.7, 1.6, GOLD);
-    r.draw_solid_box(head_view, 4.5, 8.8, 0.0, 0.5, 1.7, 1.6, GOLD);
+    r.draw_solid_box(head_view, 0.0, 9.25, 4.65, 1.6, 1.9, 0.5, GOLD);
+    r.draw_solid_box(head_view, 0.0, 9.15, -4.65, 1.6, 1.7, 0.5, GOLD);
+    r.draw_solid_box(head_view, -4.65, 9.15, 0.0, 0.5, 1.7, 1.6, GOLD);
+    r.draw_solid_box(head_view, 4.65, 9.15, 0.0, 0.5, 1.7, 1.6, GOLD);
 
-    r.draw_solid_box(head_view, 0.0, 8.65, 4.6, 0.65, 0.65, 0.65, RUBY);
-    r.draw_solid_box(head_view, 0.0, 8.65, -4.6, 0.65, 0.65, 0.65, RUBY);
-    r.draw_solid_box(head_view, -4.6, 8.65, 0.0, 0.65, 0.65, 0.65, RUBY);
-    r.draw_solid_box(head_view, 4.6, 8.65, 0.0, 0.65, 0.65, 0.65, RUBY);
+    r.draw_solid_box(head_view, 0.0, 9.0, 4.75, 0.65, 0.65, 0.65, RUBY);
+    r.draw_solid_box(head_view, 0.0, 9.0, -4.75, 0.65, 0.65, 0.65, RUBY);
+    r.draw_solid_box(head_view, -4.75, 9.0, 0.0, 0.65, 0.65, 0.65, RUBY);
+    r.draw_solid_box(head_view, 4.75, 9.0, 0.0, 0.65, 0.65, 0.65, RUBY);
+}
+
+/// Detects 3px slim (Alex) arm layout when a 64x64 skin leaves the 2px Steve-only arm columns transparent.
+pub fn detect_skin_is_slim(skin: &RgbaImage) -> bool {
+    let (w, h) = skin.dimensions();
+    if w < 64 || h < 64 {
+        return false;
+    }
+    let has_right_arm = (20..32).any(|y| (40..54).any(|x| skin.get_pixel(x, y)[3] > 20));
+    if !has_right_arm {
+        return false;
+    }
+    let right_steve_empty = (20..32).all(|y| (54..56).all(|x| skin.get_pixel(x, y)[3] <= 20));
+    let left_steve_empty = (52..64).all(|y| (46..48).all(|x| skin.get_pixel(x, y)[3] <= 20));
+    right_steve_empty && left_steve_empty
 }
 
 #[derive(Clone, Copy, Default)]
@@ -617,7 +633,8 @@ pub fn render_player_into(
     };
 
     let modern = skin.height() >= 64;
-    let arm_w = if is_alex { 3.0 } else { 4.0 };
+    let slim = is_alex || detect_skin_is_slim(skin);
+    let arm_w = if slim { 3.0 } else { 4.0 };
     let arm_cx = 4.0 + arm_w * 0.5;
 
     // Root origin sits at character feet (y=0..32 upward). Hip is y=12, Neck/Shoulder is y=24.
@@ -860,6 +877,9 @@ pub struct StageCharacter {
     pub is_dragging: bool,
     target_drag_x: f32,
     target_drag_y: f32,
+    drag_offset_x: f32,
+    drag_offset_y: f32,
+    max_drag_y: f32,
     drag_vel_x: f32,
     drag_vel_y: f32,
 
@@ -878,9 +898,9 @@ pub struct StageCharacter {
 }
 
 impl StageCharacter {
-    pub const SPRITE_W: u32 = 240;
-    pub const SPRITE_H: u32 = 310;
-    pub const FEET_OFFSET_FROM_BOTTOM_PX: f32 = 24.0;
+    pub const SPRITE_W: u32 = 260;
+    pub const SPRITE_H: u32 = 350;
+    pub const FEET_OFFSET_FROM_BOTTOM_PX: f32 = 38.0;
 
     pub fn new(skin: RgbaImage, is_alex: bool, cape: Option<RgbaImage>, crown_equipped: bool) -> Self {
         let mut s = Self {
@@ -924,6 +944,9 @@ impl StageCharacter {
             is_dragging: false,
             target_drag_x: 0.0,
             target_drag_y: 0.0,
+            drag_offset_x: 0.0,
+            drag_offset_y: 0.0,
+            max_drag_y: 16.0,
             drag_vel_x: 0.0,
             drag_vel_y: 0.0,
             rising_start_x: 0.0,
@@ -979,6 +1002,7 @@ impl StageCharacter {
         self.min_x = -half_w + 5.5;
         self.max_x = half_w - 5.5;
         self.floor_y = (win_h * 0.5 - (win_h - 14.0)) / ppu;
+        self.max_drag_y = ((win_h * 0.5) / ppu - 34.0).max(8.0);
 
         let dock_w = if dock_align == "space-between" {
             760.0_f32.min(win_w - 56.0)
@@ -1031,8 +1055,10 @@ impl StageCharacter {
         self.vel_y = 0.0;
         self.is_punched = false;
         self.has_hit_wall = false;
-        self.target_drag_x = wx;
-        self.target_drag_y = wy;
+        self.drag_offset_x = self.cur_x - wx;
+        self.drag_offset_y = self.cur_y - wy;
+        self.target_drag_x = self.cur_x;
+        self.target_drag_y = self.cur_y;
         self.drag_vel_x = 0.0;
         self.drag_vel_y = 0.0;
         self.drag_cycle = 0.0;
@@ -1043,8 +1069,8 @@ impl StageCharacter {
         if !self.is_dragging {
             return;
         }
-        self.target_drag_x = wx.clamp(self.min_x - 3.0, self.max_x + 3.0);
-        self.target_drag_y = wy.clamp(self.floor_y, 12.0);
+        self.target_drag_x = (wx + self.drag_offset_x).clamp(self.min_x - 3.0, self.max_x + 3.0);
+        self.target_drag_y = (wy + self.drag_offset_y).clamp(self.floor_y, self.max_drag_y);
     }
 
     pub fn end_drag(&mut self) {
@@ -1094,10 +1120,11 @@ impl StageCharacter {
 
     pub fn update(&mut self, dt_raw: f32) {
         let clamped_dt = dt_raw.clamp(0.0, 0.1);
-        self.accum += clamped_dt;
+        // Cap accumulator to 0.15s (matching master) so low-FPS intervals never build simulation debt
+        self.accum = (self.accum + clamped_dt).min(0.15);
         const FIXED: f32 = 1.0 / 60.0;
         let mut steps = 0;
-        while self.accum >= FIXED && steps < 4 {
+        while self.accum >= FIXED && steps < 8 {
             self.step(FIXED);
             self.accum -= FIXED;
             steps += 1;
@@ -1520,17 +1547,17 @@ impl StageCharacter {
         } else if !matches!(self.state, RoamState::Idle | RoamState::Unconscious) {
             30
         } else if self.last_pointer_time.elapsed() < Duration::from_millis(900) {
-            20
+            30
         } else {
-            8
+            24
         }
     }
 
     /// Renders tight sprite buffer anchored to character feet.
     pub fn render_sprite(&mut self) -> &[u8] {
         self.ras.resize_clear(Self::SPRITE_W, Self::SPRITE_H);
-        // Place character feet (y=0) near bottom center of sprite so full 32u height + crown + arms fit cleanly
-        let cam_xf = Mat4::translation(0.0, -14.8, -56.0);
+        // Place character feet (y=0) at 38px above sprite bottom so full 32u height + crown + waving arms fit unclipped
+        let cam_xf = Mat4::translation(0.0, -17.0, -63.0);
         render_player_into(
             &mut self.ras,
             cam_xf,
@@ -1637,4 +1664,55 @@ pub fn render_wardrobe_3d_preview_into<'a>(
     let view_xf = Mat4::translation(0.0, cam_y, cam_z);
     render_player_into(ras, view_xf, skin, is_alex, cape, &pose);
     &ras.color
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_slim_vs_steve_skins() {
+        let aprogg = image::load_from_memory(include_bytes!("../assets/skins/aprogg.png"))
+            .unwrap()
+            .to_rgba8();
+        let steve = image::load_from_memory(include_bytes!("../assets/skins/steve.png"))
+            .unwrap()
+            .to_rgba8();
+        assert!(detect_skin_is_slim(&aprogg));
+        assert!(!detect_skin_is_slim(&steve));
+    }
+
+    #[test]
+    fn renders_unclipped_crown_and_head_and_preserves_timestep() {
+        let aprogg = image::load_from_memory(include_bytes!("../assets/skins/aprogg.png"))
+            .unwrap()
+            .to_rgba8();
+        let mut ch = StageCharacter::new(aprogg, false, None, true);
+
+        // Simulate several idle ticks at 24 FPS and verify no backlog accumulates
+        for _ in 0..10 {
+            ch.update(1.0 / 24.0);
+        }
+        assert!(ch.accum < 1.0 / 60.0 + 1e-4, "accum={}", ch.accum);
+
+        let raw = ch.render_sprite();
+        let w = StageCharacter::SPRITE_W as usize;
+        let h = StageCharacter::SPRITE_H as usize;
+
+        // Top 4 rows must remain transparent (crown not clipped at top edge)
+        let top_opaque = (0..4)
+            .flat_map(|y| (0..w).map(move |x| raw[(y * w + x) * 4 + 3]))
+            .any(|a| a > 0);
+        assert!(!top_opaque, "Top of sprite should have headroom above crown");
+
+        // Bottom 4 rows must remain transparent (feet not clipped at bottom edge)
+        let bot_opaque = ((h - 4)..h)
+            .flat_map(|y| (0..w).map(move |x| raw[(y * w + x) * 4 + 3]))
+            .any(|a| a > 0);
+        assert!(!bot_opaque, "Bottom of sprite should have margin below feet");
+
+        // Gold crown pixels must be visible near the top of the head
+        let has_gold = raw.chunks_exact(4).any(|px| px[3] > 200 && px[0] > 170 && px[1] > 120 && px[2] < 60);
+        assert!(has_gold, "Expected gold crown pixels to be rendered outward-facing");
+    }
 }

@@ -1252,7 +1252,7 @@ pub fn wire_stage_3d(
 ) {
     let press_origin: Arc<StdMutex<Option<(f32, f32, Instant)>>> = Arc::new(StdMutex::new(None));
     let align_cache: Arc<StdMutex<String>> = Arc::new(StdMutex::new("center".to_string()));
-    let current_fps = Arc::new(AtomicU32::new(20));
+    let current_fps = Arc::new(AtomicU32::new(24));
     {
         let s = load_or_init_settings(&data_dir);
         let align = match s.bottombar_alignment {
@@ -1279,7 +1279,8 @@ pub fn wire_stage_3d(
             let (wx, wy) = guard.screen_to_world(px, py, ww, wh);
             guard.cursor_world_x = Some(wx);
             guard.cursor_world_y = Some(wy);
-            let hovering = if guard.is_dragging {
+            let is_dragging_now = guard.is_dragging;
+            let hovering = if is_dragging_now {
                 guard.update_drag(wx, wy);
                 false
             } else if py < wh * 0.25 {
@@ -1289,11 +1290,13 @@ pub fn wire_stage_3d(
             };
             drop(guard);
 
-            if fps_move.load(Ordering::Relaxed) < 20 {
-                fps_move.store(20, Ordering::Relaxed);
+            let desired_fps = if is_dragging_now { 45 } else { 30 };
+            if fps_move.load(Ordering::Relaxed) < desired_fps {
+                fps_move.store(desired_fps, Ordering::Relaxed);
+                let ms = (1000 / u64::from(desired_fps)).max(20);
                 STAGE_TIMER.with(|tc| {
                     if let Some(t) = tc.borrow().as_ref() {
-                        t.set_interval(Duration::from_millis(50));
+                        t.set_interval(Duration::from_millis(ms));
                     }
                 });
             }
@@ -1312,6 +1315,7 @@ pub fn wire_stage_3d(
         let st = stage.clone();
         let po = press_origin.clone();
         let al = align_cache.clone();
+        let fps_down = current_fps.clone();
         actions.on_stage_pointer_down(move |px, py, ww, wh| {
             if py < wh * 0.25 {
                 return;
@@ -1327,6 +1331,12 @@ pub fn wire_stage_3d(
                 *po.lock().unwrap() = Some((px, py, Instant::now()));
                 guard.start_drag(wx, wy);
                 drop(guard);
+                fps_down.store(45, Ordering::Relaxed);
+                STAGE_TIMER.with(|tc| {
+                    if let Some(t) = tc.borrow().as_ref() {
+                        t.set_interval(Duration::from_millis(22));
+                    }
+                });
                 if let Some(w) = ui_w.upgrade() {
                     let hud = w.global::<HudState>();
                     hud.set_stage_cursor_grabbing(true);
@@ -1381,6 +1391,8 @@ pub fn wire_stage_3d(
         );
         let hud = ui.global::<HudState>();
         hud.set_stage_char_image(SlintImage::from_rgba8(buf));
+        hud.set_stage_char_w(StageCharacter::SPRITE_W as f32);
+        hud.set_stage_char_h(StageCharacter::SPRITE_H as f32);
         hud.set_stage_char_x(feet_sx - (StageCharacter::SPRITE_W as f32) * 0.5);
         hud.set_stage_char_y(
             feet_sy - (StageCharacter::SPRITE_H as f32 - StageCharacter::FEET_OFFSET_FROM_BOTTOM_PX),
@@ -1477,7 +1489,7 @@ pub fn wire_stage_3d(
                             hud.set_stage_shadow_w(shadow_w);
                             hud.set_stage_shadow_opacity(shadow_op);
 
-                            let clamped_fps = (target_fps as u32).max(8);
+                            let clamped_fps = (target_fps as u32).max(20);
                             if fps_ui.swap(clamped_fps, Ordering::Relaxed) != clamped_fps {
                                 let ms = (1000 / u64::from(clamped_fps)).max(20);
                                 STAGE_TIMER.with(|tc| {
@@ -1500,7 +1512,7 @@ pub fn wire_stage_3d(
 
     STAGE_TIMER.with(|cell| {
         let timer = Timer::default();
-        timer.start(TimerMode::Repeated, Duration::from_millis(50), move || {
+        timer.start(TimerMode::Repeated, Duration::from_millis(41), move || {
             let Some(w) = ui_loop.upgrade() else {
                 return;
             };
