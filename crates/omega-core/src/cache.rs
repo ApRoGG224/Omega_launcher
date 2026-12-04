@@ -1,8 +1,22 @@
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::Duration;
 
-use image::RgbaImage;
+use image::{DynamicImage, RgbaImage};
 use serde::Serialize;
 use serde_json::Value;
+
+static SHARED_CACHE_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+
+fn shared_cache_client() -> &'static reqwest::Client {
+    SHARED_CACHE_CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .timeout(Duration::from_secs(15))
+            .pool_max_idle_per_host(8)
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    })
+}
 
 #[derive(Serialize, Default, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -43,28 +57,33 @@ pub async fn cache_mod_icon(cache_dir: &Path, url: &str) -> Result<PathBuf, Stri
     if dest.exists() {
         return Ok(dest);
     }
-    let client = reqwest::Client::new();
-    crate::util::download_file(&client, url, &dest, None).await?;
+    crate::util::download_file(shared_cache_client(), url, &dest, None).await?;
     Ok(dest)
 }
 
-/// Pre-render an ambient blurred card backdrop from an icon image once on the CPU,
-/// fading smoothly from `#0d1117` on the left into translucent blurred artwork on the right.
-/// This enables zero-cost blur effects under Slint's CPU Software Renderer.
-pub fn build_ambient_card_backdrop(raw_image_bytes: &[u8], width: u32, height: u32) -> Option<RgbaImage> {
-    let decoded = image::load_from_memory(raw_image_bytes).ok()?;
-    let small = decoded.resize_to_fill(48, 48, image::imageops::FilterType::Triangle);
-    let blurred = image::imageops::blur(&small.to_rgba8(), 3.2);
-    let stretched = image::imageops::resize(&blurred, width, height, image::imageops::FilterType::Triangle);
+/// Pre-renders an opaque ambient blurred card backdrop from an already-decoded image,
+/// pre-baking the 0.72 layer opacity over `#0d1117` so Slint's software renderer blits without alpha blending.
+pub fn build_ambient_card_backdrop_from_image(
+    decoded: &DynamicImage,
+    width: u32,
+    height: u32,
+) -> Option<RgbaImage> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let small = decoded.resize_to_fill(24, 24, image::imageops::FilterType::Triangle);
+    let blurred = image::imageops::blur(&small.to_rgba8(), 2.0);
+    let stretched =
+        image::imageops::resize(&blurred, width, height, image::imageops::FilterType::Triangle);
 
     let mut out = RgbaImage::new(width, height);
     let bg = [13u8, 17u8, 23u8]; // #0d1117
     for y in 0..height {
         for x in 0..width {
             let fx = (x as f32) / (width.max(1) as f32);
-            // Smooth fade: invisible on the left 15%, gently rising toward the right edge
+            // Smooth fade: invisible on the left 15%, gently rising toward the right edge (0.42 * 0.72 pre-baked)
             let strength = ((fx - 0.12) / 0.88).clamp(0.0, 1.0);
-            let alpha = strength * strength * 0.42;
+            let alpha = strength * strength * 0.3024;
             let src = stretched.get_pixel(x, y);
             let r = (bg[0] as f32 * (1.0 - alpha) + src[0] as f32 * alpha) as u8;
             let g = (bg[1] as f32 * (1.0 - alpha) + src[1] as f32 * alpha) as u8;
@@ -73,6 +92,12 @@ pub fn build_ambient_card_backdrop(raw_image_bytes: &[u8], width: u32, height: u
         }
     }
     Some(out)
+}
+
+/// Pre-render an ambient blurred card backdrop from raw image bytes on CPU.
+pub fn build_ambient_card_backdrop(raw_image_bytes: &[u8], width: u32, height: u32) -> Option<RgbaImage> {
+    let decoded = image::load_from_memory(raw_image_bytes).ok()?;
+    build_ambient_card_backdrop_from_image(&decoded, width, height)
 }
 
 /// Pre-blur a background wallpaper once for frosted overlay screens under Slint Software Renderer.
@@ -216,8 +241,7 @@ pub async fn get_cached_version_manifest(cache_dir: &Path) -> Result<Value, Stri
             }
         }
     }
-    let client = reqwest::Client::new();
-    let manifest: Value = crate::util::get_json(&client, MANIFEST_URL).await?;
+    let manifest: Value = crate::util::get_json(shared_cache_client(), MANIFEST_URL).await?;
     let _ = std::fs::create_dir_all(cache_dir);
     let _ = std::fs::write(&cache_file, manifest.to_string());
     Ok(manifest)

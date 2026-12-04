@@ -179,7 +179,7 @@ fn spawn_catalog_search(
                 let has_more = items.len() as u32 >= PAGE_SIZE;
                 let cache_dir = omega_core::util::app_cache_dir();
 
-                // Fetch icon bytes (capped to 96x96 in RAM) & bake crisp CPU ambient blurred backdrop cleanly in parallel
+                // Fetch icon bytes (pooled HTTP) & decode once on blocking pool (48x48 1:1 thumbnail + opaque ambient backdrop)
                 let enriched: Vec<(
                     CatalogItem,
                     Option<image::RgbaImage>,
@@ -193,19 +193,26 @@ fn spawn_catalog_search(
                         let mut has_icon = false;
                         if let Some(url) = it.icon_url.as_deref() {
                             if let Ok(path) = omega_core::cache::cache_mod_icon(&cdir, url).await {
-                                if let Ok(bytes) = std::fs::read(path) {
-                                    if let Ok(dyn_i) = image::load_from_memory(&bytes) {
-                                        let thumb = if dyn_i.width() > 96 || dyn_i.height() > 96 {
-                                            dyn_i.resize(96, 96, FilterType::Triangle).to_rgba8()
-                                        } else {
-                                            dyn_i.to_rgba8()
-                                        };
-                                        icon_rgba = Some(thumb);
-                                        has_icon = true;
-                                        amb_rgba = omega_core::cache::build_ambient_card_backdrop(
-                                            &bytes, 120, 71,
-                                        );
-                                    }
+                                if let Ok((i_img, a_img)) = tokio::task::spawn_blocking(move || {
+                                    let bytes = std::fs::read(path).ok()?;
+                                    let dyn_i = image::load_from_memory(&bytes).ok()?;
+                                    let thumb = if dyn_i.width() > 48 || dyn_i.height() > 48 {
+                                        dyn_i.resize(48, 48, FilterType::Triangle).to_rgba8()
+                                    } else {
+                                        dyn_i.to_rgba8()
+                                    };
+                                    let amb = omega_core::cache::build_ambient_card_backdrop_from_image(
+                                        &dyn_i, 120, 71,
+                                    );
+                                    Some((thumb, amb))
+                                })
+                                .await
+                                .map(|opt| opt.ok_or(()))
+                                .unwrap_or(Err(()))
+                                {
+                                    icon_rgba = Some(i_img);
+                                    amb_rgba = a_img;
+                                    has_icon = true;
                                 }
                             }
                         }

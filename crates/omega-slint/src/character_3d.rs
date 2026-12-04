@@ -1477,13 +1477,13 @@ impl StageCharacter {
 
     pub fn target_fps(&self) -> u64 {
         if self.is_dragging || matches!(self.state, RoamState::Dragged | RoamState::Falling) {
-            45
+            40
         } else if !matches!(self.state, RoamState::Idle | RoamState::Unconscious) {
-            30
-        } else if self.last_pointer_time.elapsed() < Duration::from_millis(900) {
-            30
-        } else {
             24
+        } else if self.last_pointer_time.elapsed() < Duration::from_millis(900) {
+            24
+        } else {
+            12
         }
     }
 

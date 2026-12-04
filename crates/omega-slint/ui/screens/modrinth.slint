@@ -463,14 +463,13 @@ export component ModrinthScreenView inherits Rectangle {
                                 width: 100%;
                                 height: 100%;
 
-                                // Pre-blurred CPU ambient icon artwork on right 65%
+                                // Pre-blurred CPU ambient icon artwork on right 65% (opaque 0.72 pre-baked onto #0d1117)
                                 if CatalogState.items[idx].has-icon : Image {
                                     x: parent.width * 0.35;
                                     width: parent.width * 0.65;
                                     height: parent.height;
                                     source: CatalogState.items[idx].ambient-backdrop;
                                     image-fit: cover;
-                                    opacity: 0.72;
                                 }
 
                                 // Card click opens full project details & version picker modal

@@ -135,6 +135,21 @@ pub fn find_backgrounds_dir() -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.is_dir())
 }
 
+#[inline]
+fn sample_edge_vignette(dist: f32, span: f32, a0: f32, p1: f32, a1: f32, p2: f32, a2: f32) -> f32 {
+    if dist >= span {
+        return 0.0;
+    }
+    let t = (dist / span).clamp(0.0, 1.0);
+    if t < p1 {
+        a0 - (t / p1) * (a0 - a1)
+    } else if t < p2 {
+        a1 - ((t - p1) / (p2 - p1)) * (a1 - a2)
+    } else {
+        a2 * (1.0 - (t - p2) / (1.0 - p2))
+    }
+}
+
 /// Loads & prepares capped-resolution sharp wallpaper + CPU pre-blurred screen backdrop off the UI thread.
 pub fn prepare_wallpaper_images(bg_index: usize) -> Option<(RgbaImage, RgbaImage)> {
     let info = &MINECRAFT_BACKGROUNDS[bg_index % MINECRAFT_BACKGROUNDS.len()];
@@ -157,18 +172,45 @@ pub fn prepare_wallpaper_images(bg_index: usize) -> Option<(RgbaImage, RgbaImage
         Err(_) => image::load_from_memory(DEFAULT_BG_MOUNTAINS).ok()?,
     };
 
-    // Cap sharp wallpaper to max 1280x720 so idle RAM stays ultra-low (~3.6 MB instead of 10+ MB)
+    // Cap sharp wallpaper to 960x540 and pre-bake edge-framing gradients off the UI thread
+    // so Slint's CPU Software Renderer does zero per-frame gradient shading.
     let (w, h) = dyn_img.dimensions();
-    let sharp = if w > 1280 || h > 720 {
-        dyn_img.resize(1280, 720, FilterType::Triangle).to_rgba8()
+    let mut sharp = if w > 960 || h > 540 {
+        dyn_img.resize(960, 540, FilterType::Triangle).to_rgba8()
     } else {
         dyn_img.to_rgba8()
     };
 
-    // Pre-blur wallpaper once on CPU for sub-screens / modals (60 FPS smooth transitions on Software Renderer)
-    let blurred = omega_core::cache::build_blurred_wallpaper(raw_ref, 320, 180)
-        .unwrap_or_else(|| sharp.clone());
-    Some((sharp, blurred))
+    let (sw, sh) = sharp.dimensions();
+    let top_h = (sh as f32 * 0.37).max(1.0);
+    let bot_h = (sh as f32 * 0.42).max(1.0);
+    for y in 0..sh {
+        let top_a = sample_edge_vignette(y as f32, top_h, 0.85, 0.35, 0.55, 0.70, 0.15);
+        let bot_a = sample_edge_vignette((sh - 1 - y) as f32, bot_h, 0.94, 0.40, 0.65, 0.72, 0.20);
+        if top_a > 0.001 || bot_a > 0.001 {
+            for x in 0..sw {
+                let px = sharp.get_pixel_mut(x, y);
+                let mut r = px[0] as f32;
+                let mut g = px[1] as f32;
+                let mut b = px[2] as f32;
+                if top_a > 0.001 {
+                    r = r * (1.0 - top_a) + 6.0 * top_a;
+                    g = g * (1.0 - top_a) + 9.0 * top_a;
+                    b = b * (1.0 - top_a) + 15.0 * top_a;
+                }
+                if bot_a > 0.001 {
+                    r = r * (1.0 - bot_a) + 4.0 * bot_a;
+                    g = g * (1.0 - bot_a) + 6.0 * bot_a;
+                    b = b * (1.0 - bot_a) + 11.0 * bot_a;
+                }
+                px[0] = r as u8;
+                px[1] = g as u8;
+                px[2] = b as u8;
+            }
+        }
+    }
+
+    Some((sharp, RgbaImage::new(1, 1)))
 }
 
 #[inline]
