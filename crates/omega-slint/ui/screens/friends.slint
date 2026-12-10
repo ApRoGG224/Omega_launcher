@@ -1,5 +1,5 @@
 // Real Supabase Friends Screen: Live Presence, OMG-XXXXXX Search, Friend Requests, Invites & DM Chat.
-import { SmoothScrollView } from "../smooth-scroll.slint";
+import { ScrollView } from "std-widgets.slint";
 import { Theme, I18n, HudState, HudActions } from "../globals.slint";
 import { ObsidianButton, ObsidianIconButton, PixelSpinner } from "../components.slint";
 
@@ -251,7 +251,7 @@ export component FriendsScreenView inherits Rectangle {
         }
 
         // TAB 1: Friends List
-        if FriendsState.active-tab == "friends" : SmoothScrollView {
+        if FriendsState.active-tab == "friends" : ScrollView {
             vertical-stretch: 1;
             VerticalLayout {
                 spacing: 8px;
@@ -362,7 +362,7 @@ export component FriendsScreenView inherits Rectangle {
         }
 
         // TAB 2: Friend Requests
-        if FriendsState.active-tab == "reqs" : SmoothScrollView {
+        if FriendsState.active-tab == "reqs" : ScrollView {
             vertical-stretch: 1;
             VerticalLayout {
                 spacing: 8px;
@@ -429,7 +429,7 @@ export component FriendsScreenView inherits Rectangle {
                 border-width: 1px;
                 border-color: #ffffff18;
 
-                SmoothScrollView {
+                ScrollView {
                     VerticalLayout {
                         padding: 8px;
                         spacing: 6px;
@@ -478,7 +478,7 @@ export component FriendsScreenView inherits Rectangle {
                         font-weight: 800;
                     }
 
-                    SmoothScrollView {
+                    ScrollView {
                         vertical-stretch: 1;
                         VerticalLayout {
                             spacing: 6px;
@@ -591,7 +591,7 @@ export component FriendsScreenView inherits Rectangle {
                 }
             }
 
-            SmoothScrollView {
+            ScrollView {
                 vertical-stretch: 1;
                 VerticalLayout {
                     spacing: 8px;

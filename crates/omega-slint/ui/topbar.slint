@@ -1,5 +1,5 @@
 // Layer 2: HUD TopBar, Account Popover Dropdown, Tooltips, and Home Flank Controls.
-import { SmoothScrollView } from "smooth-scroll.slint";
+import { ScrollView } from "std-widgets.slint";
 import { Theme, I18n, HudState, HudActions } from "globals.slint";
 import { InstanceIconBadge, PixelSpinner } from "components.slint";
 
@@ -550,7 +550,7 @@ export component TopBarAccountDropdown inherits Rectangle {
         }
 
         // Scrollable account list
-        SmoothScrollView {
+        ScrollView {
             height: Math.min(200px, Math.max(46px, HudState.accounts.length * 49px));
 
             VerticalLayout {

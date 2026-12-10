@@ -148,9 +148,9 @@ fn seed_defaults_if_empty(data_dir: &std::path::Path) {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Default to Slint Software Renderer so GPU driver VRAM overhead stays near zero.
+    // Let winit select an accelerated renderer and fall back when unavailable.
     if std::env::var_os("SLINT_BACKEND").is_none() {
-        std::env::set_var("SLINT_BACKEND", "winit-software");
+        std::env::set_var("SLINT_BACKEND", "winit");
     }
 
     let launch_target = parse_launch_arg(std::env::args());

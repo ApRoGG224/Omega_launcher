@@ -1,5 +1,5 @@
 // Store Screen: Minecraft-Inside 54k+ Skins, Recent Skins (30), Mojang Official Capes 3D, Monarch Crown & 3D Wardrobe.
-import { SmoothScrollView } from "../smooth-scroll.slint";
+import { ScrollView } from "std-widgets.slint";
 import { Theme, I18n, HudState } from "../globals.slint";
 import { ObsidianButton, ObsidianIconButton, PixelSpinner } from "../components.slint";
 
@@ -287,7 +287,7 @@ export component StoreScreenView inherits Rectangle {
                 vertical-alignment: center;
             }
 
-            if !StoreState.skins-loading : skins-scroll := SmoothScrollView {
+            if !StoreState.skins-loading : skins-scroll := ScrollView {
                 content-y <=> StoreState.skins-scroll-y;
 
                 scrolled => {
@@ -416,7 +416,7 @@ export component StoreScreenView inherits Rectangle {
                 }
             }
 
-            if StoreState.recent-skins.length > 0 : SmoothScrollView {
+            if StoreState.recent-skins.length > 0 : ScrollView {
                 vertical-stretch: 1;
                 VerticalLayout {
                     spacing: 10px;
@@ -567,7 +567,7 @@ export component StoreScreenView inherits Rectangle {
                 }
             }
 
-            if HudState.active-account-type == "microsoft" : SmoothScrollView {
+            if HudState.active-account-type == "microsoft" : ScrollView {
                 VerticalLayout {
                     spacing: 12px;
                     for crow-idx in Math.ceil(StoreState.capes.length / 3) : HorizontalLayout {

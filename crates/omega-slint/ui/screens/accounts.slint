@@ -1,5 +1,5 @@
 // Accounts Screen: Dual-Tier Minecraft Profiles (Microsoft / Ely.by / Offline) + Omega Network Account.
-import { SmoothScrollView } from "../smooth-scroll.slint";
+import { ScrollView } from "std-widgets.slint";
 import { Theme, I18n, HudState, HudActions } from "../globals.slint";
 import { ObsidianButton, ObsidianIconButton } from "../components.slint";
 
@@ -127,7 +127,7 @@ export component AccountsScreenView inherits Rectangle {
                 }
 
                 // Saved Accounts Scroll List
-                SmoothScrollView {
+                ScrollView {
                     vertical-stretch: 1;
                     VerticalLayout {
                         spacing: 8px;

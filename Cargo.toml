@@ -14,6 +14,9 @@ codegen-units = 64
 [profile.dev.package.image]
 opt-level = 3
 
+[profile.dev.package.i-slint-renderer-software]
+opt-level = 3
+
 [profile.release]
 opt-level = 3
 lto = false

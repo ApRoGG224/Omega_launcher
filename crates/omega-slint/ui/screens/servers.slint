@@ -1,5 +1,5 @@
 // Servers Screen: Instance servers.dat, Saved DB Servers, Live Ping + Multi-Color MOTD Spans + Quick Play.
-import { SmoothScrollView } from "../smooth-scroll.slint";
+import { ScrollView } from "std-widgets.slint";
 import { Theme, I18n, HudState } from "../globals.slint";
 import { ObsidianButton, ObsidianIconButton, ModalShell, PixelSpinner } from "../components.slint";
 
@@ -137,7 +137,7 @@ export component ServersScreenView inherits Rectangle {
         }
 
         // Servers List
-        SmoothScrollView {
+        ScrollView {
             vertical-stretch: 1;
             VerticalLayout {
                 spacing: 10px;

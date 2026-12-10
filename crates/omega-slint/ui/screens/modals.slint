@@ -1,6 +1,5 @@
 // Overlay Modals: CreateInstance (with 923+ Versions), ImportArchive, InstanceEditor, CartQueue, OmegaLogin, DeviceCode.
-import { ComboBox } from "std-widgets.slint";
-import { SmoothScrollView } from "../smooth-scroll.slint";
+import { ComboBox, ScrollView } from "std-widgets.slint";
 import { Theme, I18n, HudState } from "../globals.slint";
 import { ObsidianButton, ObsidianIconButton, ModalShell, InstanceIconBadge, PixelSpinner } from "../components.slint";
 import { InstancesState, InstancesActions } from "instances.slint";
@@ -292,7 +291,7 @@ export component CreateInstanceModal inherits ModalShell {
         }
 
         // Scrollable Version List with Tag Badges
-        SmoothScrollView {
+        ScrollView {
             vertical-stretch: 1;
             VerticalLayout {
                 spacing: 5px;
@@ -680,7 +679,7 @@ export component InstanceEditorModal inherits ModalShell {
                 }
             }
 
-            SmoothScrollView {
+            ScrollView {
                 vertical-stretch: 1;
                 VerticalLayout {
                     spacing: 6px;
@@ -738,7 +737,7 @@ export component InstanceEditorModal inherits ModalShell {
             }
         }
 
-        if InstancesState.editor-tab == "worlds" : SmoothScrollView {
+        if InstancesState.editor-tab == "worlds" : ScrollView {
             vertical-stretch: 1;
             VerticalLayout {
                 spacing: 8px;
@@ -780,7 +779,7 @@ export component InstanceEditorModal inherits ModalShell {
             }
         }
 
-        if InstancesState.editor-tab == "screenshots" : SmoothScrollView {
+        if InstancesState.editor-tab == "screenshots" : ScrollView {
             vertical-stretch: 1;
             VerticalLayout {
                 spacing: 10px;
@@ -846,7 +845,7 @@ export component InstanceEditorModal inherits ModalShell {
             background: #06090e;
             border-width: 1px;
             border-color: #ffffff18;
-            SmoothScrollView {
+            ScrollView {
                 VerticalLayout {
                     padding: 12px;
                     Text {
@@ -1066,7 +1065,7 @@ export component CartQueueModal inherits ModalShell {
             }
         }
 
-        SmoothScrollView {
+        ScrollView {
             vertical-stretch: 1;
             VerticalLayout {
                 spacing: 8px;
@@ -1756,7 +1755,7 @@ export component CatalogDetailModal inherits ModalShell {
                         font-size: 12.5px;
                         font-weight: 700;
                     }
-                    SmoothScrollView {
+                    ScrollView {
                         vertical-stretch: 1;
                         VerticalLayout {
                             spacing: 8px;
@@ -1798,7 +1797,7 @@ export component CatalogDetailModal inherits ModalShell {
                         font-size: 12.5px;
                         font-weight: 700;
                     }
-                    SmoothScrollView {
+                    ScrollView {
                         vertical-stretch: 1;
                         VerticalLayout {
                             spacing: 6px;
