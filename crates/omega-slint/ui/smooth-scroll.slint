@@ -1,0 +1,82 @@
+import { ScrollView } from "std-widgets.slint";
+
+export component SmoothScrollView inherits ScrollView {
+    property <length> target-x: 0px;
+    property <length> target-y: 0px;
+    property <length> last-x: 0px;
+    property <length> last-y: 0px;
+    property <length> min-x: min(0px, root.visible-width - root.content-width);
+    property <length> min-y: min(0px, root.visible-height - root.content-height);
+
+    content-width: max(root.visible-width, layout.min-width);
+    content-height: max(root.visible-height, layout.min-height);
+
+    function sync-position() {
+        // Scrollbar drags and model updates may change the viewport directly.
+        if (root.content-x != root.last-x || root.content-y != root.last-y) {
+            root.last-x = root.content-x;
+            root.last-y = root.content-y;
+            root.target-x = root.content-x;
+            root.target-y = root.content-y;
+        }
+    }
+
+    pure function step(current: length, target: length) -> length {
+        let distance = target - current;
+        return Math.abs(distance) < 1px ? target : current + distance * 0.28;
+    }
+
+    TouchArea {
+        enabled: root.enabled;
+
+        scroll-event(event) => {
+            root.sync-position();
+
+            // Let the native Flickable handle fine touchpad input and gestures.
+            if (max(Math.abs(event.delta-x), Math.abs(event.delta-y)) < 12px) {
+                root.target-x = root.content-x;
+                root.target-y = root.content-y;
+                return reject;
+            }
+
+            let horizontal = event.delta-x == 0px
+                && (event.modifiers.shift || (root.min-y == 0px && root.min-x < 0px));
+            let dx = horizontal ? event.delta-y : event.delta-x;
+            let dy = horizontal ? 0px : event.delta-y;
+            let next-x = clamp(root.target-x + dx, root.min-x, 0px);
+            let next-y = clamp(root.target-y + dy, root.min-y, 0px);
+            if (next-x == root.target-x && next-y == root.target-y
+                && root.content-x == root.target-x && root.content-y == root.target-y)
+            {
+                return reject;
+            }
+            root.target-x = next-x;
+            root.target-y = next-y;
+            return accept;
+        }
+
+        layout := VerticalLayout {
+            @children
+        }
+    }
+
+    Timer {
+        interval: 16ms;
+        running: root.enabled && (root.content-x != root.target-x || root.content-y != root.target-y);
+
+        triggered => {
+            root.sync-position();
+            root.target-x = clamp(root.target-x, root.min-x, 0px);
+            root.target-y = clamp(root.target-y, root.min-y, 0px);
+            let next-x = root.step(root.content-x, root.target-x);
+            let next-y = root.step(root.content-y, root.target-y);
+            if (next-x != root.content-x || next-y != root.content-y) {
+                root.last-x = next-x;
+                root.last-y = next-y;
+                root.content-x = next-x;
+                root.content-y = next-y;
+                root.scrolled();
+            }
+        }
+    }
+}

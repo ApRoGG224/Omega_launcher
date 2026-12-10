@@ -1,5 +1,5 @@
 // Modrinth & CurseForge Unified Catalog Screen with uniform 142px cards, pre-blurred ambient backdrops, & Cart.
-import { ScrollView } from "std-widgets.slint";
+import { SmoothScrollView } from "../smooth-scroll.slint";
 import { Theme, I18n, HudState } from "../globals.slint";
 import { ObsidianButton, PixelSpinner, InstanceIconBadge } from "../components.slint";
 
@@ -406,7 +406,7 @@ export component ModrinthScreenView inherits Rectangle {
                 vertical-alignment: center;
             }
 
-            if !CatalogState.loading : cat-scroll := ScrollView {
+            if !CatalogState.loading : cat-scroll := SmoothScrollView {
                 content-y <=> CatalogState.scroll-y;
 
                 function check-infinite-edges() {

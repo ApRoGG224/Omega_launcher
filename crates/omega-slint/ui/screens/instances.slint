@@ -1,5 +1,5 @@
 // Instances Screen: Version/Modpack cards, Folder Filters, Search, Create & Import triggers.
-import { ScrollView } from "std-widgets.slint";
+import { SmoothScrollView } from "../smooth-scroll.slint";
 import { Theme, I18n, HudState } from "../globals.slint";
 import { ObsidianButton, ObsidianIconButton, InstanceIconBadge, PixelSpinner } from "../components.slint";
 
@@ -239,7 +239,7 @@ export component InstancesScreenView inherits Rectangle {
         HorizontalLayout {
             spacing: 8px;
 
-            ScrollView {
+            SmoothScrollView {
                 height: 43px;
                 horizontal-stretch: 1;
                 vertical-scrollbar-policy: always-off;
@@ -370,7 +370,7 @@ export component InstancesScreenView inherits Rectangle {
         }
 
         // Instances Cards List
-        ScrollView {
+        SmoothScrollView {
             vertical-stretch: 1;
 
             VerticalLayout {

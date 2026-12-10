@@ -1,5 +1,5 @@
 // Console Screen: Channel/Level Filters, Log Search, Line Numbers, Copy, Export, Open Logs, Kill Process.
-import { ScrollView } from "std-widgets.slint";
+import { SmoothScrollView } from "../smooth-scroll.slint";
 import { Theme, I18n, HudState } from "../globals.slint";
 import { ObsidianButton } from "../components.slint";
 
@@ -169,7 +169,7 @@ export component ConsoleScreenView inherits Rectangle {
             border-width: 1px;
             border-color: #ffffff1a;
 
-            ScrollView {
+            SmoothScrollView {
                 VerticalLayout {
                     padding: 12px;
                     spacing: 3px;
