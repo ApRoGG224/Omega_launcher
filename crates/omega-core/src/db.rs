@@ -23,6 +23,56 @@ pub struct DbInstance {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DbInstanceFolder {
+    pub id: String,
+    pub name: String,
+    pub icon: String,
+}
+
+const INSTANCE_FOLDERS_KEY: &str = "instance_folders_v1";
+
+pub fn load_instance_folders(conn: &Connection) -> Result<Option<Vec<DbInstanceFolder>>, String> {
+    kv_get(conn, INSTANCE_FOLDERS_KEY)?
+        .map(|json| serde_json::from_str(&json).map_err(|err| err.to_string()))
+        .transpose()
+}
+
+pub fn save_instance_folders(
+    conn: &Connection,
+    folders: &[DbInstanceFolder],
+) -> Result<(), String> {
+    let json = serde_json::to_string(folders).map_err(|err| err.to_string())?;
+    kv_set(conn, INSTANCE_FOLDERS_KEY, &json)
+}
+
+pub fn delete_instance_folder(conn: &mut Connection, id: &str) -> Result<(), String> {
+    let transaction = conn.transaction().map_err(|err| err.to_string())?;
+    let mut folders = load_instance_folders(&transaction)?.unwrap_or_default();
+    folders.retain(|folder| folder.id != id);
+    save_instance_folders(&transaction, &folders)?;
+    transaction
+        .execute(
+            "UPDATE instances SET group_name = NULL WHERE group_name = ?1",
+            [id],
+        )
+        .map_err(|err| err.to_string())?;
+    transaction.commit().map_err(|err| err.to_string())
+}
+
+pub fn set_instance_folder(
+    conn: &Connection,
+    id: &str,
+    folder: Option<&str>,
+) -> Result<(), String> {
+    conn.execute(
+        "UPDATE instances SET group_name = ?2 WHERE id = ?1",
+        rusqlite::params![id, folder],
+    )
+    .map_err(|err| err.to_string())?;
+    Ok(())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DbAccount {
     pub name: String,
     #[serde(rename = "type")]
@@ -169,6 +219,26 @@ pub fn load_instances(conn: &Connection) -> Result<Vec<DbInstance>, String> {
     Ok(list)
 }
 
+pub fn load_recent_instance_ids(conn: &Connection, limit: u32) -> Result<Vec<String>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id FROM instances
+             ORDER BY CASE
+                 WHEN last_played_at <> '' AND last_played_at NOT GLOB '*[^0-9]*'
+                     THEN CASE WHEN length(last_played_at) <= 10
+                         THEN CAST(last_played_at AS INTEGER) * 1000
+                         ELSE CAST(last_played_at AS INTEGER) END
+                 ELSE CAST(ROUND(unixepoch(last_played_at, 'subsec') * 1000) AS INTEGER)
+             END DESC, name COLLATE NOCASE, id
+             LIMIT ?1",
+        )
+        .map_err(|e| e.to_string())?;
+    let ids = stmt
+        .query_map([limit], |row| row.get(0))
+        .map_err(|e| e.to_string())?;
+    ids.collect::<Result<_, _>>().map_err(|e| e.to_string())
+}
+
 pub fn save_instances(conn: &Connection, instances: &[DbInstance]) -> Result<(), String> {
     conn.execute("DELETE FROM instances", []).map_err(|e| e.to_string())?;
     let mut stmt = conn
@@ -233,6 +303,19 @@ pub fn add_instance_play_time(
     conn.execute(
         "UPDATE instances SET play_time_ms = COALESCE(play_time_ms, 0) + ?2, last_played_at = ?3 WHERE id = ?1",
         rusqlite::params![instance_id, delta_ms.max(0), last_played_at],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn increment_instance_play_time(
+    conn: &Connection,
+    instance_id: &str,
+    delta_ms: i64,
+) -> Result<(), String> {
+    conn.execute(
+        "UPDATE instances SET play_time_ms = COALESCE(play_time_ms, 0) + ?2 WHERE id = ?1",
+        rusqlite::params![instance_id, delta_ms.max(0)],
     )
     .map_err(|e| e.to_string())?;
     Ok(())
@@ -413,6 +496,58 @@ pub fn get_db_size(data_dir: &Path) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recent_instances_support_legacy_dates_and_keep_start_time_after_exit() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE instances (id TEXT, name TEXT, last_played_at TEXT, play_time_ms INTEGER);
+             INSERT INTO instances VALUES
+                ('old', 'Old', '1700000000', 0),
+                ('iso', 'ISO', '2023-11-14T22:13:20.250Z', 100),
+                ('new', 'New', NULL, 0),
+                ('never-b', 'Same name', NULL, 0),
+                ('never-a', 'Same name', NULL, 0);",
+        )
+        .unwrap();
+        add_instance_play_time(&conn, "new", 0, "1700000000500").unwrap();
+        increment_instance_play_time(&conn, "old", 500).unwrap();
+        assert_eq!(
+            load_recent_instance_ids(&conn, 4).unwrap(),
+            ["new", "iso", "old", "never-a"],
+        );
+    }
+
+    #[test]
+    fn deleting_a_folder_keeps_its_instances() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE app_kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             CREATE TABLE instances (id TEXT PRIMARY KEY, group_name TEXT);
+             INSERT INTO instances VALUES ('instance-a', 'folder-a');",
+        )
+        .unwrap();
+        save_instance_folders(
+            &conn,
+            &[DbInstanceFolder {
+                id: "folder-a".into(),
+                name: "Example".into(),
+                icon: "diamond_pickaxe".into(),
+            }],
+        )
+        .unwrap();
+
+        delete_instance_folder(&mut conn, "folder-a").unwrap();
+        assert!(load_instance_folders(&conn).unwrap().unwrap().is_empty());
+        let group: Option<String> = conn
+            .query_row(
+                "SELECT group_name FROM instances WHERE id = 'instance-a'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(group, None);
+    }
 
     #[test]
     fn kv_roundtrip() {

@@ -19,6 +19,14 @@ export struct DockShortcutEntry {
     selected: bool,
 }
 
+export struct ThemeGradient {
+    active: bool,
+    angle: float,
+    start: color,
+    middle: color,
+    end: color,
+}
+
 export global Theme {
     in-out property <string> font-ui: "Exo 2";
     in-out property <string> font-display: "Unbounded";
@@ -45,6 +53,18 @@ export global Theme {
     // Customizer theme overrides for TopBar
     in-out property <bool> topbar-custom-enabled: false;
     in-out property <color> topbar-bg: #0e121ae0;
+    in-out property <ThemeGradient> topbar-gradient;
+    in-out property <ThemeGradient> catalog-gradient;
+    in-out property <ThemeGradient> wallpaper-gradient;
+    out property <brush> topbar-bg-brush: topbar-gradient.active
+        ? @linear-gradient(topbar-gradient.angle * 1deg, topbar-gradient.start 0%, topbar-gradient.middle 50%, topbar-gradient.end 100%)
+        : topbar-bg;
+    out property <brush> catalog-card-brush: catalog-gradient.active
+        ? @linear-gradient(catalog-gradient.angle * 1deg, catalog-gradient.start 0%, catalog-gradient.middle 50%, catalog-gradient.end 100%)
+        : catalog-card-bg;
+    out property <brush> wallpaper-tint-brush: wallpaper-gradient.active
+        ? @linear-gradient(wallpaper-gradient.angle * 1deg, wallpaper-gradient.start 0%, wallpaper-gradient.middle 50%, wallpaper-gradient.end 100%)
+        : HudState.bg-tint-color;
     in-out property <color> topbar-border: #ffffff14;
     in-out property <color> topbar-btn-bg: #161b25;
     in-out property <color> topbar-btn-hover: #212938;
@@ -84,6 +104,13 @@ export global I18n {
     in-out property <string> offline-account: "Офлайн профиль";
     in-out property <string> login-microsoft: "Войти через Microsoft";
     in-out property <string> login-ely: "Войти в Ely.by";
+    in-out property <string> ely-offline-only: "Ely.by — для офлайн-профилей";
+    in-out property <string> instance-folder: "Папка";
+    in-out property <string> apply-btn: "Применить";
+    in-out property <string> gradient-label: "Градиент";
+    in-out property <string> add-background: "Добавить скриншот";
+    in-out property <string> new-instance-folder: "Новая папка";
+    in-out property <string> edit-instance-folder: "Изменить папку";
     in-out property <string> authorizing: "Авторизация...";
     in-out property <string> add-offline: "Офлайн вход";
     in-out property <string> enter-nickname: "Введите никнейм...";
@@ -383,7 +410,6 @@ export global HudState {
 
     // Atmosphere (wallpaper + blurred screen backdrop + tint overlay)
     in-out property <image> bg-image;
-    in-out property <image> bg-blurred-image;
     in-out property <color> bg-tint-color: #1c2838;
     in-out property <float> bg-tint-alpha: 0.0;
 

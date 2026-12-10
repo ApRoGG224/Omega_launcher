@@ -69,6 +69,47 @@ pub struct ZoneCustomizationConfig {
     pub pattern_intensity: u8,
     pub mode: CustomizerMode,
     pub active_swatch_index: usize,
+    #[serde(default)]
+    pub gradient: Option<ZoneGradient>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ZoneGradient {
+    pub angle: f32,
+    pub colors: Vec<String>,
+}
+
+pub fn normalize_hex_color(input: &str) -> Option<String> {
+    let digits = input.trim().strip_prefix('#').unwrap_or(input.trim());
+    (digits.len() == 6 && digits.bytes().all(|digit| digit.is_ascii_hexdigit()))
+        .then(|| format!("#{}", digits.to_ascii_lowercase()))
+}
+
+pub fn parse_zone_gradient(input: &str) -> Option<ZoneGradient> {
+    let input = input.trim();
+    let mut parts = if let Some(inner) = input.strip_prefix("linear-gradient(") {
+        inner.strip_suffix(')')?.split(',').peekable()
+    } else {
+        input.split(',').peekable()
+    };
+    let angle = match parts
+        .peek()
+        .and_then(|part| part.trim().strip_suffix("deg"))
+    {
+        Some(angle) => {
+            let angle: f32 = angle.trim().parse().ok()?;
+            if !angle.is_finite() {
+                return None;
+            }
+            parts.next();
+            angle.rem_euclid(360.0)
+        }
+        None => 180.0,
+    };
+    let colors: Vec<_> = parts.map(normalize_hex_color).collect::<Option<_>>()?;
+    (2..=3)
+        .contains(&colors.len())
+        .then_some(ZoneGradient { angle, colors })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -89,6 +130,7 @@ impl Default for MenusCustomizationState {
                 pattern_intensity: 25,
                 mode: CustomizerMode::Dynamic,
                 active_swatch_index: 6,
+                gradient: None,
             },
             background: ZoneCustomizationConfig {
                 enabled: false,
@@ -97,6 +139,7 @@ impl Default for MenusCustomizationState {
                 pattern_intensity: 20,
                 mode: CustomizerMode::Dark,
                 active_swatch_index: 7,
+                gradient: None,
             },
             catalog: ZoneCustomizationConfig {
                 enabled: false,
@@ -105,6 +148,7 @@ impl Default for MenusCustomizationState {
                 pattern_intensity: 25,
                 mode: CustomizerMode::Dynamic,
                 active_swatch_index: 4,
+                gradient: None,
             },
         }
     }
@@ -134,6 +178,10 @@ pub struct LauncherSettings {
     pub resolution: String,
     pub sound_muted: bool,
     pub bg_index: usize,
+    #[serde(default)]
+    pub bg_selected_id: Option<String>,
+    #[serde(default)]
+    pub hidden_builtin_bgs: Vec<String>,
     pub bg_autoplay: bool,
     pub active_instance_id: String,
     pub active_account_name: String,
@@ -187,6 +235,8 @@ impl Default for LauncherSettings {
             resolution: "default".to_string(),
             sound_muted: false,
             bg_index: 1, // landscape_shader_mountains.png
+            bg_selected_id: None,
+            hidden_builtin_bgs: Vec::new(),
             bg_autoplay: true,
             active_instance_id: "inst_1".to_string(),
             active_account_name: "ApRoGG".to_string(),
@@ -350,7 +400,7 @@ pub struct PanelThemeColors {
 
 pub fn parse_hex_rgb(hex: &str) -> (u8, u8, u8) {
     let clean = hex.trim().trim_start_matches('#');
-    if clean.len() == 6 {
+    if clean.len() == 6 && clean.is_ascii() {
         if let (Ok(r), Ok(g), Ok(b)) = (
             u8::from_str_radix(&clean[0..2], 16),
             u8::from_str_radix(&clean[2..4], 16),
@@ -445,7 +495,12 @@ pub fn bake_themed_panel_rgba(
 ) -> RgbaImage {
     let theme = compute_panel_theme(cfg);
     let (br, bg, bb) = theme.panel_bg;
-    let mut out = RgbaImage::from_pixel(width.max(1), height.max(1), image::Rgba([br, bg, bb, 240]));
+    let brush_color = if cfg.gradient.is_some() {
+        [0, 0, 0, 0]
+    } else {
+        [br, bg, bb, 240]
+    };
+    let mut out = RgbaImage::from_pixel(width.max(1), height.max(1), image::Rgba(brush_color));
 
     let strength = (cfg.pattern_intensity.min(100) as f32 / 100.0) * 0.65;
     if strength > 0.01 {
@@ -458,6 +513,10 @@ pub fn bake_themed_panel_rgba(
                         let px = pat.get_pixel(x % pw, y % ph);
                         let pa = (px[3] as f32 / 255.0) * strength;
                         let dst = out.get_pixel_mut(x, y);
+                        if cfg.gradient.is_some() {
+                            *dst = image::Rgba([px[0], px[1], px[2], (pa * 255.0) as u8]);
+                            continue;
+                        }
                         dst[0] = (dst[0] as f32 * (1.0 - pa) + px[0] as f32 * pa).min(255.0) as u8;
                         dst[1] = (dst[1] as f32 * (1.0 - pa) + px[1] as f32 * pa).min(255.0) as u8;
                         dst[2] = (dst[2] as f32 * (1.0 - pa) + px[2] as f32 * pa).min(255.0) as u8;
@@ -472,6 +531,17 @@ pub fn bake_themed_panel_rgba(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accepts_hex_gradients_and_rejects_invalid_stops() {
+        let gradient = parse_zone_gradient("linear-gradient(-90deg, #FFFFFF, 102030)").unwrap();
+        assert_eq!(gradient.angle, 270.0);
+        assert_eq!(gradient.colors, ["#ffffff", "#102030"]);
+        assert!(parse_zone_gradient("#ffffff, #102030, #321abc").is_some());
+        assert!(parse_zone_gradient("#ffffff, broken").is_none());
+        assert!(parse_zone_gradient("linear-gradient(NaNdeg, #ffffff, #102030)").is_none());
+        assert!(normalize_hex_color("€123").is_none());
+    }
 
     #[test]
     fn settings_kv_persistence_roundtrip() {

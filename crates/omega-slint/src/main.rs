@@ -8,6 +8,7 @@ mod bridge_social;
 mod bridge_store;
 mod character_3d;
 mod state;
+mod wallpapers;
 
 use image::RgbaImage;
 use slint::ComponentHandle;
@@ -362,11 +363,44 @@ mod tests {
                 save("verify_modrinth_dropdown.png");
                 w.global::<CatalogState>().set_loader_dropdown_open(false);
 
-                // 2) Instances screen + Folder dropdown open
+                // 2) Instances screen with the folder strip
                 w.set_active_screen("instances".into());
-                w.global::<InstancesState>().set_folder_dropdown_open(true);
-                save("verify_instances_dropdown.png");
-                w.global::<InstancesState>().set_folder_dropdown_open(false);
+                w.global::<InstancesState>()
+                    .set_folders(slint::ModelRc::new(slint::VecModel::from(vec![
+                        FolderEntry {
+                            id: "all".into(),
+                            name: "Все сборки".into(),
+                            icon: "diamond_sword".into(),
+                        },
+                        FolderEntry {
+                            id: "survival".into(),
+                            name: "Выживание".into(),
+                            icon: "diamond_pickaxe".into(),
+                        },
+                    ])));
+                save("verify_instances_folders.png");
+
+                // 3) Catalog installation queue with a fallback thumbnail
+                w.set_active_screen("modrinth".into());
+                let catalog = w.global::<CatalogState>();
+                catalog.set_cart(slint::ModelRc::new(slint::VecModel::from(vec![
+                    CartItemEntry {
+                        id: "mod_0".into(),
+                        title: "Sodium Optimization".into(),
+                        project_type: "mods".into(),
+                        checked: true,
+                        status: "pending".into(),
+                        ..Default::default()
+                    },
+                ])));
+                save("verify_modrinth_queue_button.png");
+                catalog.set_cart_open(true);
+                save("verify_modrinth_queue.png");
+                catalog.set_cart_open(false);
+
+                // 4) Store search bar below the tabs
+                w.set_active_screen("store".into());
+                save("verify_store_search.png");
 
                 // 3) Home screen + Account dropdown open
                 w.set_active_screen("home".into());

@@ -2,8 +2,8 @@
 
 use image::{imageops::FilterType, GenericImageView, Rgba, RgbaImage};
 use omega_core::customization::{
-    bake_themed_panel_rgba, compute_panel_theme, load_settings, save_settings, LauncherSettings,
-    MINECRAFT_BACKGROUNDS,
+    bake_themed_panel_rgba, compute_panel_theme, load_settings, parse_hex_rgb, save_settings,
+    LauncherSettings, ZoneCustomizationConfig,
 };
 use omega_core::db;
 use omega_core::i18n::{strings, tr, Lang};
@@ -12,8 +12,8 @@ use std::path::PathBuf;
 
 use crate::character_3d::{RoamState, StageCharacter};
 use crate::{
-    AccountEntry, DockShortcutEntry, FolderEntry, HudActions, HudState, I18n, InstancesState,
-    MainWindow, ModalState, Theme,
+    AccountEntry, DockShortcutEntry, HudActions, HudState, I18n, MainWindow, ModalState, Theme,
+    ThemeGradient,
 };
 use slint::{ComponentHandle, Model, Timer, TimerMode};
 use std::cell::RefCell;
@@ -150,27 +150,11 @@ fn sample_edge_vignette(dist: f32, span: f32, a0: f32, p1: f32, a1: f32, p2: f32
     }
 }
 
-/// Loads & prepares capped-resolution sharp wallpaper + CPU pre-blurred screen backdrop off the UI thread.
-pub fn prepare_wallpaper_images(bg_index: usize) -> Option<(RgbaImage, RgbaImage)> {
-    let info = &MINECRAFT_BACKGROUNDS[bg_index % MINECRAFT_BACKGROUNDS.len()];
-    let mut raw_bytes: Option<Vec<u8>> = None;
-
-    if let Some(dir) = find_backgrounds_dir() {
-        let candidate = dir.join(info.filename);
-        if candidate.exists() {
-            raw_bytes = std::fs::read(&candidate).ok();
-        }
-    }
-
-    let raw_ref: &[u8] = match &raw_bytes {
-        Some(b) => b.as_slice(),
-        None => DEFAULT_BG_MOUNTAINS,
-    };
-
-    let dyn_img = match image::load_from_memory(raw_ref) {
-        Ok(i) => i,
-        Err(_) => image::load_from_memory(DEFAULT_BG_MOUNTAINS).ok()?,
-    };
+/// Loads and prepares the capped-resolution wallpaper off the UI thread.
+pub fn prepare_wallpaper_image(path: Option<&std::path::Path>) -> Option<RgbaImage> {
+    let dyn_img = path
+        .and_then(|path| crate::wallpapers::decode(path).ok())
+        .or_else(|| image::load_from_memory(DEFAULT_BG_MOUNTAINS).ok())?;
 
     // Cap sharp wallpaper to 960x540 and pre-bake edge-framing gradients off the UI thread
     // so Slint's CPU Software Renderer does zero per-frame gradient shading.
@@ -210,7 +194,7 @@ pub fn prepare_wallpaper_images(bg_index: usize) -> Option<(RgbaImage, RgbaImage
         }
     }
 
-    Some((sharp, RgbaImage::new(1, 1)))
+    Some(sharp)
 }
 
 #[inline]
@@ -229,6 +213,38 @@ pub fn active_lang(data_dir: &std::path::Path) -> Lang {
 }
 
 /// Synchronizes `LauncherSettings`, localized strings, and customizer themes to Slint globals.
+fn theme_gradient(
+    config: &ZoneCustomizationConfig,
+    color: impl Fn(&str) -> (u8, u8, u8),
+) -> ThemeGradient {
+    let Some(gradient) = config
+        .gradient
+        .as_ref()
+        .filter(|item| (2..=3).contains(&item.colors.len()))
+    else {
+        return ThemeGradient::default();
+    };
+    let start = color(&gradient.colors[0]);
+    let end = color(gradient.colors.last().unwrap());
+    let blend = |a: u8, b: u8| ((u16::from(a) + u16::from(b)) / 2) as u8;
+    let middle = if gradient.colors.len() == 3 {
+        color(&gradient.colors[1])
+    } else {
+        (
+            blend(start.0, end.0),
+            blend(start.1, end.1),
+            blend(start.2, end.2),
+        )
+    };
+    ThemeGradient {
+        active: config.enabled,
+        angle: gradient.angle,
+        start: slint_color(start),
+        middle: slint_color(middle),
+        end: slint_color(end),
+    }
+}
+
 pub fn apply_settings_to_ui(ui: &MainWindow, settings: &LauncherSettings) {
     let lang = Lang::from_code(&settings.lang);
     let s = strings(lang);
@@ -257,6 +273,15 @@ pub fn apply_settings_to_ui(ui: &MainWindow, settings: &LauncherSettings) {
     i18n.set_offline_account(s.offline_account.into());
     i18n.set_login_microsoft(s.login_microsoft.into());
     i18n.set_login_ely(s.login_ely.into());
+    i18n.set_ely_offline_only(
+        tr(
+            lang,
+            "Ely.by — для офлайн-профілів",
+            "Ely.by — для офлайн-профилей",
+            "Ely.by is for offline profiles",
+        )
+        .into(),
+    );
     i18n.set_authorizing(s.authorizing.into());
     i18n.set_add_offline(s.add_offline.into());
     i18n.set_enter_nickname(s.enter_nickname.into());
@@ -332,6 +357,22 @@ pub fn apply_settings_to_ui(ui: &MainWindow, settings: &LauncherSettings) {
     i18n.set_create_instance(s.create_instance.into());
     i18n.set_import_instance(s.import_instance.into());
     i18n.set_folder_all(s.folder_all.into());
+    i18n.set_instance_folder(tr(lang, "Тека", "Папка", "Folder").into());
+    i18n.set_apply_btn(tr(lang, "Застосувати", "Применить", "Apply").into());
+    i18n.set_gradient_label(tr(lang, "Градієнт", "Градиент", "Gradient").into());
+    i18n.set_add_background(
+        tr(
+            lang,
+            "Додати знімок екрана",
+            "Добавить скриншот",
+            "Add screenshot",
+        )
+        .into(),
+    );
+    i18n.set_new_instance_folder(tr(lang, "Нова тека", "Новая папка", "New folder").into());
+    i18n.set_edit_instance_folder(
+        tr(lang, "Редагувати теку", "Изменить папку", "Edit folder").into(),
+    );
     i18n.set_folder_survival(s.folder_survival.into());
     i18n.set_folder_pvp(s.folder_pvp.into());
     i18n.set_folder_modpacks(s.folder_modpacks.into());
@@ -501,42 +542,17 @@ pub fn apply_settings_to_ui(ui: &MainWindow, settings: &LauncherSettings) {
     i18n.set_ms_device_desc(s.ms_device_desc.into());
     i18n.set_copy_open_site(s.copy_open_site.into());
 
-    // Keep Instances folder dropdown translated cleanly in sync with active language
-    let inst_st = ui.global::<InstancesState>();
-    let folders = vec![
-        FolderEntry {
-            id: "all".into(),
-            name: s.folder_all.into(),
-            icon: "diamond_sword".into(),
-        },
-        FolderEntry {
-            id: "folder_survival".into(),
-            name: s.folder_survival.into(),
-            icon: "diamond_pickaxe".into(),
-        },
-        FolderEntry {
-            id: "folder_pvp".into(),
-            name: s.folder_pvp.into(),
-            icon: "netherite_sword".into(),
-        },
-        FolderEntry {
-            id: "folder_mods".into(),
-            name: s.folder_modpacks.into(),
-            icon: "end_crystal".into(),
-        },
-    ];
-    let cur_folder = inst_st.get_selected_folder_id().to_string();
-    if let Some(f) = folders.iter().find(|f| f.id == cur_folder) {
-        inst_st.set_selected_folder_name(f.name.clone());
-    }
-    inst_st.set_folders(ModelRc::new(VecModel::from(folders)));
-
     // Apply Theme + Menu Customizer
     let theme = ui.global::<Theme>();
     theme.set_button_radius(settings.button_shape_preset.border_radius_px());
 
     let top_cfg = &settings.menus_customization.topbar;
     theme.set_topbar_custom_enabled(top_cfg.enabled);
+    theme.set_topbar_gradient(theme_gradient(top_cfg, |color| {
+        let mut stop = top_cfg.clone();
+        stop.color = color.into();
+        compute_panel_theme(&stop).panel_bg
+    }));
     if top_cfg.enabled {
         let tc = compute_panel_theme(top_cfg);
         theme.set_topbar_bg(slint_color(tc.panel_bg));
@@ -557,6 +573,11 @@ pub fn apply_settings_to_ui(ui: &MainWindow, settings: &LauncherSettings) {
 
     let cat_cfg = &settings.menus_customization.catalog;
     theme.set_catalog_custom_enabled(cat_cfg.enabled);
+    theme.set_catalog_gradient(theme_gradient(cat_cfg, |color| {
+        let mut stop = cat_cfg.clone();
+        stop.color = color.into();
+        compute_panel_theme(&stop).card_bg
+    }));
     if cat_cfg.enabled {
         let cc = compute_panel_theme(cat_cfg);
         theme.set_catalog_bg(slint_color(cc.panel_bg));
@@ -566,6 +587,7 @@ pub fn apply_settings_to_ui(ui: &MainWindow, settings: &LauncherSettings) {
 
     let hud = ui.global::<HudState>();
     let bg_cfg = &settings.menus_customization.background;
+    theme.set_wallpaper_gradient(theme_gradient(bg_cfg, parse_hex_rgb));
     if bg_cfg.enabled {
         let (r, g, b) = omega_core::customization::parse_hex_rgb(&bg_cfg.color);
         hud.set_bg_tint_color(Color::from_rgb_u8(r, g, b));
@@ -644,9 +666,10 @@ pub fn sync_hud_accounts_and_shortcuts(
     );
     hud.set_accounts(ModelRc::new(VecModel::from(entries)));
 
-    let shortcuts: Vec<DockShortcutEntry> = instances
+    let shortcuts: Vec<DockShortcutEntry> = db::load_recent_instance_ids(&conn, 4)
+        .unwrap_or_default()
         .iter()
-        .take(4)
+        .filter_map(|id| instances.iter().find(|inst| &inst.id == id))
         .map(|inst| DockShortcutEntry {
             id: inst.id.clone().into(),
             name: inst.name.clone().into(),
@@ -907,52 +930,50 @@ pub fn wire_hud(ui: &MainWindow, data_dir: PathBuf, stage: Arc<StdMutex<StageCha
         }
     }
 
-    // Async initial wallpaper decode + periodic auto-cycle off UI thread
+    // Decode one wallpaper at a time and cycle through visible entries.
     let ui_bg = ui.as_weak();
     let dir_bg = data_dir.clone();
-    let initial_idx = settings.bg_index;
+    let initial_request = crate::wallpapers::next_request();
     tokio::spawn(async move {
-        if let Ok(Some((sharp, blurred))) =
-            tokio::task::spawn_blocking(move || prepare_wallpaper_images(initial_idx)).await
-        {
-            let ui_first = ui_bg.clone();
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(w) = ui_first.upgrade() {
-                    let hud = w.global::<HudState>();
-                    hud.set_bg_image(rgba_to_slint_image(&sharp));
-                    hud.set_bg_blurred_image(rgba_to_slint_image(&blurred));
-                }
-            });
-        }
+        let items = crate::wallpapers::list(&dir_bg, &settings);
+        let mut configured = crate::wallpapers::selected_id(&settings).to_owned();
+        let mut current =
+            crate::wallpapers::selected(&items, &settings).map(|item| item.id.clone());
+        let path =
+            crate::wallpapers::selected(&items, &settings).and_then(|item| item.path.clone());
+        crate::wallpapers::load(ui_bg.clone(), initial_request, path).await;
 
-        let mut tick = tokio::time::interval(std::time::Duration::from_secs(28));
+        let mut tick = tokio::time::interval(Duration::from_secs(28));
         tick.tick().await;
-        let mut cur_idx = initial_idx;
         loop {
             tick.tick().await;
             if !IS_HOME_SCREEN.load(Ordering::Relaxed) {
                 continue;
             }
-            let s = load_or_init_settings(&dir_bg);
-            if !s.bg_autoplay {
+            let settings = load_or_init_settings(&dir_bg);
+            if !settings.bg_autoplay {
                 continue;
             }
-            cur_idx = (cur_idx + 1) % MINECRAFT_BACKGROUNDS.len();
-            let ui_inner = ui_bg.clone();
-            let next_idx = cur_idx;
-            if let Ok(Some((sharp, blurred))) =
-                tokio::task::spawn_blocking(move || prepare_wallpaper_images(next_idx)).await
-            {
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(w) = ui_inner.upgrade() {
-                        if w.get_active_screen() == "home" {
-                            let hud = w.global::<HudState>();
-                            hud.set_bg_image(rgba_to_slint_image(&sharp));
-                            hud.set_bg_blurred_image(rgba_to_slint_image(&blurred));
-                        }
-                    }
-                });
+            let items = crate::wallpapers::list(&dir_bg, &settings);
+            if items.len() < 2 {
+                continue;
             }
+            let choice = crate::wallpapers::selected_id(&settings);
+            if configured != choice {
+                configured = choice.to_owned();
+                current = Some(configured.clone());
+            }
+            let index = items
+                .iter()
+                .position(|item| Some(&item.id) == current.as_ref());
+            let next = &items[index.map_or(0, |index| (index + 1) % items.len())];
+            current = Some(next.id.clone());
+            crate::wallpapers::load(
+                ui_bg.clone(),
+                crate::wallpapers::next_request(),
+                next.path.clone(),
+            )
+            .await;
         }
     });
 
@@ -981,6 +1002,8 @@ pub fn wire_hud(ui: &MainWindow, data_dir: PathBuf, stage: Arc<StdMutex<StageCha
                     }
                 });
                 crate::bridge_store::sync_cos_timer(&w);
+                w.global::<crate::SettingsActions>()
+                    .invoke_refresh_backgrounds();
 
                 if screen == "servers" {
                     crate::bridge_social::refresh_and_ping_servers(&w, dir_c.clone());
@@ -1193,6 +1216,9 @@ pub fn wire_hud(ui: &MainWindow, data_dir: PathBuf, stage: Arc<StdMutex<StageCha
         let ui_w = ui.as_weak();
         actions.on_login_ely(move || {
             if let Some(w) = ui_w.upgrade() {
+                if w.global::<HudState>().get_active_account_type() == "microsoft" {
+                    return;
+                }
                 w.global::<HudState>().set_account_dropdown_open(false);
                 let ms = w.global::<ModalState>();
                 ms.set_ely_nickname("".into());

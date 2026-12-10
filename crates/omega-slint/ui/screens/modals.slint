@@ -1,5 +1,5 @@
 // Overlay Modals: CreateInstance (with 923+ Versions), ImportArchive, InstanceEditor, CartQueue, OmegaLogin, DeviceCode.
-import { ScrollView } from "std-widgets.slint";
+import { ComboBox, ScrollView } from "std-widgets.slint";
 import { Theme, I18n, HudState } from "../globals.slint";
 import { ObsidianButton, ObsidianIconButton, ModalShell, InstanceIconBadge, PixelSpinner } from "../components.slint";
 import { InstancesState, InstancesActions } from "instances.slint";
@@ -204,6 +204,21 @@ export component CreateInstanceModal inherits ModalShell {
                         }
                     }
                 }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: I18n.instance-folder;
+                color: #94a3b8;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+            ComboBox {
+                width: 180px;
+                model: InstancesState.folder-labels;
+                current-index <=> InstancesState.create-folder-index;
             }
         }
 
@@ -849,6 +864,22 @@ export component InstanceEditorModal inherits ModalShell {
             spacing: 10px;
 
             HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: I18n.instance-folder;
+                    color: #94a3b8;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+                ComboBox {
+                    width: 180px;
+                    model: InstancesState.folder-labels;
+                    current-index: InstancesState.editor-folder-index;
+                    selected => { InstancesActions.set-editor-folder(self.current-index); }
+                }
+            }
+
+            HorizontalLayout {
                 spacing: 12px;
                 VerticalLayout {
                     horizontal-stretch: 1;
@@ -1047,7 +1078,7 @@ export component CartQueueModal inherits ModalShell {
                 }
 
                 for item[idx] in CatalogState.cart : Rectangle {
-                    height: 52px;
+                    height: 56px;
                     border-radius: 10px;
                     background: #121722;
                     border-width: 1px;
@@ -1055,17 +1086,52 @@ export component CartQueueModal inherits ModalShell {
                                 : (item.status == "error" ? #ef444488 : #ffffff18);
 
                     HorizontalLayout {
-                        padding: 10px;
+                        padding-left: 10px;
+                        padding-right: 10px;
                         spacing: 10px;
 
-                        ObsidianButton {
+                        Rectangle {
                             width: 28px;
-                            height: 28px;
-                            y: 2px;
-                            text: item.checked ? "✓" : "";
-                            active: item.checked;
-                            enabled: !CatalogState.cart-installing;
-                            clicked => { CatalogActions.toggle-cart-item(idx); }
+                            ObsidianButton {
+                                width: parent.width;
+                                height: 28px;
+                                y: (parent.height - self.height) / 2;
+                                text: item.checked ? "✓" : "";
+                                active: item.checked;
+                                enabled: !CatalogState.cart-installing;
+                                accessible-role: checkbox;
+                                accessible-label: item.title;
+                                accessible-checked: item.checked;
+                                accessible-action-default => { if (self.enabled) { self.clicked(); } }
+                                clicked => { CatalogActions.toggle-cart-item(idx); }
+                            }
+                        }
+
+                        Rectangle {
+                            width: 40px;
+                            Rectangle {
+                                width: 40px;
+                                height: 40px;
+                                y: (parent.height - self.height) / 2;
+                                border-radius: 8px;
+                                background: #0d1117;
+                                clip: true;
+
+                                if item.has-icon : Image {
+                                    source: item.icon-image;
+                                    image-fit: cover;
+                                }
+                                if !item.has-icon : Image {
+                                    width: 20px;
+                                    height: 20px;
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                    source: item.project-type == "shaders" ? @image-url("../../assets/svg/palette.svg")
+                                        : item.project-type == "tex" || item.project-type == "modpacks" ? @image-url("../../assets/svg/package.svg")
+                                        : @image-url("../../assets/svg/puzzle.svg");
+                                    colorize: #94a3b8;
+                                }
+                            }
                         }
 
                         VerticalLayout {
@@ -1091,15 +1157,18 @@ export component CartQueueModal inherits ModalShell {
                             }
                         }
 
-                        ObsidianIconButton {
-                            width: 30px;
-                            height: 28px;
-                            y: 2px;
-                            danger: true;
-                            icon-size: 14px;
-                            icon-source: @image-url("../../assets/svg/trash.svg");
-                            enabled: !CatalogState.cart-installing;
-                            clicked => { CatalogActions.remove-cart-item(idx); }
+                        Rectangle {
+                            width: 32px;
+                            ObsidianIconButton {
+                                width: parent.width;
+                                height: 32px;
+                                y: (parent.height - self.height) / 2;
+                                danger: true;
+                                icon-size: 14px;
+                                icon-source: @image-url("../../assets/svg/trash.svg");
+                                enabled: !CatalogState.cart-installing;
+                                clicked => { CatalogActions.remove-cart-item(idx); }
+                            }
                         }
                     }
                 }
@@ -1107,7 +1176,7 @@ export component CartQueueModal inherits ModalShell {
         }
 
         HorizontalLayout {
-            alignment: end;
+            alignment: center;
             spacing: 8px;
             ObsidianButton {
                 width: 110px;

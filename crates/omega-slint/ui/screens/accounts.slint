@@ -63,7 +63,8 @@ export component AccountsScreenView inherits Rectangle {
                     ObsidianButton {
                         horizontal-stretch: 1;
                         height: 40px;
-                        text: I18n.login-ely;
+                        enabled: HudState.active-account-type != "microsoft";
+                        text: self.enabled ? I18n.login-ely : I18n.ely-offline-only;
                         clicked => { HudActions.login-ely(); }
                     }
                 }

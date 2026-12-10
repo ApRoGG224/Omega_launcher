@@ -34,10 +34,15 @@ export struct MicrosoftCapeEntry {
 export global StoreState {
     in-out property <string> active-tab: "skins"; // "skins" | "recent" | "capes" | "cos"
     in-out property <string> skin-query: "";
+    in-out property <string> skins-applied-query: "";
     in-out property <string> skin-model: "default"; // "default" | "slim"
     in-out property <bool> skins-loading: false;
     in-out property <bool> skins-loading-more: false;
     in-out property <bool> skins-has-more: true;
+    in-out property <int> skins-first-page: 0;
+    in-out property <int> skins-last-page: 0;
+    in-out property <int> skins-first-page-size: 0;
+    in-out property <length> skins-scroll-y: 0px;
     in-out property <string> skins-error: "";
     in-out property <[InsideSkinEntry]> inside-skins: [];
     in-out property <[RecentSkinEntry]> recent-skins: [];
@@ -77,6 +82,7 @@ export global StoreActions {
     callback switch-tab(string);
     callback search-skins(string);
     callback load-more-skins();
+    callback load-previous-skins();
     callback toggle-skin-model(string);
     callback equip-inside-skin(int);
     callback upload-custom-skin();
@@ -129,7 +135,7 @@ export component StoreScreenView inherits Rectangle {
         spacing: 14px;
         padding: 4px;
 
-        // Top Header + 4 Tabs + Skin Controls
+        // Store tabs
         HorizontalLayout {
             spacing: 10px;
             alignment: space-between;
@@ -158,93 +164,98 @@ export component StoreScreenView inherits Rectangle {
                     clicked => { StoreActions.switch-tab("cos"); }
                 }
             }
-
-            if StoreState.active-tab == "skins" : HorizontalLayout {
-                spacing: 8px;
-                horizontal-stretch: 1;
-
-                // Search input
-                Rectangle {
-                    horizontal-stretch: 1;
-                    min-width: 130px;
-                    max-width: 220px;
-                    height: 36px;
-                    border-radius: 9px;
-                    background: #090c11eb;
-                    border-width: 1px;
-                    border-color: skin-in.has-focus ? #5796dc : #ffffff18;
-
-                    skin-in := TextInput {
-                        x: 10px;
-                        width: parent.width - 42px;
-                        height: 36px;
-                        text <=> StoreState.skin-query;
-                        color: #f8fafc;
-                        font-family: Theme.font-ui;
-                        font-size: 12.5px;
-                        vertical-alignment: center;
-                        accepted => { StoreActions.search-skins(StoreState.skin-query); }
-                    }
-
-                    if StoreState.skin-query == "" : Text {
-                        x: 10px;
-                        width: parent.width - 42px;
-                        height: 36px;
-                        text: I18n.skin-search-ph;
-                        color: #64748b;
-                        font-family: Theme.font-ui;
-                        font-size: 12px;
-                        vertical-alignment: center;
-                    }
-
-                    Rectangle {
-                        x: parent.width - 32px;
-                        y: 4px;
-                        width: 28px;
-                        height: 28px;
-                        border-radius: 6px;
-                        background: sbtn.has-hover ? #ffffff18 : transparent;
-
-                        Image {
-                            width: 15px;
-                            height: 15px;
-                            x: 6.5px;
-                            y: 6.5px;
-                            source: @image-url("../../assets/svg/search.svg");
-                            colorize: #94a3b8;
-                        }
-                        sbtn := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { StoreActions.search-skins(StoreState.skin-query); }
-                        }
-                    }
-                }
-
-                // Steve / Alex Toggle
-                ObsidianButton {
-                    width: 76px;
-                    text: StoreState.skin-model == "slim" ? "Alex" : "Steve";
-                    active: true;
-                    clicked => {
-                        StoreActions.toggle-skin-model(StoreState.skin-model == "slim" ? "default" : "slim");
-                    }
-                }
-
-                ObsidianButton {
-                    width: 118px;
-                    text: I18n.upload-png;
-                    clicked => { StoreActions.upload-custom-skin(); }
-                }
-
-                ObsidianButton {
-                    width: 114px;
-                    primary: true;
-                    text: I18n.login-ely;
-                    clicked => { StoreActions.login-ely(); }
-                }
-            }
         }
 
+        if StoreState.active-tab == "skins" : HorizontalLayout {
+            spacing: 8px;
+            horizontal-stretch: 1;
+
+            // Search input
+            Rectangle {
+                horizontal-stretch: 1;
+                min-width: 220px;
+                height: 36px;
+                border-radius: 9px;
+                background: #090c11eb;
+                border-width: 1px;
+                border-color: skin-in.has-focus ? #5796dc : #ffffff18;
+
+                skin-in := TextInput {
+                    x: 10px;
+                    width: parent.width - 42px;
+                    height: 36px;
+                    text <=> StoreState.skin-query;
+                    color: #f8fafc;
+                    font-family: Theme.font-ui;
+                    font-size: 12.5px;
+                    vertical-alignment: center;
+                    accepted => { StoreActions.search-skins(StoreState.skin-query); }
+                }
+
+                if StoreState.skin-query == "" : Text {
+                    x: 10px;
+                    width: parent.width - 42px;
+                    height: 36px;
+                    text: I18n.skin-search-ph;
+                    color: #64748b;
+                    font-family: Theme.font-ui;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+
+                Rectangle {
+                    x: parent.width - 32px;
+                    y: 4px;
+                    width: 28px;
+                    height: 28px;
+                    border-radius: 6px;
+                    background: sbtn.has-hover ? #ffffff18 : transparent;
+
+                    Image {
+                        width: 15px;
+                        height: 15px;
+                        x: 6.5px;
+                        y: 6.5px;
+                        source: @image-url("../../assets/svg/search.svg");
+                        colorize: #94a3b8;
+                    }
+                    sbtn := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { StoreActions.search-skins(StoreState.skin-query); }
+                    }
+                }
+            }
+
+            // Steve / Alex Toggle
+            ObsidianButton {
+                width: 76px;
+                text: StoreState.skin-model == "slim" ? "Alex" : "Steve";
+                active: true;
+                clicked => {
+                    StoreActions.toggle-skin-model(StoreState.skin-model == "slim" ? "default" : "slim");
+                }
+            }
+
+            ObsidianButton {
+                width: 118px;
+                text: I18n.upload-png;
+                clicked => { StoreActions.upload-custom-skin(); }
+            }
+
+            if HudState.active-account-type != "microsoft" : ObsidianButton {
+                width: 136px;
+                primary: true;
+                text: I18n.login-ely;
+                clicked => { StoreActions.login-ely(); }
+            }
+            if HudState.active-account-type == "microsoft" : Text {
+                text: I18n.ely-offline-only;
+                color: #94a3b8;
+                font-family: Theme.font-ui;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+        }
         // TAB 1: Online 54k+ Skins Catalog (Minecraft-Inside)
         if StoreState.active-tab == "skins" : Rectangle {
             vertical-stretch: 1;
@@ -276,7 +287,19 @@ export component StoreScreenView inherits Rectangle {
                 vertical-alignment: center;
             }
 
-            if !StoreState.skins-loading : ScrollView {
+            if !StoreState.skins-loading : skins-scroll := ScrollView {
+                content-y <=> StoreState.skins-scroll-y;
+
+                scrolled => {
+                    if (!StoreState.skins-loading-more && StoreState.inside-skins.length > 0) {
+                        if (StoreState.skins-has-more && self.content-height + self.content-y - self.visible-height < 160px) {
+                            StoreActions.load-more-skins();
+                        } else if (StoreState.skins-first-page > 1 && self.content-y > -100px) {
+                            StoreActions.load-previous-skins();
+                        }
+                    }
+                }
+
                 VerticalLayout {
                     spacing: 12px;
                     padding-bottom: 12px;
@@ -338,16 +361,21 @@ export component StoreScreenView inherits Rectangle {
                         }
                     }
 
-                    if StoreState.skins-has-more : HorizontalLayout {
-                        alignment: center;
-                        padding-top: 6px;
-                        ObsidianButton {
-                            width: 220px;
-                            text: StoreState.skins-loading-more ? "..." : I18n.load-more;
-                            enabled: !StoreState.skins-loading-more;
-                            clicked => { StoreActions.load-more-skins(); }
-                        }
-                    }
+                }
+            }
+
+            if StoreState.skins-loading-more : Rectangle {
+                width: 42px;
+                height: 30px;
+                x: (parent.width - self.width) / 2;
+                y: StoreState.skins-first-page > 1 && StoreState.skins-scroll-y > -100px
+                    ? 8px : parent.height - self.height - 8px;
+                border-radius: 9px;
+                background: #0d1117;
+                PixelSpinner {
+                    size: 18px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
                 }
             }
         }

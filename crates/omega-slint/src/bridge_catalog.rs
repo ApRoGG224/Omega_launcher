@@ -589,7 +589,7 @@ pub fn wire_catalog(ui: &MainWindow, data_dir: PathBuf) {
                             x: 0.0,
                             y: 0.0,
                             icon: Some("end_crystal".to_string()),
-                            group_name: Some("folder_mods".to_string()),
+                            group_name: None,
                             play_time_ms: Some(0),
                             last_played_at: None,
                         };
@@ -629,7 +629,8 @@ pub fn wire_catalog(ui: &MainWindow, data_dir: PathBuf) {
                     id: card.id.clone(),
                     title: card.title.clone(),
                     project_type: card.project_type.clone(),
-                    loader_text: card.loader_1.clone(),
+                    icon_image: card.icon_image.clone(),
+                    has_icon: card.has_icon,
                     checked: true,
                     status: "pending".into(),
                     error_msg: "".into(),
@@ -703,15 +704,18 @@ pub fn wire_catalog(ui: &MainWindow, data_dir: PathBuf) {
             let inst_id = hud.get_active_instance_id().to_string();
             let mc_ver = hud.get_active_instance_version().to_string();
             let loader = hud.get_active_instance_loader().to_string().to_lowercase();
-            let cart_snapshot: Vec<CartItemEntry> = st.get_cart().iter().collect();
+            let downloads: Vec<_> = st
+                .get_cart()
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| entry.checked && entry.status != "done")
+                .map(|(index, entry)| (index, entry.id.to_string(), entry.project_type.to_string()))
+                .collect();
             let ui_inner = w.as_weak();
             let dir_u = dir_c.clone();
 
             tokio::spawn(async move {
-                for (i, entry) in cart_snapshot.into_iter().enumerate() {
-                    if !entry.checked || entry.status == "done" {
-                        continue;
-                    }
+                for (i, project_id, project_type) in downloads {
                     let ui_tick = ui_inner.clone();
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(win) = ui_tick.upgrade() {
@@ -723,14 +727,14 @@ pub fn wire_catalog(ui: &MainWindow, data_dir: PathBuf) {
                         }
                     });
 
-                    let p_type = match entry.project_type.as_str() {
+                    let p_type = match project_type.as_str() {
                         "shaders" => "shader",
                         "tex" => "resourcepack",
                         _ => "mod",
                     };
                     let res = omega_core::download::download_mod(
                         &dir_u,
-                        &entry.id,
+                        &project_id,
                         &mc_ver,
                         &loader,
                         &inst_id,
@@ -963,7 +967,7 @@ pub fn wire_catalog(ui: &MainWindow, data_dir: PathBuf) {
                             x: 0.0,
                             y: 0.0,
                             icon: Some("end_crystal".to_string()),
-                            group_name: Some("folder_mods".to_string()),
+                            group_name: None,
                             play_time_ms: Some(0),
                             last_played_at: None,
                         };

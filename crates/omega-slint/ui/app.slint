@@ -5,7 +5,7 @@
 // Layer 3: Dock Layer (PlayDock)
 // Layer 4: Screens Layer (Store, Instances, Modrinth, Accounts, Servers, Friends, Console, Settings)
 
-import { Theme, I18n, HudState, HudActions, AccountEntry, DockShortcutEntry } from "globals.slint";
+import { Theme, I18n, HudState, HudActions, AccountEntry, DockShortcutEntry, ThemeGradient } from "globals.slint";
 import { TopBar, GitHubButton, SoundButton, TopBarAccountDropdown } from "topbar.slint";
 import { PlayDock } from "dock.slint";
 import {
@@ -47,7 +47,7 @@ import {
 } from "screens/settings.slint";
 
 export {
-    Theme, I18n, HudState, HudActions, AccountEntry, DockShortcutEntry,
+    Theme, ThemeGradient, I18n, HudState, HudActions, AccountEntry, DockShortcutEntry,
     StoreState, StoreActions, InsideSkinEntry, RecentSkinEntry, MicrosoftCapeEntry,
     InstancesState, InstancesActions, InstanceEntry, FolderEntry, VersionCatalogEntry,
     EditorModRow, EditorWorldRow, EditorScreenshotRow,
@@ -89,12 +89,12 @@ export component MainWindow inherits Window {
         capture-key-pressed(ev) => {
             if (ev.text == Key.Escape) {
                 if (HudState.account-dropdown-open
-                    || InstancesState.folder-dropdown-open
+                    || InstancesState.folder-editing
                     || CatalogState.loader-dropdown-open
                     || CatalogState.sort-dropdown-open
                     || root.any-modal-open)
                 {
-                    InstancesState.folder-dropdown-open = false;
+                    InstancesState.folder-editing = false;
                     CatalogState.loader-dropdown-open = false;
                     CatalogState.sort-dropdown-open = false;
                     if (InstancesState.create-modal-open) { InstancesActions.close-create-modal(); }
@@ -132,7 +132,7 @@ export component MainWindow inherits Window {
         if HudState.bg-tint-alpha > 0.01 : Rectangle {
             width: 100%;
             height: 100%;
-            background: HudState.bg-tint-color;
+            background: Theme.wallpaper-tint-brush;
             opacity: HudState.bg-tint-alpha;
         }
     }

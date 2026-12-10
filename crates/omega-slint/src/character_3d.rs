@@ -718,8 +718,8 @@ pub fn render_player_into(
     // Optional Cape (10x16x1 attached at back shoulders)
     if let Some(cape_img) = cape {
         let cape_xf = body_xf
-            .mul(Mat4::translation(0.0, 11.8, -2.2))
-            .mul(Mat4::rot_x(-pose.cape_rot_x));
+            .mul(Mat4::translation(0.0, 11.8, -2.6))
+            .mul(Mat4::rot_x(pose.cape_rot_x.clamp(0.10, 1.35)));
         r.draw_mc_box(
             cape_xf, cape_img, 0.0, -8.0, -0.5, 10.0, 16.0, 1.0, 0.0, 0.0, 10.0, 16.0, 1.0, true,
         );
@@ -1312,7 +1312,11 @@ impl StageCharacter {
         self.pose.r_elbow = lerp(self.pose.r_elbow, 0.2 + cvy.abs() * 0.004, blend);
         self.pose.l_knee = lerp(self.pose.l_knee, 0.16 + cvy.abs() * 0.004, blend);
         self.pose.r_knee = lerp(self.pose.r_knee, 0.16 + cvy.abs() * 0.004, blend);
-        self.pose.cape_rot_x = lerp(self.pose.cape_rot_x, 0.35 - cvy * 0.01, blend);
+        self.pose.cape_rot_x = lerp(
+            self.pose.cape_rot_x,
+            (0.35 - cvy * 0.01).clamp(0.10, 1.35),
+            blend,
+        );
     }
 
     fn step_falling(&mut self, dt: f32) {

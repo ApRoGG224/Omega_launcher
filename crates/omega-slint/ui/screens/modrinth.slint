@@ -26,7 +26,8 @@ export struct CartItemEntry {
     id: string,
     title: string,
     project-type: string,
-    loader-text: string,
+    icon-image: image,
+    has-icon: bool,
     checked: bool,
     status: string, // "pending" | "installing" | "done" | "error"
     error-msg: string,
@@ -151,7 +152,7 @@ export component ModrinthScreenView inherits Rectangle {
         spacing: 12px;
         padding: 4px;
 
-        // Dual Dock Header: Category Tabs (left) + Source Switcher & Target & Queue (right)
+        // Category tabs, target instance, and source switcher
         HorizontalLayout {
             alignment: space-between;
             spacing: 10px;
@@ -245,13 +246,6 @@ export component ModrinthScreenView inherits Rectangle {
                     }
                 }
 
-                // Cart Queue Button
-                ObsidianButton {
-                    width: 120px;
-                    primary: CatalogState.cart.length > 0;
-                    text: I18n.queue-btn + " (" + CatalogState.cart.length + ")";
-                    clicked => { CatalogActions.open-cart(); }
-                }
             }
         }
 
@@ -439,7 +433,7 @@ export component ModrinthScreenView inherits Rectangle {
 
                 VerticalLayout {
                     spacing: 12px;
-                    padding-bottom: 12px;
+                    padding-bottom: 48px;
 
                     // 2-column grid of uniform 142px height cards
                     for row-idx in Math.ceil(CatalogState.items.length / 2) : HorizontalLayout {
@@ -451,7 +445,7 @@ export component ModrinthScreenView inherits Rectangle {
                             height: 142px;
                             border-radius: 12px;
                             background: idx < CatalogState.items.length
-                                ? (Theme.catalog-custom-enabled ? Theme.catalog-card-bg : #0d1117f2)
+                                ? (Theme.catalog-custom-enabled ? Theme.catalog-card-brush : #0d1117f2)
                                 : transparent;
                             border-width: idx < CatalogState.items.length ? 1px : 0px;
                             border-color: idx < CatalogState.items.length && CatalogState.items[idx].in-cart
@@ -655,6 +649,20 @@ export component ModrinthScreenView inherits Rectangle {
                     y: (parent.height - self.height) / 2;
                     block-color: #e6e8ec;
                 }
+            }
+
+            ObsidianButton {
+                x: 8px;
+                y: parent.height - self.height - 8px;
+                width: max(58px, self.preferred-width);
+                primary: true;
+                has-icon: true;
+                icon-source: @image-url("../../assets/svg/cart.svg");
+                text: "\{CatalogState.cart.length}";
+                accessible-role: button;
+                accessible-label: I18n.queue-btn + " (" + CatalogState.cart.length + ")";
+                accessible-action-default => { CatalogActions.open-cart(); }
+                clicked => { CatalogActions.open-cart(); }
             }
         }
     }

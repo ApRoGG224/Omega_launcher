@@ -785,6 +785,10 @@ pub fn wire_social(
         mod_acts.on_submit_ely_auth(move || {
             let Some(w) = ui_w.upgrade() else { return };
             let ms = w.global::<ModalState>();
+            if ms.get_ely_busy() || w.global::<HudState>().get_active_account_type() == "microsoft"
+            {
+                return;
+            }
             let nick = ms.get_ely_nickname().trim().to_string();
             if !is_valid_mc_nickname(&nick) {
                 ms.set_ely_error(w.global::<I18n>().get_nick_validation_err());
@@ -806,6 +810,12 @@ pub fn wire_social(
 
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(win) = ui_inner.upgrade() {
+                        if win.global::<HudState>().get_active_account_type() == "microsoft" {
+                            let ms = win.global::<ModalState>();
+                            ms.set_ely_busy(false);
+                            ms.set_ely_login_open(false);
+                            return;
+                        }
                         {
                             if let Ok(conn) = omega_core::db::init_db(&dir_u) {
                                 let _ = omega_core::db::add_account(

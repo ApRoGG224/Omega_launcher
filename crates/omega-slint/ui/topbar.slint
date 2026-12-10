@@ -219,7 +219,7 @@ export component SoundButton inherits Rectangle {
     }
 }
 
-component TopBarSlot inherits HorizontalLayout {
+export component TopBarSlot inherits HorizontalLayout {
     in property <string> item-id;
 
     if item-id == "profile" : prof-btn := Rectangle {
@@ -465,7 +465,7 @@ export component TopBar inherits Rectangle {
     height: 46px;
     width: layout-row.preferred-width;
     border-radius: 12px;
-    background: Theme.topbar-custom-enabled ? Theme.topbar-bg : #0d111ae6;
+    background: Theme.topbar-custom-enabled ? Theme.topbar-bg-brush : #0d111ae6;
     border-width: 1px;
     border-color: Theme.topbar-custom-enabled ? Theme.topbar-border : #ffffff1a;
 
@@ -504,7 +504,7 @@ export component TopBarAccountDropdown inherits Rectangle {
     width: 266px;
     height: acc-col.preferred-height;
     border-radius: 10px;
-    background: Theme.topbar-custom-enabled ? Theme.topbar-bg : #0e1118;
+    background: Theme.topbar-custom-enabled ? Theme.topbar-bg-brush : #0e1118;
     border-width: 1px;
     border-color: Theme.topbar-custom-enabled ? Theme.topbar-border : #ffffff1a;
 

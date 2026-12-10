@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 use crate::bridge_instances::refresh_instances_list;
 use crate::bridge_social::SocialRuntime;
 use crate::state::{
-    active_lang, copy_to_clipboard, load_or_init_settings, prepare_wallpaper_images,
-    rgba_to_slint_image, save_file_native, show_toast, sync_launch_state,
+    active_lang, copy_to_clipboard, load_or_init_settings, save_file_native, show_toast,
+    sync_launch_state,
 };
 use crate::{ConsoleActions, ConsoleLogLine, ConsoleState, HudActions, HudState, MainWindow};
 
@@ -343,6 +343,20 @@ pub fn wire_launch_and_console(
                 Ok(mut active_game) => {
                     lf_u.store(false, Ordering::SeqCst);
                     let pid = active_game.pid;
+                    let started_at = Instant::now();
+                    let started_timestamp = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_millis()
+                        .to_string();
+                    if let Ok(conn) = omega_core::db::init_db(&dir_u) {
+                        let _ = omega_core::db::add_instance_play_time(
+                            &conn,
+                            &inst_id,
+                            0,
+                            &started_timestamp,
+                        );
+                    }
                     sr_u.set_presence("in_game", Some(format!("{loader} {mc_ver}")), quick_play);
 
                     if settings.launch_window_mode == LaunchWindowMode::CloseOnLaunch {
@@ -355,15 +369,16 @@ pub fn wire_launch_and_console(
 
                     let hide_win = settings.launch_window_mode == LaunchWindowMode::HideToHibernate;
                     let ui_run = ui_async.clone();
+                    let dir_run = dir_u.clone();
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(win) = ui_run.upgrade() {
                             sync_launch_state(&win, "running", true);
                             win.global::<ConsoleState>().set_game_pid(pid as i32);
+                            refresh_instances_list(&win, &dir_run);
                             if hide_win {
                                 // Free large decoded wallpaper & stage sprites while hibernating to keep background RAM minimal
                                 let hud = win.global::<HudState>();
                                 hud.set_bg_image(slint::Image::default());
-                                hud.set_bg_blurred_image(slint::Image::default());
                                 hud.set_stage_char_image(slint::Image::default());
                                 let _ = win.window().hide();
                             }
@@ -431,23 +446,15 @@ pub fn wire_launch_and_console(
                     }
 
                     // Wait cleanly for Minecraft child process exit off executor thread
-                    let started_at = Instant::now();
-                    let status_res = tokio::task::spawn_blocking(move || active_game.child.wait()).await;
+                    let status_res =
+                        tokio::task::spawn_blocking(move || active_game.child.wait()).await;
                     timer_stop.store(true, Ordering::Relaxed);
                     let _ = std::fs::remove_file(&active_game.pid_file);
 
                     let elapsed_ms = started_at.elapsed().as_millis() as i64;
-                    let now_ts = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_secs()
-                        .to_string();
                     if let Ok(conn) = omega_core::db::init_db(&dir_u) {
-                        let _ = omega_core::db::add_instance_play_time(
-                            &conn,
-                            &inst_id,
-                            elapsed_ms,
-                            &now_ts,
+                        let _ = omega_core::db::increment_instance_play_time(
+                            &conn, &inst_id, elapsed_ms,
                         );
                     }
                     let gdir = omega_core::validate::instance_minecraft_dir(&dir_u, &inst_id)
@@ -462,7 +469,6 @@ pub fn wire_launch_and_console(
                         .unwrap_or(0);
 
                     let ui_exit = ui_async;
-                    let bg_idx_restore = settings.bg_index;
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(win) = ui_exit.upgrade() {
                             sync_launch_state(&win, "idle", false);
@@ -475,23 +481,14 @@ pub fn wire_launch_and_console(
                             if hide_win {
                                 let _ = win.window().show();
                                 let ui_bg = win.as_weak();
+                                let bg_dir = dir_u.clone();
+                                let request = crate::wallpapers::next_request();
                                 tokio::spawn(async move {
-                                    if let Ok(Some((sharp, blurred))) =
-                                        tokio::task::spawn_blocking(move || {
-                                            prepare_wallpaper_images(bg_idx_restore)
-                                        })
-                                        .await
-                                    {
-                                        let _ = slint::invoke_from_event_loop(move || {
-                                            if let Some(w) = ui_bg.upgrade() {
-                                                let hud = w.global::<HudState>();
-                                                hud.set_bg_image(rgba_to_slint_image(&sharp));
-                                                hud.set_bg_blurred_image(rgba_to_slint_image(
-                                                    &blurred,
-                                                ));
-                                            }
-                                        });
-                                    }
+                                    let settings = load_or_init_settings(&bg_dir);
+                                    let items = crate::wallpapers::list(&bg_dir, &settings);
+                                    let path = crate::wallpapers::selected(&items, &settings)
+                                        .and_then(|item| item.path.clone());
+                                    crate::wallpapers::load(ui_bg, request, path).await;
                                 });
                             }
                         }

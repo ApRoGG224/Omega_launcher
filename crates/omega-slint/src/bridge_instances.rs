@@ -1,8 +1,10 @@
 // Async Instances Bridge: Mojang Manifest V2 (923+ versions), Create, Import (.mrpack/.zip), & Editor Modal.
 
-use omega_core::db::DbInstance;
-use omega_core::i18n::{tr, Lang};
-use omega_core::versions::{build_fallback_catalog, fetch_version_catalog, VersionCatalog, VersionType};
+use omega_core::db::{self, DbInstance, DbInstanceFolder};
+use omega_core::i18n::{strings, tr, Lang};
+use omega_core::versions::{
+    build_fallback_catalog, fetch_version_catalog, VersionCatalog, VersionType,
+};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex};
@@ -13,7 +15,7 @@ use crate::state::{
     sync_hud_accounts_and_shortcuts,
 };
 use crate::{
-    EditorModRow, EditorScreenshotRow, EditorWorldRow, HudActions, InstanceEntry,
+    EditorModRow, EditorScreenshotRow, EditorWorldRow, FolderEntry, HudActions, InstanceEntry,
     InstancesActions, InstancesState, MainWindow, VersionCatalogEntry,
 };
 
@@ -93,10 +95,76 @@ fn filter_versions_into_ui(
     st.set_legacy_count(catalog.beta_alpha_count as i32);
 }
 
+fn sync_instance_folders(
+    ui: &MainWindow,
+    data_dir: &std::path::Path,
+    instances: &[DbInstance],
+    lang: Lang,
+) {
+    let labels = strings(lang);
+    let mut folders = vec![FolderEntry {
+        id: "all".into(),
+        name: labels.folder_all.into(),
+        icon: "diamond_sword".into(),
+    }];
+    if let Ok(conn) = db::init_db(data_dir) {
+        let persisted = match db::load_instance_folders(&conn) {
+            Ok(Some(folders)) => folders,
+            Ok(None) => {
+                let mut defaults: Vec<_> = [
+                    ("folder_survival", labels.folder_survival, "diamond_pickaxe"),
+                    ("folder_pvp", labels.folder_pvp, "netherite_sword"),
+                    ("folder_mods", labels.folder_modpacks, "end_crystal"),
+                ]
+                .into_iter()
+                .map(|(id, name, icon)| DbInstanceFolder {
+                    id: id.into(),
+                    name: name.into(),
+                    icon: icon.into(),
+                })
+                .collect();
+                for group in instances
+                    .iter()
+                    .filter_map(|instance| instance.group_name.as_deref())
+                {
+                    if !group.is_empty()
+                        && group != "all"
+                        && !defaults.iter().any(|folder| folder.id == group)
+                    {
+                        defaults.push(DbInstanceFolder {
+                            id: group.into(),
+                            name: group.into(),
+                            icon: "diamond_pickaxe".into(),
+                        });
+                    }
+                }
+                let _ = db::save_instance_folders(&conn, &defaults);
+                defaults
+            }
+            Err(_) => return,
+        };
+        folders.extend(persisted.into_iter().map(|folder| FolderEntry {
+            id: folder.id.into(),
+            name: folder.name.into(),
+            icon: folder.icon.into(),
+        }));
+    }
+    let mut names: Vec<_> = folders.iter().map(|folder| folder.name.clone()).collect();
+    names[0] = tr(lang, "Без теки", "Без папки", "No folder").into();
+    let st = ui.global::<InstancesState>();
+    if !folders
+        .iter()
+        .any(|folder| folder.id == st.get_selected_folder_id())
+    {
+        st.set_selected_folder_id("all".into());
+    }
+    st.set_folder_labels(ModelRc::new(VecModel::from(names)));
+    st.set_folders(ModelRc::new(VecModel::from(folders)));
+}
+
 pub fn refresh_instances_list(ui: &MainWindow, data_dir: &std::path::Path) {
     let settings = load_or_init_settings(data_dir);
     let st = ui.global::<InstancesState>();
-    let folder = st.get_selected_folder_id().to_string();
     let query = st.get_search_query().trim().to_lowercase();
 
     let instances = omega_core::db::init_db(data_dir)
@@ -104,6 +172,8 @@ pub fn refresh_instances_list(ui: &MainWindow, data_dir: &std::path::Path) {
         .and_then(|c| omega_core::db::load_instances(&c).ok())
         .unwrap_or_default();
 
+    sync_instance_folders(ui, data_dir, &instances, Lang::from_code(&settings.lang));
+    let folder = st.get_selected_folder_id().to_string();
     let rows: Vec<InstanceEntry> = instances
         .into_iter()
         .filter(|i| {
@@ -282,15 +352,128 @@ pub fn wire_instances(ui: &MainWindow, data_dir: PathBuf) {
         actions.on_select_folder(move |folder_id| {
             if let Some(w) = ui_w.upgrade() {
                 let st = w.global::<InstancesState>();
-                st.set_selected_folder_id(folder_id.clone());
-                for f in st.get_folders().iter() {
-                    if f.id == folder_id {
-                        st.set_selected_folder_name(f.name);
-                        break;
-                    }
-                }
+                st.set_selected_folder_id(folder_id);
+                st.set_folder_editing(false);
                 refresh_instances_list(&w, &dir_c);
             }
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        actions.on_open_folder_editor(move |id| {
+            let Some(w) = ui_w.upgrade() else { return };
+            let st = w.global::<InstancesState>();
+            let folder = st.get_folders().iter().find(|folder| folder.id == id);
+            st.set_folder_edit_id(id);
+            st.set_folder_edit_name(
+                folder
+                    .as_ref()
+                    .map(|folder| folder.name.clone())
+                    .unwrap_or_default(),
+            );
+            st.set_folder_edit_icon(
+                folder
+                    .map(|folder| folder.icon)
+                    .unwrap_or_else(|| "diamond_pickaxe".into()),
+            );
+            st.set_folder_editing(true);
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let dir_c = data_dir.clone();
+        actions.on_save_folder(move || {
+            let Some(w) = ui_w.upgrade() else { return };
+            let st = w.global::<InstancesState>();
+            let name = st.get_folder_edit_name().trim().to_owned();
+            if name.is_empty() || name.chars().count() > 40 {
+                let lang = active_lang(&dir_c);
+                show_toast(
+                    &w,
+                    tr(
+                        lang,
+                        "Назва має містити від 1 до 40 символів",
+                        "Название должно содержать от 1 до 40 символов",
+                        "Use 1 to 40 characters for the folder name",
+                    ),
+                    true,
+                );
+                return;
+            }
+            let mut id = st.get_folder_edit_id().to_string();
+            let result = db::init_db(&dir_c).and_then(|conn| {
+                let mut folders = db::load_instance_folders(&conn)?.unwrap_or_default();
+                if id.is_empty() {
+                    id = format!(
+                        "folder_{}",
+                        std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_nanos()
+                    );
+                }
+                let updated = DbInstanceFolder {
+                    id: id.clone(),
+                    name,
+                    icon: st.get_folder_edit_icon().to_string(),
+                };
+                if let Some(folder) = folders.iter_mut().find(|folder| folder.id == id) {
+                    *folder = updated;
+                } else {
+                    folders.push(updated);
+                }
+                db::save_instance_folders(&conn, &folders)
+            });
+            if let Err(error) = result {
+                show_toast(&w, error, true);
+                return;
+            }
+            st.set_selected_folder_id(id.into());
+            st.set_folder_editing(false);
+            refresh_instances_list(&w, &dir_c);
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let dir_c = data_dir.clone();
+        actions.on_delete_folder(move || {
+            let Some(w) = ui_w.upgrade() else { return };
+            let st = w.global::<InstancesState>();
+            let id = st.get_folder_edit_id();
+            if id.is_empty() || id == "all" {
+                return;
+            }
+            let result =
+                db::init_db(&dir_c).and_then(|mut conn| db::delete_instance_folder(&mut conn, &id));
+            if let Err(error) = result {
+                show_toast(&w, error, true);
+                return;
+            }
+            st.set_folder_editing(false);
+            refresh_instances_list(&w, &dir_c);
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let dir_c = data_dir.clone();
+        actions.on_set_editor_folder(move |index| {
+            let Some(w) = ui_w.upgrade() else { return };
+            let st = w.global::<InstancesState>();
+            let id = st.get_editor_instance_id();
+            let folder = st.get_folders().row_data(index as usize);
+            let folder_id = folder
+                .as_ref()
+                .map(|entry| entry.id.as_str())
+                .filter(|id| *id != "all");
+            if let Err(error) =
+                db::init_db(&dir_c).and_then(|conn| db::set_instance_folder(&conn, &id, folder_id))
+            {
+                show_toast(&w, error, true);
+                return;
+            }
+            st.set_editor_folder_index(index);
+            refresh_instances_list(&w, &dir_c);
         });
     }
 
@@ -398,7 +581,15 @@ pub fn wire_instances(ui: &MainWindow, data_dir: PathBuf) {
             if let Some(w) = ui_w.upgrade() {
                 *lim_ref.lock().unwrap() = 60;
                 filter_versions_into_ui(&w, &cat_ref.lock().unwrap(), 60);
-                w.global::<InstancesState>().set_create_modal_open(true);
+                let st = w.global::<InstancesState>();
+                let selected = st.get_selected_folder_id();
+                let index = st
+                    .get_folders()
+                    .iter()
+                    .position(|entry| entry.id == selected)
+                    .unwrap_or_default();
+                st.set_create_folder_index(index as i32);
+                st.set_create_modal_open(true);
             }
         });
     }
@@ -476,7 +667,11 @@ pub fn wire_instances(ui: &MainWindow, data_dir: PathBuf) {
                 x: 0.0,
                 y: 0.0,
                 icon: Some(st.get_create_icon().to_string()),
-                group_name: Some(st.get_create_folder().to_string()),
+                group_name: st
+                    .get_folders()
+                    .row_data(st.get_create_folder_index() as usize)
+                    .filter(|folder| folder.id != "all")
+                    .map(|folder| folder.id.to_string()),
                 play_time_ms: Some(0),
                 last_played_at: None,
             };
@@ -741,7 +936,7 @@ pub fn wire_instances(ui: &MainWindow, data_dir: PathBuf) {
                                     x: 0.0,
                                     y: 0.0,
                                     icon: Some(icon_s),
-                                    group_name: Some("folder_mods".to_string()),
+                                    group_name: None,
                                     play_time_ms: Some(0),
                                     last_played_at: None,
                                 };
@@ -781,6 +976,12 @@ pub fn wire_instances(ui: &MainWindow, data_dir: PathBuf) {
                     .into_iter()
                     .find(|i| i.id == id.as_str())
                 {
+                    let index = inst
+                        .group_name
+                        .as_deref()
+                        .and_then(|id| st.get_folders().iter().position(|folder| folder.id == id))
+                        .unwrap_or_default();
+                    st.set_editor_folder_index(index as i32);
                     st.set_editor_instance_id(inst.id.clone().into());
                     st.set_editor_instance_name(inst.name.into());
                     st.set_editor_instance_version(inst.mc_version.into());
