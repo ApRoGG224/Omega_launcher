@@ -518,13 +518,14 @@ pub fn apply_settings_to_ui(ui: &MainWindow, settings: &LauncherSettings) {
     i18n.set_fullscreen_prefix(s.fullscreen_prefix.into());
     i18n.set_resolution_label(s.resolution_label.into());
     i18n.set_res_default(s.res_default.into());
-    i18n.set_subtab_bg_shapes(s.subtab_bg_shapes.into());
+    i18n.set_subtab_backgrounds(s.subtab_backgrounds.into());
+    i18n.set_previous_page(s.previous_page.into());
+    i18n.set_next_page(s.next_page.into());
     i18n.set_subtab_topbar(s.subtab_topbar.into());
     i18n.set_subtab_bottombar(s.subtab_bottombar.into());
     i18n.set_current_bg_prefix(s.current_bg_prefix.into());
     i18n.set_autoplay_prefix(s.autoplay_prefix.into());
     i18n.set_color_pattern_btn(s.color_pattern_btn.into());
-    i18n.set_btn_shape_label(s.btn_shape_label.into());
     i18n.set_topbar_order_label(s.topbar_order_label.into());
     i18n.set_bottombar_order_label(s.bottombar_order_label.into());
     i18n.set_align_center(s.align_center.into());

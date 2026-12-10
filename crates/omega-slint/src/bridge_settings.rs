@@ -3,7 +3,7 @@
 use image::{Rgba, RgbaImage};
 use omega_core::customization::{
     hsl_to_hex, normalize_hex_color, parse_hex_rgb, parse_zone_gradient, BottomBarAlignment,
-    ButtonShapePreset, CustomizerMode, LaunchWindowMode, LauncherSettings,
+    CustomizerMode, LaunchWindowMode, LauncherSettings,
     DEFAULT_BOTTOMBAR_LAYOUT, DEFAULT_TOPBAR_LAYOUT,
 };
 use slint::{Color, ComponentHandle, Image as SlintImage, ModelRc, VecModel};
@@ -114,16 +114,6 @@ fn sync_settings_ui(ui: &MainWindow, s: &LauncherSettings) {
             LaunchWindowMode::KeepOpen => "keep_open",
             LaunchWindowMode::HideToHibernate => "hibernate",
             LaunchWindowMode::CloseOnLaunch => "close",
-        }
-        .into(),
-    );
-
-    st.set_button_shape(
-        match s.button_shape_preset {
-            ButtonShapePreset::Tactical => "Tactical",
-            ButtonShapePreset::Cyber => "Cyber",
-            ButtonShapePreset::Rounded => "Rounded",
-            ButtonShapePreset::Chamfer => "Chamfer",
         }
         .into(),
     );
@@ -292,7 +282,6 @@ fn refresh_background_previews(ui: &MainWindow, data_dir: PathBuf) {
 
 enum WallpaperChange {
     Select(String),
-    Step(i32),
     Remove(String),
     Add,
 }
@@ -328,10 +317,6 @@ fn change_wallpaper(ui: &MainWindow, data_dir: PathBuf, change: WallpaperChange)
                     .iter()
                     .find(|item| item.id == id)
                     .map(|item| item.id.clone()),
-                WallpaperChange::Step(direction) if !items.is_empty() => {
-                    let index = (current_index as i32 + direction).rem_euclid(items.len() as i32);
-                    Some(items[index as usize].id.clone())
-                }
                 WallpaperChange::Remove(id) if items.len() > 1 => {
                     let Some(index) = items.iter().position(|item| item.id == id) else {
                         return Ok(None);
@@ -645,20 +630,6 @@ pub fn wire_settings(ui: &MainWindow, data_dir: PathBuf) {
             }
         });
     }
-    for direction in [1, -1] {
-        let ui_w = ui.as_weak();
-        let dir_c = data_dir.clone();
-        let step = move || {
-            if let Some(w) = ui_w.upgrade() {
-                change_wallpaper(&w, dir_c.clone(), WallpaperChange::Step(direction));
-            }
-        };
-        if direction == 1 {
-            acts.on_next_bg(step);
-        } else {
-            acts.on_prev_bg(step);
-        }
-    }
     {
         let ui_w = ui.as_weak();
         let dir_c = data_dir.clone();
@@ -686,23 +657,6 @@ pub fn wire_settings(ui: &MainWindow, data_dir: PathBuf) {
                 let s = mutate_and_save_settings(&dir_c, Some(&w), |c| {
                     c.bg_autoplay = !c.bg_autoplay;
                 });
-                sync_settings_ui(&w, &s);
-            }
-        });
-    }
-
-    {
-        let ui_w = ui.as_weak();
-        let dir_c = data_dir.clone();
-        acts.on_set_button_shape(move |preset| {
-            if let Some(w) = ui_w.upgrade() {
-                let p = match preset.as_str() {
-                    "Cyber" => ButtonShapePreset::Cyber,
-                    "Rounded" => ButtonShapePreset::Rounded,
-                    "Chamfer" => ButtonShapePreset::Chamfer,
-                    _ => ButtonShapePreset::Tactical,
-                };
-                let s = mutate_and_save_settings(&dir_c, Some(&w), |c| c.button_shape_preset = p);
                 sync_settings_ui(&w, &s);
             }
         });
