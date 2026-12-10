@@ -2,6 +2,7 @@
 
 use futures_util::stream::{self, StreamExt};
 use image::imageops::FilterType;
+use image::RgbaImage;
 use omega_core::catalog::{
     fetch_catalog_project_details, search_catalog, CatalogItem, CatalogSearchParams, CatalogSort,
     CatalogSource, CatalogTab,
@@ -10,16 +11,82 @@ use omega_core::db::DbInstance;
 use omega_core::i18n::{tr, Lang};
 use omega_core::instances_edit::InstalledInstanceContent;
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
+use tokio::sync::{mpsc, oneshot};
 
 const PAGE_SIZE: u32 = 16;
 const MAX_WINDOW_ITEMS: usize = 32;
 const ROW_PITCH_PX: f32 = 154.0; // 142px card height + 12px grid spacing
+const ICON_PREFETCH: usize = 6;
 
 static CATALOG_INITIAL_TRIGGERED: AtomicBool = AtomicBool::new(false);
 static CATALOG_LAZY_TRIGGER: OnceLock<Box<dyn Fn(&MainWindow) + Send + Sync>> = OnceLock::new();
+static CATALOG_ICON_WORKER: OnceLock<Option<mpsc::Sender<CatalogIconJob>>> = OnceLock::new();
+
+type CatalogIcon = (RgbaImage, Option<RgbaImage>);
+
+struct CatalogIconJob {
+    path: PathBuf,
+    request_seq: Arc<AtomicU64>,
+    generation: u64,
+    reply: oneshot::Sender<Option<CatalogIcon>>,
+}
+
+fn decode_catalog_icon(path: &Path) -> Option<CatalogIcon> {
+    let bytes = std::fs::read(path).ok()?;
+    let image = image::load_from_memory(&bytes).ok()?;
+    let thumbnail = if image.width() > 48 || image.height() > 48 {
+        image.resize(48, 48, FilterType::Triangle).to_rgba8()
+    } else {
+        image.to_rgba8()
+    };
+    let backdrop = omega_core::cache::build_ambient_card_backdrop_from_image(&image, 120, 71);
+    Some((thumbnail, backdrop))
+}
+
+async fn load_catalog_icon(
+    cache_dir: &Path,
+    url: &str,
+    request_seq: Arc<AtomicU64>,
+    generation: u64,
+) -> Option<CatalogIcon> {
+    if request_seq.load(Ordering::SeqCst) != generation {
+        return None;
+    }
+    let path = omega_core::cache::cache_mod_icon(cache_dir, url).await.ok()?;
+    let worker = CATALOG_ICON_WORKER
+        .get_or_init(|| {
+            let (sender, mut jobs) = mpsc::channel::<CatalogIconJob>(ICON_PREFETCH);
+            std::thread::Builder::new()
+                .name("omega-cat-icons".to_owned())
+                .spawn(move || {
+                    while let Some(job) = jobs.blocking_recv() {
+                        if job.request_seq.load(Ordering::SeqCst) == job.generation
+                            && !job.reply.is_closed()
+                        {
+                            let _ = job.reply.send(decode_catalog_icon(&job.path));
+                        }
+                    }
+                })
+                .ok()
+                .map(|_| sender)
+        })
+        .as_ref()?;
+
+    let (reply, result) = oneshot::channel();
+    worker
+        .send(CatalogIconJob {
+            path,
+            request_seq,
+            generation,
+            reply,
+        })
+        .await
+        .ok()?;
+    result.await.ok().flatten()
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CatalogFetchMode {
@@ -179,47 +246,19 @@ fn spawn_catalog_search(
                 let has_more = items.len() as u32 >= PAGE_SIZE;
                 let cache_dir = omega_core::util::app_cache_dir();
 
-                // Fetch icon bytes (pooled HTTP) & decode once on blocking pool (48x48 1:1 thumbnail + opaque ambient backdrop)
-                let enriched: Vec<(
-                    CatalogItem,
-                    Option<image::RgbaImage>,
-                    Option<image::RgbaImage>,
-                    bool,
-                )> = stream::iter(items.into_iter().map(|it| {
-                    let cdir = cache_dir.clone();
+                // Overlap downloads while the worker prepares one icon at a time.
+                let enriched: Vec<_> = stream::iter(items.into_iter().map(|item| {
+                    let cache_dir = &cache_dir;
+                    let request_seq = req_seq.clone();
                     async move {
-                        let mut icon_rgba: Option<image::RgbaImage> = None;
-                        let mut amb_rgba: Option<image::RgbaImage> = None;
-                        let mut has_icon = false;
-                        if let Some(url) = it.icon_url.as_deref() {
-                            if let Ok(path) = omega_core::cache::cache_mod_icon(&cdir, url).await {
-                                if let Ok((i_img, a_img)) = tokio::task::spawn_blocking(move || {
-                                    let bytes = std::fs::read(path).ok()?;
-                                    let dyn_i = image::load_from_memory(&bytes).ok()?;
-                                    let thumb = if dyn_i.width() > 48 || dyn_i.height() > 48 {
-                                        dyn_i.resize(48, 48, FilterType::Triangle).to_rgba8()
-                                    } else {
-                                        dyn_i.to_rgba8()
-                                    };
-                                    let amb = omega_core::cache::build_ambient_card_backdrop_from_image(
-                                        &dyn_i, 120, 71,
-                                    );
-                                    Some((thumb, amb))
-                                })
-                                .await
-                                .map(|opt| opt.ok_or(()))
-                                .unwrap_or(Err(()))
-                                {
-                                    icon_rgba = Some(i_img);
-                                    amb_rgba = a_img;
-                                    has_icon = true;
-                                }
-                            }
-                        }
-                        (it, icon_rgba, amb_rgba, has_icon)
+                        let icon = match item.icon_url.as_deref() {
+                            Some(url) => load_catalog_icon(cache_dir, url, request_seq, my_seq).await,
+                            None => None,
+                        };
+                        (item, icon)
                     }
                 }))
-                .buffered(6)
+                .buffered(ICON_PREFETCH)
                 .collect()
                 .await;
 
@@ -228,13 +267,16 @@ fn spawn_catalog_search(
                 }
 
                 let _ = slint::invoke_from_event_loop(move || {
+                    if req_seq.load(Ordering::SeqCst) != my_seq {
+                        return;
+                    }
                     if let Some(w) = ui_weak.upgrade() {
                         let st = w.global::<CatalogState>();
                         let cart_ids: Vec<String> =
                             st.get_cart().iter().map(|c| c.id.to_string()).collect();
 
                         let mut new_cards = Vec::with_capacity(enriched.len());
-                        for (it, icon_rgba, amb_rgba, has_icon) in enriched {
+                        for (it, icon) in enriched {
                             let l1 = it.loaders.first().cloned().unwrap_or_default();
                             let l2 = it.loaders.get(1).cloned().unwrap_or_default();
                             let l_more = if it.loaders.len() > 2 {
@@ -244,6 +286,14 @@ fn spawn_catalog_search(
                             };
                             let inst_flag = is_item_installed(&it, installed.as_ref());
                             let in_cart = cart_ids.iter().any(|cid| cid == &it.id);
+                            let (icon_image, ambient_backdrop, has_icon) = match icon {
+                                Some((thumbnail, backdrop)) => (
+                                    rgba_to_slint_image(&thumbnail),
+                                    backdrop.as_ref().map(rgba_to_slint_image).unwrap_or_default(),
+                                    true,
+                                ),
+                                None => Default::default(),
+                            };
 
                             new_cards.push(CatalogCardEntry {
                                 id: it.id.into(),
@@ -257,11 +307,8 @@ fn spawn_catalog_search(
                                 loader_1: l1.into(),
                                 loader_2: l2.into(),
                                 loader_more: l_more.into(),
-                                icon_image: icon_rgba.as_ref().map(rgba_to_slint_image).unwrap_or_default(),
-                                ambient_backdrop: amb_rgba
-                                    .as_ref()
-                                    .map(rgba_to_slint_image)
-                                    .unwrap_or_default(),
+                                icon_image,
+                                ambient_backdrop,
                                 has_icon,
                                 installed: inst_flag,
                                 in_cart,
@@ -304,6 +351,9 @@ fn spawn_catalog_search(
             }
             Err(e) => {
                 let _ = slint::invoke_from_event_loop(move || {
+                    if req_seq.load(Ordering::SeqCst) != my_seq {
+                        return;
+                    }
                     if let Some(w) = ui_weak.upgrade() {
                         let st = w.global::<CatalogState>();
                         st.set_loading(false);
