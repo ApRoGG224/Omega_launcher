@@ -14,7 +14,7 @@ use crate::wallpapers;
 
 use crate::state::{
     active_lang, apply_settings_to_ui, format_bytes_human, load_or_init_settings,
-    mutate_and_save_settings, pick_file_native, rgba_to_slint_image, show_toast,
+    mutate_and_save_settings, pick_file_native, rgb_to_slint_image, rgba_to_slint_image, show_toast,
 };
 use crate::{
     BackgroundEntry, JavaEntry, LayoutItemRow, MainWindow, SettingsActions, SettingsState,
@@ -227,10 +227,12 @@ fn refresh_stats_and_javas(ui: &MainWindow, data_dir: &std::path::Path) {
 }
 
 static PREVIEW_REQUEST: AtomicU64 = AtomicU64::new(0);
+static PREVIEW_SELECTION: AtomicU64 = AtomicU64::new(0);
 static WALLPAPER_CHANGES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn refresh_background_previews(ui: &MainWindow, data_dir: PathBuf) {
     let request = PREVIEW_REQUEST.fetch_add(1, Ordering::Relaxed) + 1;
+    let selection = PREVIEW_SELECTION.load(Ordering::Relaxed);
     let st = ui.global::<SettingsState>();
     if ui.get_active_screen() != "settings"
         || st.get_active_tab() != "appearance"
@@ -251,11 +253,7 @@ fn refresh_background_previews(ui: &MainWindow, data_dir: PathBuf) {
             if PREVIEW_REQUEST.load(Ordering::Relaxed) != request {
                 return;
             }
-            let preview = item
-                .path
-                .as_deref()
-                .and_then(|path| wallpapers::decode(path).ok())
-                .map(|image| image.thumbnail(192, 108).to_rgba8());
+            let preview = wallpapers::preview(&item);
             rows.push((item, preview));
         }
         let _ = slint::invoke_from_event_loop(move || {
@@ -270,18 +268,21 @@ fn refresh_background_previews(ui: &MainWindow, data_dir: PathBuf) {
             {
                 return;
             }
-            st.set_bg_current_title(active_title.into());
+            if PREVIEW_SELECTION.load(Ordering::Relaxed) == selection {
+                st.set_bg_current_title(active_title.into());
+                st.set_selected_background_id(active_id.into());
+            }
             st.set_backgrounds(ModelRc::new(VecModel::from(
                 rows.into_iter()
-                    .map(|(item, preview)| BackgroundEntry {
-                        selected: item.id == active_id,
-                        id: item.id.into(),
-                        title: item.title.into(),
-                        preview: preview
-                            .as_ref()
-                            .map(rgba_to_slint_image)
-                            .unwrap_or_default(),
-                        has_preview: preview.is_some(),
+                    .map(|(item, preview)| {
+                        let has_preview = preview.is_some();
+                        let preview = preview.as_ref().map(rgb_to_slint_image).unwrap_or_default();
+                        BackgroundEntry {
+                            id: item.id.into(),
+                            title: item.title.into(),
+                            preview,
+                            has_preview,
+                        }
                     })
                     .collect::<Vec<_>>(),
             )));
@@ -298,6 +299,7 @@ enum WallpaperChange {
 
 fn change_wallpaper(ui: &MainWindow, data_dir: PathBuf, change: WallpaperChange) {
     let ui_weak = ui.as_weak();
+    let gallery_changed = matches!(change, WallpaperChange::Add | WallpaperChange::Remove(_));
     tokio::spawn(async move {
         let _guard = WALLPAPER_CHANGES.lock().await;
         let data_for_preview = data_dir.clone();
@@ -338,7 +340,7 @@ fn change_wallpaper(ui: &MainWindow, data_dir: PathBuf, change: WallpaperChange)
                     if item.builtin {
                         settings.hidden_builtin_bgs.push(id);
                     } else if let Some(path) = &item.path {
-                        std::fs::remove_file(path).map_err(|error| error.to_string())?;
+                        wallpapers::remove_custom(path).map_err(|error| error.to_string())?;
                     }
                     let index = if current_index == index {
                         if index + 1 < items.len() {
@@ -365,16 +367,23 @@ fn change_wallpaper(ui: &MainWindow, data_dir: PathBuf, change: WallpaperChange)
             latest.bg_selected_id = Some(next);
             omega_core::customization::save_settings(&conn, &latest)?;
             let items = wallpapers::list(&data_dir, &latest);
-            let path = wallpapers::selected(&items, &latest).and_then(|item| item.path.clone());
-            Ok(Some(path))
+            Ok(wallpapers::selected(&items, &latest).map(|item| {
+                (item.id.clone(), item.title.clone(), item.path.clone())
+            }))
         })
         .await;
         match result {
-            Ok(Ok(Some(path))) => {
+            Ok(Ok(Some((id, title, path)))) => {
                 let ui_preview = ui_weak.clone();
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(w) = ui_preview.upgrade() {
-                        refresh_background_previews(&w, data_for_preview);
+                        let st = w.global::<SettingsState>();
+                        PREVIEW_SELECTION.fetch_add(1, Ordering::Relaxed);
+                        if gallery_changed {
+                            refresh_background_previews(&w, data_for_preview);
+                        }
+                        st.set_bg_current_title(title.into());
+                        st.set_selected_background_id(id.into());
                     }
                 });
                 wallpapers::load(ui_weak, wallpapers::next_request(), path).await;

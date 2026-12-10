@@ -15,7 +15,6 @@ export struct BackgroundEntry {
     title: string,
     preview: image,
     has-preview: bool,
-    selected: bool,
 }
 
 export struct LayoutItemRow {
@@ -45,6 +44,7 @@ export global SettingsState {
     // Backgrounds & Shape Preset
     in-out property <bool> bg-autoplay: true;
     in-out property <string> bg-current-title: "";
+    in-out property <string> selected-background-id: "";
     in-out property <[BackgroundEntry]> backgrounds: [];
     in-out property <string> button-shape: "Tactical"; // "Tactical"|"Cyber"|"Rounded"|"Chamfer"
 
@@ -523,35 +523,23 @@ export component SettingsScreenView inherits Rectangle {
                                 for column in 3 : Rectangle {
                                     property <int> index: row * 3 + column;
                                     horizontal-stretch: 1;
-                                    height: 120px;
+                                    height: 90px;
 
                                     if index < SettingsState.backgrounds.length : Rectangle {
                                         property <BackgroundEntry> bg: SettingsState.backgrounds[index];
                                         border-radius: 10px;
-                                        background: bg.selected ? #252e40 : #121722;
+                                        background: #121722;
                                         border-width: 1px;
-                                        border-color: bg.selected ? Theme.accent-focus : #ffffff18;
+                                        border-color: bg.id == SettingsState.selected-background-id ? Theme.accent-focus : #ffffff18;
                                         clip: true;
 
                                         if bg.has-preview : Image {
                                             x: 0px;
                                             y: 0px;
                                             width: parent.width;
-                                            height: parent.height - 30px;
+                                            height: parent.height;
                                             source: bg.preview;
                                             image-fit: cover;
-                                        }
-                                        Text {
-                                            x: 10px;
-                                            y: parent.height - 30px;
-                                            width: parent.width - 20px;
-                                            height: 30px;
-                                            text: bg.title;
-                                            color: #f2f4f8;
-                                            font-size: 12px;
-                                            font-weight: 600;
-                                            vertical-alignment: center;
-                                            overflow: elide;
                                         }
                                         accessible-role: button;
                                         accessible-label: bg.title;

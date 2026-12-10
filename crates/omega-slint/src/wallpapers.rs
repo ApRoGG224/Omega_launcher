@@ -1,6 +1,6 @@
-use crate::state::{find_backgrounds_dir, prepare_wallpaper_image, rgba_to_slint_image};
+use crate::state::{find_backgrounds_dir, prepare_wallpaper_image, rgb_to_slint_image};
 use crate::{HudState, MainWindow};
-use image::{DynamicImage, ImageReader, Limits};
+use image::{DynamicImage, ImageFormat, ImageReader, Limits, RgbImage};
 use omega_core::customization::{LauncherSettings, MINECRAFT_BACKGROUNDS};
 use slint::ComponentHandle;
 use std::path::{Path, PathBuf};
@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 static WALLPAPER_REQUEST: AtomicU64 = AtomicU64::new(0);
+static PREVIEW_WRITE: AtomicU64 = AtomicU64::new(0);
 
 pub struct Wallpaper {
     pub id: String,
@@ -85,6 +86,107 @@ pub fn decode(path: &Path) -> Result<DynamicImage, String> {
     reader.decode().map_err(|error| error.to_string())
 }
 
+fn bundled_preview(id: &str) -> Option<&'static [u8]> {
+    macro_rules! previews {
+        ($($name:literal),* $(,)?) => {
+            match id {
+                $($name => Some(include_bytes!(concat!("../assets/wallpaper-previews/", $name, ".jpg"))),)*
+                _ => None,
+            }
+        };
+    }
+    previews!(
+        "shader_sunset",
+        "shader_mountains",
+        "shader_valley",
+        "shader_forest",
+        "official_falldrop",
+        "official_pale_garden",
+        "user_shot_1",
+        "user_shot_2",
+        "user_shot_3",
+        "user_shot_4",
+        "user_shot_5",
+    )
+}
+
+fn preview_path(source: &Path) -> Option<PathBuf> {
+    Some(
+        source
+            .parent()?
+            .join(".previews-v1")
+            .join(source.file_name()?)
+            .with_extension("jpg"),
+    )
+}
+
+fn make_preview(source: &DynamicImage) -> RgbImage {
+    let miniature = source.thumbnail(192, 108).to_rgba8();
+    let mut background = image::RgbaImage::from_pixel(
+        miniature.width(),
+        miniature.height(),
+        image::Rgba([18, 23, 34, 255]),
+    );
+    image::imageops::overlay(&mut background, &miniature, 0, 0);
+    DynamicImage::ImageRgba8(background).into_rgb8()
+}
+
+fn cache_preview(path: &Path, image: &RgbImage) -> Result<(), std::io::Error> {
+    let Some(destination) = preview_path(path) else {
+        return Ok(());
+    };
+    if let Some(directory) = destination.parent() {
+        std::fs::create_dir_all(directory)?;
+    }
+    let write = PREVIEW_WRITE.fetch_add(1, Ordering::Relaxed);
+    let temporary = destination.with_extension(format!("{}-{write}.tmp", std::process::id()));
+    let result = image
+        .save_with_format(&temporary, ImageFormat::Jpeg)
+        .map_err(std::io::Error::other)
+        .and_then(|()| std::fs::rename(&temporary, &destination));
+    if result.is_err() {
+        let _ = std::fs::remove_file(temporary);
+    }
+    result
+}
+
+pub fn preview(wallpaper: &Wallpaper) -> Option<RgbImage> {
+    if wallpaper.builtin {
+        return bundled_preview(&wallpaper.id)
+            .and_then(|bytes| image::load_from_memory(bytes).ok())
+            .map(DynamicImage::into_rgb8)
+            .or_else(|| {
+                let image = decode(wallpaper.path.as_deref()?).ok()?;
+                Some(make_preview(&image))
+            });
+    }
+
+    let source = wallpaper.path.as_deref()?;
+    if let Some(cached) = preview_path(source) {
+        let source_mtime = source.metadata().and_then(|info| info.modified()).ok()?;
+        let is_fresh = cached
+            .metadata()
+            .and_then(|info| info.modified())
+            .is_ok_and(|updated| updated >= source_mtime);
+        if is_fresh {
+            if let Ok(image) = decode(&cached) {
+                return Some(image.into_rgb8());
+            }
+        }
+    }
+    let image = make_preview(&decode(source).ok()?);
+    let _ = cache_preview(source, &image);
+    Some(image)
+}
+
+pub fn remove_custom(path: &Path) -> Result<(), std::io::Error> {
+    std::fs::remove_file(path)?;
+    if let Some(preview) = preview_path(path) {
+        let _ = std::fs::remove_file(preview);
+    }
+    Ok(())
+}
+
 pub fn import(data_dir: &Path, source: &Path) -> Result<String, String> {
     let image = decode(source)?;
     let name: String = source
@@ -112,7 +214,10 @@ pub fn import(data_dir: &Path, source: &Path) -> Result<String, String> {
     if result.is_err() {
         let _ = std::fs::remove_file(temporary);
     }
-    result.map(|()| id)
+    result.map(|()| {
+        let _ = cache_preview(&target, &make_preview(&image));
+        id
+    })
 }
 
 pub fn next_request() -> u64 {
@@ -132,7 +237,7 @@ pub async fn load(ui_weak: slint::Weak<MainWindow>, request: u64, path: Option<P
                     return;
                 }
                 ui.global::<HudState>()
-                    .set_bg_image(rgba_to_slint_image(&image));
+                    .set_bg_image(rgb_to_slint_image(&image));
             }
         });
     }

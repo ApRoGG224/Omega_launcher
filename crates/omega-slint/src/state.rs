@@ -1,13 +1,13 @@
 // State synchronization, skin face extraction, background decoding/blurring, and HUD/Theme binding.
 
-use image::{imageops::FilterType, GenericImageView, Rgba, RgbaImage};
+use image::{imageops::FilterType, DynamicImage, GenericImageView, RgbImage, Rgba, RgbaImage};
 use omega_core::customization::{
     bake_themed_panel_rgba, compute_panel_theme, load_settings, parse_hex_rgb, save_settings,
     LauncherSettings, ZoneCustomizationConfig,
 };
 use omega_core::db;
 use omega_core::i18n::{strings, tr, Lang};
-use slint::{Color, Image as SlintImage, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
+use slint::{Color, Image as SlintImage, ModelRc, Rgb8Pixel, Rgba8Pixel, SharedPixelBuffer, VecModel};
 use std::path::PathBuf;
 
 use crate::character_3d::{RoamState, StageCharacter};
@@ -150,8 +150,17 @@ fn sample_edge_vignette(dist: f32, span: f32, a0: f32, p1: f32, a1: f32, p2: f32
     }
 }
 
+pub fn rgb_to_slint_image(rgb: &RgbImage) -> SlintImage {
+    let pixels = SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(
+        rgb.as_raw(),
+        rgb.width(),
+        rgb.height(),
+    );
+    SlintImage::from_rgb8(pixels)
+}
+
 /// Loads and prepares the capped-resolution wallpaper off the UI thread.
-pub fn prepare_wallpaper_image(path: Option<&std::path::Path>) -> Option<RgbaImage> {
+pub fn prepare_wallpaper_image(path: Option<&std::path::Path>) -> Option<RgbImage> {
     let dyn_img = path
         .and_then(|path| crate::wallpapers::decode(path).ok())
         .or_else(|| image::load_from_memory(DEFAULT_BG_MOUNTAINS).ok())?;
@@ -194,7 +203,14 @@ pub fn prepare_wallpaper_image(path: Option<&std::path::Path>) -> Option<RgbaIma
         }
     }
 
-    Some(sharp)
+    let background = [6, 9, 15];
+    for pixel in sharp.pixels_mut().filter(|pixel| pixel[3] != 255) {
+        let alpha = u16::from(pixel[3]);
+        for (channel, base) in pixel.0.iter_mut().zip(background) {
+            *channel = ((u16::from(*channel) * alpha + base * (255 - alpha) + 127) / 255) as u8;
+        }
+    }
+    Some(DynamicImage::ImageRgba8(sharp).into_rgb8())
 }
 
 #[inline]
@@ -1378,10 +1394,10 @@ pub fn wire_stage_3d(
             };
             drop(guard);
 
-            let desired_fps = if is_dragging_now { 45 } else { 30 };
+            let desired_fps = if is_dragging_now { 40 } else { 24 };
             if fps_move.load(Ordering::Relaxed) < desired_fps {
                 fps_move.store(desired_fps, Ordering::Relaxed);
-                let ms = (1000 / u64::from(desired_fps)).max(20);
+                let ms = 1000 / u64::from(desired_fps);
                 STAGE_TIMER.with(|tc| {
                     if let Some(t) = tc.borrow().as_ref() {
                         t.set_interval(Duration::from_millis(ms));
@@ -1419,10 +1435,10 @@ pub fn wire_stage_3d(
                 *po.lock().unwrap() = Some((px, py, Instant::now()));
                 guard.start_drag(wx, wy);
                 drop(guard);
-                fps_down.store(45, Ordering::Relaxed);
+                fps_down.store(40, Ordering::Relaxed);
                 STAGE_TIMER.with(|tc| {
                     if let Some(t) = tc.borrow().as_ref() {
-                        t.set_interval(Duration::from_millis(22));
+                        t.set_interval(Duration::from_millis(25));
                     }
                 });
                 if let Some(w) = ui_w.upgrade() {
@@ -1577,9 +1593,9 @@ pub fn wire_stage_3d(
                             hud.set_stage_shadow_w(shadow_w);
                             hud.set_stage_shadow_opacity(shadow_op);
 
-                            let clamped_fps = (target_fps as u32).max(20);
-                            if fps_ui.swap(clamped_fps, Ordering::Relaxed) != clamped_fps {
-                                let ms = (1000 / u64::from(clamped_fps)).max(20);
+                            let target_fps = target_fps as u32;
+                            if fps_ui.swap(target_fps, Ordering::Relaxed) != target_fps {
+                                let ms = 1000 / u64::from(target_fps);
                                 STAGE_TIMER.with(|tc| {
                                     if let Some(t) = tc.borrow().as_ref() {
                                         t.set_interval(Duration::from_millis(ms));
