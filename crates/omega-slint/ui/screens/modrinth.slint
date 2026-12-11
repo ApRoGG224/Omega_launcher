@@ -452,6 +452,8 @@ export component ModrinthScreenView inherits Rectangle {
                                 ? #ffffff47
                                 : (Theme.catalog-custom-enabled ? Theme.catalog-border : #ffffff14);
                             clip: true;
+                            // Reuse the composited card while the scroll viewport moves it.
+                            cache-rendering-hint: idx < CatalogState.items.length;
 
                             if idx < CatalogState.items.length : Rectangle {
                                 width: 100%;
