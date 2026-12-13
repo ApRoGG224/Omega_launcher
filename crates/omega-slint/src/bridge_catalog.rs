@@ -4,7 +4,7 @@ use futures_util::stream::{self, StreamExt};
 use image::imageops::FilterType;
 use image::RgbaImage;
 use omega_core::catalog::{
-    fetch_catalog_project_details, search_catalog, CatalogSearchParams, CatalogSort,
+    fetch_catalog_project_details, CatalogSearchParams, CatalogSort,
     CatalogSource, CatalogTab,
 };
 use omega_core::db::DbInstance;
@@ -16,10 +16,17 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use tokio::sync::{mpsc, oneshot};
 
-const PAGE_SIZE: u32 = 16;
-const MAX_WINDOW_ITEMS: usize = 32;
+use crate::catalog_feed::{CatalogFeed, ICON_JOBS, ROW_ITEMS};
+
 const ROW_PITCH_PX: f32 = 154.0; // 142px card height + 12px grid spacing
-const ICON_PREFETCH: usize = 6;
+fn initial_card_count(viewport: f32) -> u32 {
+    let height = if viewport > 0.0 { viewport } else { 600.0 };
+    ((height / ROW_PITCH_PX).ceil() as u32 + 1) * ROW_ITEMS
+}
+
+fn window_capacity(viewport: f32) -> usize {
+    (initial_card_count(viewport) + 2 * ROW_ITEMS) as usize
+}
 
 static CATALOG_INITIAL_TRIGGERED: AtomicBool = AtomicBool::new(false);
 static CATALOG_LAZY_TRIGGER: OnceLock<Box<dyn Fn(&MainWindow) + Send + Sync>> = OnceLock::new();
@@ -29,8 +36,9 @@ type CatalogIcon = (RgbaImage, Option<RgbaImage>);
 
 struct CatalogIconJob {
     path: PathBuf,
-    request_seq: Arc<AtomicU64>,
+    feed: Arc<CatalogFeed>,
     generation: u64,
+    index: u32,
     reply: oneshot::Sender<Option<CatalogIcon>>,
 }
 
@@ -49,21 +57,23 @@ fn decode_catalog_icon(path: &Path) -> Option<CatalogIcon> {
 async fn load_catalog_icon(
     cache_dir: &Path,
     url: &str,
-    request_seq: Arc<AtomicU64>,
+    feed: Arc<CatalogFeed>,
     generation: u64,
+    index: u32,
 ) -> Option<CatalogIcon> {
-    if request_seq.load(Ordering::SeqCst) != generation {
-        return None;
-    }
+    if !feed.wants_icon(generation, index) { return None; }
+    let _permit = feed.icon_slots.acquire().await.ok()?;
+    if !feed.wants_icon(generation, index) { return None; }
     let path = omega_core::cache::cache_mod_icon(cache_dir, url).await.ok()?;
+    if !feed.wants_icon(generation, index) { return None; }
     let worker = CATALOG_ICON_WORKER
         .get_or_init(|| {
-            let (sender, mut jobs) = mpsc::channel::<CatalogIconJob>(ICON_PREFETCH);
+            let (sender, mut jobs) = mpsc::channel::<CatalogIconJob>(ICON_JOBS);
             std::thread::Builder::new()
                 .name("omega-cat-icons".to_owned())
                 .spawn(move || {
                     while let Some(job) = jobs.blocking_recv() {
-                        if job.request_seq.load(Ordering::SeqCst) == job.generation
+                        if job.feed.wants_icon(job.generation, job.index)
                             && !job.reply.is_closed()
                         {
                             let _ = job.reply.send(decode_catalog_icon(&job.path));
@@ -79,8 +89,9 @@ async fn load_catalog_icon(
     worker
         .send(CatalogIconJob {
             path,
-            request_seq,
+            feed: feed.clone(),
             generation,
+            index,
             reply,
         })
         .await
@@ -95,7 +106,7 @@ enum CatalogFetchMode {
     PrependUp,
 }
 
-/// Applies bounded sliding-window eviction (max `MAX_WINDOW_ITEMS`) and returns
+/// Applies bounded sliding-window eviction and returns
 /// `(next_items, next_window_start, next_scroll_y, has_more)`.
 fn apply_sliding_window<T>(
     mut existing: Vec<T>,
@@ -105,6 +116,7 @@ fn apply_sliding_window<T>(
     cur_scroll_y: f32,
     mode: CatalogFetchMode,
     api_has_more: bool,
+    capacity: usize,
 ) -> (Vec<T>, i32, f32, bool) {
     match mode {
         CatalogFetchMode::Replace => (incoming, 0, 0.0, api_has_more),
@@ -115,9 +127,9 @@ fn apply_sliding_window<T>(
             let mut next_win_start = cur_win_start;
             let mut shift_px = 0.0f32;
             let combined = existing.len() + incoming.len();
-            if combined > MAX_WINDOW_ITEMS {
+            if combined > capacity {
                 // Evict oldest top rows to keep RAM strictly bounded
-                let overflow = combined - MAX_WINDOW_ITEMS;
+                let overflow = combined - capacity;
                 let evict_items = (((overflow + 1) / 2) * 2).min(existing.len());
                 let evict_rows = evict_items / 2;
                 existing.drain(0..evict_items);
@@ -139,8 +151,9 @@ fn apply_sliding_window<T>(
             let added_rows = (incoming.len() + 1) / 2;
             let shift_px = (added_rows as f32) * ROW_PITCH_PX;
             incoming.extend(existing);
-            incoming.truncate(MAX_WINDOW_ITEMS);
-            (incoming, fetch_offset as i32, cur_scroll_y - shift_px, true)
+            let dropped_tail = incoming.len() > capacity;
+            incoming.truncate(capacity);
+            (incoming, fetch_offset as i32, cur_scroll_y - shift_px, api_has_more || dropped_tail)
         }
     }
 }
@@ -155,7 +168,7 @@ pub fn ensure_initial_loaded(ui: &MainWindow) {
 }
 
 use crate::bridge_instances::refresh_instances_list;
-use crate::state::{active_lang, load_or_init_settings, mutate_and_save_settings, rgba_to_slint_image, show_toast};
+use crate::state::{active_lang, mutate_and_save_settings, rgba_to_slint_image, show_toast};
 use crate::{
     CartItemEntry, CatalogActions, CatalogCardEntry, CatalogDetailVersionEntry, CatalogRow,
     CatalogState, HudState, MainWindow,
@@ -282,60 +295,89 @@ fn read_installed(data_dir: &Path, id: &str) -> Option<InstalledInstanceContent>
 
 fn spawn_catalog_search(
     ui_weak: slint::Weak<MainWindow>,
-    data_dir: PathBuf,
-    req_seq: Arc<AtomicU64>,
+    feed: Arc<CatalogFeed>,
     offset: u32,
     mode: CatalogFetchMode,
 ) {
-    let my_seq = req_seq.fetch_add(1, Ordering::SeqCst) + 1;
-    let (params, requested_y) = match ui_weak.upgrade() {
+    let my_seq = if mode == CatalogFetchMode::Replace {
+        feed.reset()
+    } else {
+        feed.generation()
+    };
+    let (params, requested_y, count, active_inst_id) = match ui_weak.upgrade() {
         Some(w) => {
             let st = w.global::<CatalogState>();
-            (CatalogSearchParams {
-                source: CatalogSource::from_str_lossy(&st.get_source()),
-                tab: CatalogTab::from_str_lossy(&st.get_tab()),
-                query: st.get_query().to_string(),
-                loader: st.get_loader().to_string(),
-                sort: CatalogSort::from_str_lossy(&st.get_sort()),
-                limit: PAGE_SIZE,
-                offset,
-            }, st.get_scroll_y())
+            (
+                CatalogSearchParams {
+                    source: CatalogSource::from_str_lossy(&st.get_source()),
+                    tab: CatalogTab::from_str_lossy(&st.get_tab()),
+                    query: st.get_query().to_string(),
+                    loader: st.get_loader().to_string(),
+                    sort: CatalogSort::from_str_lossy(&st.get_sort()),
+                    limit: ROW_ITEMS,
+                    offset,
+                },
+                st.get_scroll_y(),
+                if mode == CatalogFetchMode::Replace {
+                    initial_card_count(st.get_viewport_height())
+                } else {
+                    ROW_ITEMS
+                },
+                w.global::<HudState>().get_active_instance_id().to_string(),
+            )
         }
         None => return,
     };
 
     tokio::spawn(async move {
-        let active_inst_id = load_or_init_settings(&data_dir).active_instance_id;
-        let installed = read_installed(&data_dir, &active_inst_id);
-
-        match search_catalog(&params).await {
-            Ok(items) => {
-                if req_seq.load(Ordering::SeqCst) != my_seq {
+        match feed
+            .slice(
+                my_seq,
+                &params,
+                offset,
+                count,
+                mode == CatalogFetchMode::PrependUp,
+            )
+            .await
+        {
+            Ok((items, has_more)) => {
+                if feed.generation() != my_seq {
                     return;
                 }
-                let has_more = items.len() as u32 >= PAGE_SIZE;
-                let icons: Vec<_> = items.iter().filter_map(|item| {
-                    item.icon_url.as_ref().map(|url| (item.id.clone(), url.clone()))
-                }).collect();
+                let icons: Vec<_> = items
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, item)| {
+                        item.icon_url
+                            .as_ref()
+                            .map(|url| (offset + index as u32, item.id.clone(), url.clone()))
+                    })
+                    .collect();
                 let page_ui = ui_weak.clone();
-                let page_seq = req_seq.clone();
+                let page_feed = feed.clone();
                 let (published, application) = oneshot::channel();
                 let _ = slint::invoke_from_event_loop(move || {
-                    if page_seq.load(Ordering::SeqCst) != my_seq {
+                    if page_feed.generation() != my_seq {
                         return;
                     }
                     if let Some(w) = page_ui.upgrade() {
                         let st = w.global::<CatalogState>();
-                        let same_instance = w.global::<HudState>().get_active_instance_id() == active_inst_id;
+                        let same_instance =
+                            w.global::<HudState>().get_active_instance_id() == active_inst_id;
+                        let installed = page_feed.installed(&active_inst_id);
                         let cart_ids: Vec<String> =
                             st.get_cart().iter().map(|c| c.id.to_string()).collect();
 
                         let mut new_cards = Vec::with_capacity(items.len());
                         for it in items {
-                            let installed = same_instance && is_item_installed(
-                                &it.id, it.slug.as_deref().unwrap_or(""), &it.title, it.project_type,
-                                installed.as_ref(),
-                            );
+                            let installed = same_instance
+                                && is_item_installed(
+                                    &it.id,
+                                    it.slug.as_deref().unwrap_or(""),
+                                    &it.title,
+                                    it.project_type,
+                                    installed.as_deref(),
+                                );
                             let l1 = it.loaders.first().cloned().unwrap_or_default();
                             let l2 = it.loaders.get(1).cloned().unwrap_or_default();
                             let l_more = if it.loaders.len() > 2 {
@@ -372,12 +414,14 @@ fn spawn_catalog_search(
                                 existing.extend(row.cards.iter());
                             }
                         }
-                        let overflow = (existing.len() + new_cards.len()).saturating_sub(MAX_WINDOW_ITEMS);
+                        let capacity = window_capacity(st.get_viewport_height());
+                        let overflow = (existing.len() + new_cards.len()).saturating_sub(capacity);
                         let eviction_height = overflow.div_ceil(2) as f32 * ROW_PITCH_PX;
                         // The pointer may have reversed direction while the network request was in flight.
-                        if (mode == CatalogFetchMode::AppendDown && cur_scroll_y > requested_y + 1.0
+                        if (mode == CatalogFetchMode::AppendDown
+                            && cur_scroll_y > requested_y + 1.0
                             && -cur_scroll_y + 1.0 < eviction_height)
-                            || (mode == CatalogFetchMode::PrependUp && cur_scroll_y < -360.0)
+                            || (mode == CatalogFetchMode::PrependUp && cur_scroll_y < -200.0)
                         {
                             st.set_loading_more(false);
                             st.set_loading_prev(false);
@@ -392,7 +436,12 @@ fn spawn_catalog_search(
                                 offset,
                                 cur_scroll_y,
                                 mode,
-                                has_more,
+                                if mode == CatalogFetchMode::PrependUp {
+                                    st.get_has_more()
+                                } else {
+                                    has_more
+                                },
+                                capacity,
                             );
 
                         st.set_applying_page(true);
@@ -404,6 +453,10 @@ fn spawn_catalog_search(
                         } else {
                             next_win_start - cur_win_start
                         };
+                        page_feed.set_window(
+                            next_win_start as u32,
+                            next_win_start as u32 + next_cards.len() as u32,
+                        );
                         publish_catalog_rows(
                             &st,
                             next_cards,
@@ -416,39 +469,59 @@ fn spawn_catalog_search(
                             st.set_scroll_y(next_scroll_y);
                         }
 
-                        st.set_page_revision(st.get_page_revision().wrapping_add(1));
                         st.set_applying_page(false);
-                        if !same_instance {
+                        if mode == CatalogFetchMode::Replace || !same_instance {
                             w.global::<CatalogActions>().invoke_refresh_installed();
                         }
                         st.set_loading(false);
                         st.set_loading_more(false);
                         st.set_loading_prev(false);
+                        st.set_page_revision(st.get_page_revision().wrapping_add(1));
                         let _ = published.send(());
                     }
                 });
-                if application.await.is_err() { return; }
+                if application.await.is_err() {
+                    return;
+                }
                 let cache_dir = omega_core::util::app_cache_dir();
-                let mut batches = stream::iter(icons.into_iter().map(|(id, url)| {
+                let mut batches = stream::iter(icons.into_iter().map(|(index, id, url)| {
                     let dir = &cache_dir;
-                    let seq = req_seq.clone();
-                    async move { (id, load_catalog_icon(dir, &url, seq, my_seq).await) }
+                    let feed = feed.clone();
+                    async move {
+                        (
+                            index,
+                            id,
+                            load_catalog_icon(dir, &url, feed, my_seq, index).await,
+                        )
+                    }
                 }))
-                .buffer_unordered(ICON_PREFETCH)
+                .buffer_unordered(ICON_JOBS)
                 .ready_chunks(2);
                 while let Some(batch) = batches.next().await {
-                    if req_seq.load(Ordering::SeqCst) != my_seq { break; }
+                    if feed.generation() != my_seq {
+                        break;
+                    }
                     let ui = ui_weak.clone();
-                    let seq = req_seq.clone();
+                    let updates = feed.clone();
                     let _ = slint::invoke_from_event_loop(move || {
-                        if seq.load(Ordering::SeqCst) != my_seq { return; }
+                        if updates.generation() != my_seq {
+                            return;
+                        }
                         let Some(win) = ui.upgrade() else { return };
                         let st = win.global::<CatalogState>();
-                        for (id, icon) in batch {
-                            let Some((thumb, backdrop)) = icon else { continue; };
+                        for (index, id, icon) in batch {
+                            if !updates.wants_icon(my_seq, index) {
+                                continue;
+                            }
+                            let Some((thumb, backdrop)) = icon else {
+                                continue;
+                            };
                             update_catalog_card(&st, &id, |card| {
                                 card.icon_image = rgba_to_slint_image(&thumb);
-                                card.ambient_backdrop = backdrop.as_ref().map(rgba_to_slint_image).unwrap_or_default();
+                                card.ambient_backdrop = backdrop
+                                    .as_ref()
+                                    .map(rgba_to_slint_image)
+                                    .unwrap_or_default();
                                 card.has_icon = true;
                             });
                         }
@@ -458,7 +531,7 @@ fn spawn_catalog_search(
             }
             Err(e) => {
                 let _ = slint::invoke_from_event_loop(move || {
-                    if req_seq.load(Ordering::SeqCst) != my_seq {
+                    if feed.generation() != my_seq {
                         return;
                     }
                     if let Some(w) = ui_weak.upgrade() {
@@ -475,12 +548,11 @@ fn spawn_catalog_search(
 }
 
 pub fn wire_catalog(ui: &MainWindow, data_dir: PathBuf) {
-    let req_seq = Arc::new(AtomicU64::new(0));
+    let feed = Arc::new(CatalogFeed::default());
     let debounce_gen = Arc::new(AtomicU64::new(0));
 
     {
-        let dir_init = data_dir.clone();
-        let req_init = req_seq.clone();
+        let req_init = feed.clone();
         let _ = CATALOG_LAZY_TRIGGER.set(Box::new(move |w: &MainWindow| {
             let st = w.global::<CatalogState>();
             st.set_loading(true);
@@ -488,7 +560,6 @@ pub fn wire_catalog(ui: &MainWindow, data_dir: PathBuf) {
             st.set_scroll_y(0.0);
             spawn_catalog_search(
                 w.as_weak(),
-                dir_init.clone(),
                 req_init.clone(),
                 0,
                 CatalogFetchMode::Replace,
@@ -501,12 +572,14 @@ pub fn wire_catalog(ui: &MainWindow, data_dir: PathBuf) {
     {
         let ui = ui.as_weak();
         let data_dir = data_dir.clone();
+        let installed_feed = feed.clone();
         let refresh_seq = Arc::new(AtomicU64::new(0));
         actions.on_refresh_installed(move || {
             let Some(win) = ui.upgrade() else { return };
             let id = win.global::<HudState>().get_active_instance_id().to_string();
             let generation = refresh_seq.fetch_add(1, Ordering::Relaxed) + 1;
             let seq = refresh_seq.clone();
+            let installed_feed = installed_feed.clone();
             let dir = data_dir.clone();
             let weak = win.as_weak();
             tokio::spawn(async move {
@@ -517,11 +590,13 @@ pub fn wire_catalog(ui: &MainWindow, data_dir: PathBuf) {
                     let Some(win) = weak.upgrade() else { return };
                     if seq.load(Ordering::Relaxed) != generation
                         || win.global::<HudState>().get_active_instance_id() != id { return; }
+                    installed_feed.set_installed(id.clone(), files);
+                    let files = installed_feed.installed(&id);
                     for row in win.global::<CatalogState>().get_rows().iter() {
                         for (index, mut card) in row.cards.iter().enumerate() {
                             let installed = is_item_installed(
                                 &card.id, &card.slug, &card.title,
-                                CatalogTab::from_str_lossy(&card.project_type), files.as_ref(),
+                                CatalogTab::from_str_lossy(&card.project_type), files.as_deref(),
                             );
                             if card.installed != installed {
                                 card.installed = installed;
@@ -536,8 +611,7 @@ pub fn wire_catalog(ui: &MainWindow, data_dir: PathBuf) {
 
     {
         let ui_w = ui.as_weak();
-        let dir_c = data_dir.clone();
-        let req_c = req_seq.clone();
+        let req_c = feed.clone();
         actions.on_switch_source(move |src| {
             CATALOG_INITIAL_TRIGGERED.store(true, Ordering::Relaxed);
             if let Some(w) = ui_w.upgrade() {
@@ -550,7 +624,6 @@ pub fn wire_catalog(ui: &MainWindow, data_dir: PathBuf) {
                 st.set_scroll_y(0.0);
                 spawn_catalog_search(
                     w.as_weak(),
-                    dir_c.clone(),
                     req_c.clone(),
                     0,
                     CatalogFetchMode::Replace,
@@ -561,8 +634,7 @@ pub fn wire_catalog(ui: &MainWindow, data_dir: PathBuf) {
 
     {
         let ui_w = ui.as_weak();
-        let dir_c = data_dir.clone();
-        let req_c = req_seq.clone();
+        let req_c = feed.clone();
         actions.on_switch_tab(move |tab| {
             CATALOG_INITIAL_TRIGGERED.store(true, Ordering::Relaxed);
             if let Some(w) = ui_w.upgrade() {
@@ -575,7 +647,6 @@ pub fn wire_catalog(ui: &MainWindow, data_dir: PathBuf) {
                 st.set_scroll_y(0.0);
                 spawn_catalog_search(
                     w.as_weak(),
-                    dir_c.clone(),
                     req_c.clone(),
                     0,
                     CatalogFetchMode::Replace,
@@ -586,14 +657,16 @@ pub fn wire_catalog(ui: &MainWindow, data_dir: PathBuf) {
 
     {
         let ui_w = ui.as_weak();
-        let dir_c = data_dir.clone();
-        let req_c = req_seq.clone();
+        let req_c = feed.clone();
         let deb_c = debounce_gen.clone();
         actions.on_search_changed(move |_| {
             CATALOG_INITIAL_TRIGGERED.store(true, Ordering::Relaxed);
+            if let Some(win) = ui_w.upgrade() {
+                win.global::<CatalogState>().set_loading(true);
+                req_c.reset();
+            }
             let my_deb = deb_c.fetch_add(1, Ordering::SeqCst) + 1;
             let ui_inner = ui_w.clone();
-            let dir_u = dir_c.clone();
             let req_u = req_c.clone();
             let deb_ref = deb_c.clone();
             tokio::spawn(async move {
@@ -611,7 +684,6 @@ pub fn wire_catalog(ui: &MainWindow, data_dir: PathBuf) {
                         st.set_scroll_y(0.0);
                         spawn_catalog_search(
                             w.as_weak(),
-                            dir_u,
                             req_u,
                             0,
                             CatalogFetchMode::Replace,
@@ -624,8 +696,7 @@ pub fn wire_catalog(ui: &MainWindow, data_dir: PathBuf) {
 
     {
         let ui_w = ui.as_weak();
-        let dir_c = data_dir.clone();
-        let req_c = req_seq.clone();
+        let req_c = feed.clone();
         actions.on_set_loader(move |l| {
             CATALOG_INITIAL_TRIGGERED.store(true, Ordering::Relaxed);
             if let Some(w) = ui_w.upgrade() {
@@ -638,7 +709,6 @@ pub fn wire_catalog(ui: &MainWindow, data_dir: PathBuf) {
                 st.set_scroll_y(0.0);
                 spawn_catalog_search(
                     w.as_weak(),
-                    dir_c.clone(),
                     req_c.clone(),
                     0,
                     CatalogFetchMode::Replace,
@@ -649,8 +719,7 @@ pub fn wire_catalog(ui: &MainWindow, data_dir: PathBuf) {
 
     {
         let ui_w = ui.as_weak();
-        let dir_c = data_dir.clone();
-        let req_c = req_seq.clone();
+        let req_c = feed.clone();
         actions.on_set_sort(move |s| {
             CATALOG_INITIAL_TRIGGERED.store(true, Ordering::Relaxed);
             if let Some(w) = ui_w.upgrade() {
@@ -663,7 +732,6 @@ pub fn wire_catalog(ui: &MainWindow, data_dir: PathBuf) {
                 st.set_scroll_y(0.0);
                 spawn_catalog_search(
                     w.as_weak(),
-                    dir_c.clone(),
                     req_c.clone(),
                     0,
                     CatalogFetchMode::Replace,
@@ -674,9 +742,8 @@ pub fn wire_catalog(ui: &MainWindow, data_dir: PathBuf) {
 
     {
         let ui_w = ui.as_weak();
-        let dir_c = data_dir.clone();
-        let req_c = req_seq.clone();
-        actions.on_load_more(move |remaining| {
+        let req_c = feed.clone();
+        actions.on_load_more(move || {
             if let Some(w) = ui_w.upgrade() {
                 let st = w.global::<CatalogState>();
                 if st.get_loading()
@@ -691,18 +758,10 @@ pub fn wire_catalog(ui: &MainWindow, data_dir: PathBuf) {
                     .iter()
                     .map(|row| row.cards.row_count() as u32)
                     .sum();
-                let evicted = (item_count as usize + PAGE_SIZE as usize)
-                    .saturating_sub(MAX_WINDOW_ITEMS);
-                let eviction_height = evicted.div_ceil(2) as f32 * ROW_PITCH_PX;
-                // Keep the old edge trigger for tall windows where prefetch could evict a visible row.
-                if remaining >= 180.0 && -st.get_scroll_y() < eviction_height {
-                    return;
-                }
                 st.set_loading_more(true);
                 let next_off = (st.get_window_start().max(0) as u32) + item_count;
                 spawn_catalog_search(
                     w.as_weak(),
-                    dir_c.clone(),
                     req_c.clone(),
                     next_off,
                     CatalogFetchMode::AppendDown,
@@ -713,8 +772,7 @@ pub fn wire_catalog(ui: &MainWindow, data_dir: PathBuf) {
 
     {
         let ui_w = ui.as_weak();
-        let dir_c = data_dir.clone();
-        let req_c = req_seq.clone();
+        let req_c = feed.clone();
         actions.on_load_prev(move || {
             if let Some(w) = ui_w.upgrade() {
                 let st = w.global::<CatalogState>();
@@ -727,10 +785,9 @@ pub fn wire_catalog(ui: &MainWindow, data_dir: PathBuf) {
                     return;
                 }
                 st.set_loading_prev(true);
-                let prev_off = win_start.saturating_sub(PAGE_SIZE);
+                let prev_off = win_start.saturating_sub(ROW_ITEMS);
                 spawn_catalog_search(
                     w.as_weak(),
-                    dir_c.clone(),
                     req_c.clone(),
                     prev_off,
                     CatalogFetchMode::PrependUp,
@@ -1286,70 +1343,21 @@ mod tests {
     }
 
     #[test]
-    fn sliding_window_evicts_oldest_and_restores_previous() {
-        let page0: Vec<u32> = (0..16).collect();
-        let page1: Vec<u32> = (16..32).collect();
-        let page2: Vec<u32> = (32..48).collect();
-
-        let (items, win_start, scroll, has_more) = apply_sliding_window(
-            Vec::new(),
-            page0.clone(),
-            0,
-            0,
-            0.0,
-            CatalogFetchMode::Replace,
-            true,
+    fn sliding_window_adds_one_row_and_preserves_the_scroll_anchor() {
+        let initial: Vec<u32> = (0..14).collect();
+        let (items, start, scroll, more) = apply_sliding_window(
+            initial.clone(), vec![14, 15], 0, 14, -700.0, CatalogFetchMode::AppendDown, false, 14,
         );
-        assert_eq!(items, page0);
-        assert_eq!(win_start, 0);
-        assert_eq!(scroll, 0.0);
-        assert!(has_more);
-
-        // Append page 1 -> 32 items, no eviction yet
-        let (items, win_start, scroll, _) = apply_sliding_window(
-            items,
-            page1,
-            win_start,
-            16,
-            -900.0,
-            CatalogFetchMode::AppendDown,
-            true,
+        assert_eq!(items, (2..16).collect::<Vec<_>>());
+        assert_eq!(start, 2);
+        assert_eq!(scroll, -546.0);
+        assert!(!more);
+        let (items, start, scroll, more) = apply_sliding_window(
+            items, vec![0, 1], start, 0, -40.0, CatalogFetchMode::PrependUp, more, 14,
         );
-        assert_eq!(items.len(), 32);
-        assert_eq!(win_start, 0);
-        assert_eq!(scroll, -900.0);
-
-        // Append page 2 -> evicts page 0 (8 rows = 1232px), keeps 16..48
-        let (items, win_start, scroll, _) = apply_sliding_window(
-            items,
-            page2,
-            win_start,
-            32,
-            -2000.0,
-            CatalogFetchMode::AppendDown,
-            true,
-        );
-        assert_eq!(items.len(), 32);
-        assert_eq!(items[0], 16);
-        assert_eq!(items[31], 47);
-        assert_eq!(win_start, 16);
-        assert!((scroll - (-768.0)).abs() < 0.1);
-
-        // Scroll back up -> prepends page 0, evicts page 2
-        let (items, win_start, scroll, has_more) = apply_sliding_window(
-            items,
-            page0,
-            win_start,
-            0,
-            -50.0,
-            CatalogFetchMode::PrependUp,
-            false,
-        );
-        assert_eq!(items.len(), 32);
-        assert_eq!(items[0], 0);
-        assert_eq!(items[31], 31);
-        assert_eq!(win_start, 0);
-        assert!(has_more);
-        assert!((scroll - (-1282.0)).abs() < 0.1);
+        assert_eq!(items, initial);
+        assert_eq!(start, 0);
+        assert_eq!(scroll, -194.0);
+        assert!(more);
     }
 }

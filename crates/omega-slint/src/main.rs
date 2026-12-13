@@ -7,6 +7,7 @@ mod bridge_launch;
 mod bridge_settings;
 mod bridge_social;
 mod bridge_store;
+mod catalog_feed;
 mod character_3d;
 mod state;
 mod wallpapers;
