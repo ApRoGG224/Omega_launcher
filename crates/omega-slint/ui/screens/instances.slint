@@ -18,6 +18,8 @@ export struct FolderEntry {
     id: string,
     name: string,
     icon: string,
+    custom-icon: image,
+    has-custom-icon: bool,
 }
 
 export struct VersionCatalogEntry {
@@ -55,6 +57,10 @@ export global InstancesState {
     in-out property <string> folder-edit-id: "";
     in-out property <string> folder-edit-name: "";
     in-out property <string> folder-edit-icon: "diamond_pickaxe";
+    in-out property <image> folder-edit-custom-icon;
+    in-out property <string> folder-edit-custom-id;
+    in-out property <bool> folder-icon-busy;
+    in-out property <int> folder-editor-generation;
     in-out property <int> create-folder-index: 0;
     in-out property <int> editor-folder-index: 0;
     in-out property <string> search-query: "";
@@ -146,6 +152,7 @@ export global InstancesActions {
     callback select-folder(string);
     callback open-folder-editor(string);
     callback save-folder();
+    callback pick-folder-icon();
     callback delete-folder();
     callback set-editor-folder(int);
     callback filter-instances(string);
@@ -283,8 +290,11 @@ export component InstancesScreenView inherits Rectangle {
                             y: 6px;
                             width: 20px;
                             height: 20px;
-                            icon-size: 14px;
+                            icon-size: 18px;
+                            framed: false;
                             icon-id: folder.icon;
+                            custom-icon: folder.custom-icon;
+                            has-custom-icon: folder.has-custom-icon;
                         }
                         folder-label := Text {
                             x: 32px;
@@ -358,20 +368,41 @@ export component InstancesScreenView inherits Rectangle {
                     height: 26px;
                     icon-size: 18px;
                     icon-id: icon;
+                    framed: false;
                 }
                 accessible-role: button;
                 accessible-label: icon;
-                accessible-action-default => { InstancesState.folder-edit-icon = icon; }
+                accessible-action-default => {
+                    if (!InstancesState.folder-icon-busy) { InstancesState.folder-edit-icon = icon; }
+                }
                 TouchArea {
                     mouse-cursor: pointer;
+                    enabled: !InstancesState.folder-icon-busy;
                     clicked => { InstancesState.folder-edit-icon = icon; }
                 }
+            }
+            ObsidianIconButton {
+                height: 34px;
+                icon-source: @image-url("../../assets/svg/plus.svg");
+                enabled: !InstancesState.folder-icon-busy;
+                accessible-role: button;
+                accessible-label: I18n.localize("Завантажити іконку теки", "Загрузить иконку папки", "Upload folder icon");
+                accessible-action-default => { self.clicked(); }
+                clicked => { InstancesActions.pick-folder-icon(); }
+            }
+            if InstancesState.folder-edit-custom-id != "" && InstancesState.folder-edit-icon == InstancesState.folder-edit-custom-id : InstanceIconBadge {
+                width: 34px;
+                height: 34px;
+                icon-size: 26px;
+                framed: false;
+                has-custom-icon: true;
+                custom-icon: InstancesState.folder-edit-custom-icon;
             }
             ObsidianButton {
                 height: 34px;
                 text: I18n.done-btn;
                 primary: true;
-                enabled: InstancesState.folder-edit-name != "";
+                enabled: InstancesState.folder-edit-name != "" && !InstancesState.folder-icon-busy;
                 clicked => { InstancesActions.save-folder(); }
             }
             if InstancesState.folder-edit-id != "" : ObsidianIconButton {

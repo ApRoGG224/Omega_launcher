@@ -63,6 +63,11 @@ pub struct Diagnosis {
     pub evidence: String,
 }
 
+pub fn missing_fabric_api(line: &str) -> bool {
+    line.split_once("requires any version of fabric-api")
+        .is_some_and(|(_, suffix)| suffix.starts_with(", which is missing"))
+}
+
 pub fn diagnose(log: &str, report: &str) -> Diagnosis {
     let mut result = Diagnosis {
         finding: Finding::Undetermined,
@@ -286,6 +291,19 @@ pub fn undo_ram_change(root: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recognizes_exact_fabric_api_requirement() {
+        let log = "Mod 'Clay Soldiers Remoulded' (claysoldiers) 1.6.3 requires any version of fabric-api, which is missing!";
+        assert!(missing_fabric_api(log));
+        assert_eq!(diagnose(log, "").finding, Finding::MissingDependency);
+        assert!(!missing_fabric_api(
+            "Requires any version of fabric-api-extra, which is missing!"
+        ));
+        assert!(!missing_fabric_api(
+            "Mod requires any version of fabric-api, but version 0.1 is installed"
+        ));
+    }
 
     #[test]
     fn distinguishes_heap_errors_and_conflicting_evidence() {

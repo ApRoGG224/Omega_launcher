@@ -200,7 +200,7 @@ component BackgroundSettings inherits VerticalLayout {
                 if index < SettingsState.backgrounds.length : Rectangle {
                     property <BackgroundEntry> bg: SettingsState.backgrounds[index];
                     border-radius: 10px;
-                    background: #121722;
+                    background: Theme.control-bg;
                     border-width: 1px;
                     border-color: bg.id == SettingsState.selected-background-id ? Theme.accent-focus : #ffffff18;
                     clip: true;
@@ -484,7 +484,7 @@ export component SettingsScreenView inherits Rectangle {
                         for j in SettingsState.system-javas : Rectangle {
                             height: 40px;
                             border-radius: 8px;
-                            background: SettingsState.java-path == j.path ? #252e40 : #121722;
+                            background: SettingsState.java-path == j.path ? #252e40 : Theme.control-bg;
                             border-width: 1px;
                             border-color: SettingsState.java-path == j.path ? #ffffff42 : #ffffff14;
                             HorizontalLayout {
@@ -532,7 +532,7 @@ export component SettingsScreenView inherits Rectangle {
                         ] : Rectangle {
                             height: 62px;
                             border-radius: 10px;
-                            background: SettingsState.launch-window-mode == mode.id ? #252e40 : #121722;
+                            background: SettingsState.launch-window-mode == mode.id ? #252e40 : Theme.control-bg;
                             border-width: 1px;
                             border-color: SettingsState.launch-window-mode == mode.id ? #ffffff42 : #ffffff14;
                             VerticalLayout {
@@ -746,7 +746,7 @@ export component SettingsScreenView inherits Rectangle {
                             for row[idx] in SettingsState.bottombar-items : Rectangle {
                                 height: 38px;
                                 border-radius: 8px;
-                                background: #121722;
+                                background: Theme.control-bg;
                                 border-width: 1px;
                                 border-color: #ffffff14;
                                 HorizontalLayout {

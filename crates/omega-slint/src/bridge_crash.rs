@@ -5,22 +5,31 @@ use omega_core::crash_diagnosis::{self, CrashLog, Diagnosis, Finding, RamChange}
 use omega_core::i18n::{tr, Lang};
 use slint::ComponentHandle;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{atomic::AtomicBool, Arc, Mutex};
 use std::time::SystemTime;
 
 pub struct CrashRun {
     pub instance_id: String,
     pub name: String,
+    pub version: String,
+    pub loader: String,
+    pub fabric_failure: AtomicBool,
     pub started: SystemTime,
     pub log: Mutex<CrashLog>,
+}
+
+enum Repair {
+    Ram(RamChange),
+    FabricApi,
 }
 
 #[derive(Default)]
 struct CrashSession {
     run: Option<Arc<CrashRun>>,
-    change: Option<RamChange>,
+    change: Option<Repair>,
     ticket: u64,
     cloud_task: Option<tokio::task::AbortHandle>,
+    recovered_instance: String,
 }
 
 #[derive(Clone, Default)]
@@ -84,8 +93,94 @@ fn explain(diagnosis: &Diagnosis, lang: Lang) -> &'static str {
     }
 }
 
+fn recover_fabric_failure(data_dir: &Path, id: &str) -> Option<CrashRun> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let root = checked_root(data_dir, id).ok()?;
+    let conn = omega_core::db::init_db(data_dir).ok()?;
+    let instance = omega_core::db::load_instances(&conn)
+        .ok()?
+        .into_iter()
+        .find(|inst| inst.id == id && inst.loader.eq_ignore_ascii_case("fabric"))?;
+    let millis = instance.last_played_at.as_deref()?.parse().ok()?;
+    let started = SystemTime::UNIX_EPOCH + std::time::Duration::from_millis(millis);
+    let log_path = root.join("minecraft/logs/latest.log");
+    let metadata = log_path.symlink_metadata().ok()?;
+    if !metadata.is_file() || metadata.modified().ok()? < started {
+        return None;
+    }
+    let mut file = std::fs::File::open(log_path).ok()?;
+    let limit = crash_diagnosis::MAX_EVIDENCE_BYTES as u64;
+    file.seek(SeekFrom::Start(metadata.len().saturating_sub(limit)))
+        .ok()?;
+    let mut tail = Vec::new();
+    file.take(limit).read_to_end(&mut tail).ok()?;
+    let tail = String::from_utf8_lossy(&tail);
+    let evidence = tail
+        .lines()
+        .find(|line| crash_diagnosis::missing_fabric_api(line))?;
+    let mut log = CrashLog::default();
+    log.push(evidence);
+    Some(CrashRun {
+        instance_id: instance.id,
+        name: instance.name,
+        version: instance.mc_version,
+        loader: instance.loader,
+        started,
+        log: Mutex::new(log),
+        fabric_failure: AtomicBool::new(false),
+    })
+}
+
 pub fn wire(ui: &MainWindow, data_dir: &Path, panel: &CrashPanel) {
     let actions = ui.global::<ConsoleActions>();
+    {
+        let ui = ui.as_weak();
+        let panel = panel.clone();
+        let dir = data_dir.to_owned();
+        actions.on_recover_crash(move || {
+            let Some(win) = ui.upgrade() else { return };
+            if !can_edit(&win) {
+                return;
+            }
+            let id = win
+                .global::<HudState>()
+                .get_active_instance_id()
+                .to_string();
+            {
+                let mut session = panel.0.lock().unwrap();
+                if session.run.is_some() || session.recovered_instance == id {
+                    return;
+                }
+                session.recovered_instance = id.clone();
+            }
+            let weak = win.as_weak();
+            let panel = panel.clone();
+            let dir = dir.clone();
+            tokio::spawn(async move {
+                let worker_dir = dir.clone();
+                let worker_id = id.clone();
+                let result = tokio::task::spawn_blocking(move || {
+                    recover_fabric_failure(&worker_dir, &worker_id)
+                })
+                .await;
+                if let Ok(Some(run)) = result {
+                    let lang = active_lang(&dir);
+                    let _ = slint::invoke_from_event_loop(move || {
+                        let Some(win) = weak.upgrade() else { return };
+                        if !can_edit(&win)
+                            || win.global::<HudState>().get_active_instance_id() != id
+                            || panel.0.lock().unwrap().run.is_some()
+                        {
+                            return;
+                        }
+                        panel.show(&win, Arc::new(run), "Fabric", lang);
+                        win.global::<ConsoleActions>().invoke_analyze_crash();
+                    });
+                }
+            });
+        });
+    }
     {
         let ui = ui.as_weak();
         let panel = panel.clone();
@@ -149,14 +244,24 @@ pub fn wire(ui: &MainWindow, data_dir: &Path, panel: &CrashPanel) {
                         } else {
                             String::new()
                         };
-                    let change = root
-                        .filter(|root| {
+                    let change = if diagnosis.finding == Finding::MissingDependency
+                        && run.loader.eq_ignore_ascii_case("fabric")
+                        && log
+                            .lines()
+                            .chain(report.lines())
+                            .any(crash_diagnosis::missing_fabric_api)
+                    {
+                        Some(Repair::FabricApi)
+                    } else {
+                        root.filter(|root| {
                             diagnosis.finding == Finding::JavaHeap
                                 && !crash_diagnosis::has_ram_backup(root)
                         })
                         .and_then(|root| {
                             crash_diagnosis::propose_ram_increase(&root, settings.ram_mb).ok()
-                        });
+                        })
+                        .map(Repair::Ram)
+                    };
                     (lang, diagnosis, change, signals)
                 })
                 .await;
@@ -174,13 +279,20 @@ pub fn wire(ui: &MainWindow, data_dir: &Path, panel: &CrashPanel) {
                             cs.set_cloud_signals(signals.into());
                             cs.set_crash_evidence(diagnosis.evidence.into());
                             if let Some(change) = change.as_ref() {
-                                cs.set_crash_repair(
-                                    format!(
+                                let label = match change {
+                                    Repair::Ram(change) => format!(
                                         "RAM · {} MB → {} MB",
                                         change.before_mb, change.after_mb
+                                    ),
+                                    Repair::FabricApi => tr(
+                                        lang,
+                                        "Встановити сумісну Fabric API",
+                                        "Установить совместимую Fabric API",
+                                        "Install compatible Fabric API",
                                     )
-                                    .into(),
-                                );
+                                    .to_owned(),
+                                };
+                                cs.set_crash_repair(label.into());
                             }
                             session.change = change;
                         }
@@ -257,16 +369,16 @@ pub fn wire(ui: &MainWindow, data_dir: &Path, panel: &CrashPanel) {
             if !can_edit(&win) {
                 return;
             }
-            let (id, change) = {
+            let (run, change) = {
                 let mut session = panel.0.lock().unwrap();
                 let Some(run) = session.run.as_ref() else {
                     return;
                 };
-                let id = run.instance_id.clone();
+                let run = run.clone();
                 let Some(change) = session.change.take() else {
                     return;
                 };
-                (id, change)
+                (run, change)
             };
             let cs = win.global::<ConsoleState>();
             cs.set_crash_repair("".into());
@@ -274,15 +386,22 @@ pub fn wire(ui: &MainWindow, data_dir: &Path, panel: &CrashPanel) {
             let dir = dir.clone();
             let ui = win.as_weak();
             tokio::spawn(async move {
-                let worker_id = id.clone();
-                let worker_dir = dir.clone();
-                let result = tokio::task::spawn_blocking(move || {
-                    let root = checked_root(&worker_dir, &worker_id)?;
-                    let settings = load_or_init_settings(&worker_dir);
-                    crash_diagnosis::apply_ram_change(&root, &change, settings.ram_mb)
-                })
-                .await
-                .unwrap_or_else(|err| Err(err.to_string()));
+                let id = run.instance_id.clone();
+                let fabric = matches!(change, Repair::FabricApi);
+                let result = match change {
+                    Repair::Ram(change) => {
+                        let worker_id = id.clone();
+                        let worker_dir = dir.clone();
+                        tokio::task::spawn_blocking(move || {
+                            let root = checked_root(&worker_dir, &worker_id)?;
+                            let settings = load_or_init_settings(&worker_dir);
+                            crash_diagnosis::apply_ram_change(&root, &change, settings.ram_mb)
+                        })
+                        .await
+                        .unwrap_or_else(|err| Err(err.to_string()))
+                    }
+                    Repair::FabricApi => install_fabric_api(&dir, &run).await,
+                };
                 let lang = active_lang(&dir);
                 let _ = slint::invoke_from_event_loop(move || {
                     let Some(win) = ui.upgrade() else { return };
@@ -291,12 +410,21 @@ pub fn wire(ui: &MainWindow, data_dir: &Path, panel: &CrashPanel) {
                         Ok(()) => {
                             show_toast(
                                 &win,
-                                tr(
-                                    lang,
-                                    "Ліміт RAM змінено",
-                                    "Лимит RAM изменён",
-                                    "RAM limit updated",
-                                ),
+                                if fabric {
+                                    tr(
+                                        lang,
+                                        "Fabric API встановлено",
+                                        "Fabric API установлена",
+                                        "Fabric API installed",
+                                    )
+                                } else {
+                                    tr(
+                                        lang,
+                                        "Ліміт RAM змінено",
+                                        "Лимит RAM изменён",
+                                        "RAM limit updated",
+                                    )
+                                },
                                 false,
                             );
                             if restart {
@@ -360,6 +488,47 @@ pub fn wire(ui: &MainWindow, data_dir: &Path, panel: &CrashPanel) {
             });
         });
     }
+}
+
+async fn install_fabric_api(dir: &Path, run: &CrashRun) -> Result<(), String> {
+    let worker_dir = dir.to_owned();
+    let id = run.instance_id.clone();
+    let version = run.version.clone();
+    tokio::task::spawn_blocking(move || {
+        let root = checked_root(&worker_dir, &id)?;
+        for dir in [root.join("minecraft"), root.join("minecraft/mods")] {
+            match dir.symlink_metadata() {
+                Ok(metadata) if metadata.is_dir() => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                _ => return Err("The mods directory is redirected".into()),
+            }
+        }
+        let conn = omega_core::db::init_db(&worker_dir)?;
+        let unchanged = omega_core::db::load_instances(&conn)?
+            .iter()
+            .any(|instance| {
+                instance.id == id
+                    && instance.mc_version == version
+                    && instance.loader.eq_ignore_ascii_case("fabric")
+            });
+        unchanged
+            .then_some(())
+            .ok_or_else(|| "The instance version or loader changed".to_owned())
+    })
+    .await
+    .map_err(|err| err.to_string())??;
+    omega_core::download::download_mod(
+        dir,
+        "fabric-api",
+        &run.version,
+        "fabric",
+        &run.instance_id,
+        Some("mod"),
+        None,
+        None,
+    )
+    .await
+    .map(|_| ())
 }
 
 fn can_edit(win: &MainWindow) -> bool {
