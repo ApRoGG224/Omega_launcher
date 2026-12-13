@@ -288,10 +288,10 @@ fn spawn_catalog_search(
     mode: CatalogFetchMode,
 ) {
     let my_seq = req_seq.fetch_add(1, Ordering::SeqCst) + 1;
-    let params = match ui_weak.upgrade() {
+    let (params, requested_y) = match ui_weak.upgrade() {
         Some(w) => {
             let st = w.global::<CatalogState>();
-            CatalogSearchParams {
+            (CatalogSearchParams {
                 source: CatalogSource::from_str_lossy(&st.get_source()),
                 tab: CatalogTab::from_str_lossy(&st.get_tab()),
                 query: st.get_query().to_string(),
@@ -299,7 +299,7 @@ fn spawn_catalog_search(
                 sort: CatalogSort::from_str_lossy(&st.get_sort()),
                 limit: PAGE_SIZE,
                 offset,
-            }
+            }, st.get_scroll_y())
         }
         None => return,
     };
@@ -319,6 +319,7 @@ fn spawn_catalog_search(
                 }).collect();
                 let page_ui = ui_weak.clone();
                 let page_seq = req_seq.clone();
+                let (published, application) = oneshot::channel();
                 let _ = slint::invoke_from_event_loop(move || {
                     if page_seq.load(Ordering::SeqCst) != my_seq {
                         return;
@@ -374,8 +375,9 @@ fn spawn_catalog_search(
                         let overflow = (existing.len() + new_cards.len()).saturating_sub(MAX_WINDOW_ITEMS);
                         let eviction_height = overflow.div_ceil(2) as f32 * ROW_PITCH_PX;
                         // The pointer may have reversed direction while the network request was in flight.
-                        if mode == CatalogFetchMode::AppendDown && -cur_scroll_y + 1.0 < eviction_height
-                            || mode == CatalogFetchMode::PrependUp && cur_scroll_y < -360.0
+                        if (mode == CatalogFetchMode::AppendDown && cur_scroll_y > requested_y + 1.0
+                            && -cur_scroll_y + 1.0 < eviction_height)
+                            || (mode == CatalogFetchMode::PrependUp && cur_scroll_y < -360.0)
                         {
                             st.set_loading_more(false);
                             st.set_loading_prev(false);
@@ -422,8 +424,10 @@ fn spawn_catalog_search(
                         st.set_loading(false);
                         st.set_loading_more(false);
                         st.set_loading_prev(false);
+                        let _ = published.send(());
                     }
                 });
+                if application.await.is_err() { return; }
                 let cache_dir = omega_core::util::app_cache_dir();
                 let mut batches = stream::iter(icons.into_iter().map(|(id, url)| {
                     let dir = &cache_dir;
