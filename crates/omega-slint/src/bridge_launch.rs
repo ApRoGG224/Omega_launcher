@@ -2,13 +2,15 @@
 
 use omega_core::customization::LaunchWindowMode;
 use omega_core::i18n::{tr, Lang};
-use omega_core::launch::{kill_minecraft, launch_game, run_post_exit_command, LaunchOptions};
+use omega_core::launch::{launch_game, run_post_exit_command, LaunchOptions};
 use slint::{ComponentHandle, ModelRc, VecModel};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex as StdMutex};
-use std::time::{Duration, Instant};
+use std::rc::Rc;
+use std::sync::{mpsc, Arc, Mutex as StdMutex};
+use std::time::{Duration, Instant, SystemTime};
 
+use crate::bridge_crash::{CrashPanel, CrashRun};
 use crate::bridge_instances::refresh_instances_list;
 use crate::bridge_social::SocialRuntime;
 use crate::state::{
@@ -106,6 +108,27 @@ impl ConsoleStore {
     }
 }
 
+fn wait_for_game(
+    mut child: std::process::Child,
+    stop: mpsc::Receiver<()>,
+    report_stop_error: impl Fn(String),
+) -> std::io::Result<(std::process::ExitStatus, bool)> {
+    let mut stopped = false;
+    loop {
+        if let Some(status) = child.try_wait()? { return Ok((status, stopped)); }
+        match stop.recv_timeout(Duration::from_millis(200)) {
+            Ok(()) if !stopped => match child.kill() {
+                Ok(()) => stopped = true,
+                Err(err) => report_stop_error(err.to_string()),
+            },
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return child.wait().map(|status| (status, stopped));
+            }
+            _ => {}
+        }
+    }
+}
+
 pub fn wire_launch_and_console(
     ui: &MainWindow,
     data_dir: PathBuf,
@@ -115,6 +138,9 @@ pub fn wire_launch_and_console(
     console.apply_filter_to_ui(ui);
     let launching_flag = Arc::new(AtomicBool::new(false));
     let cancel_token = Arc::new(AtomicBool::new(false));
+    let game_stop = Arc::new(StdMutex::new(None::<mpsc::Sender<()>>));
+    let crash_panel = CrashPanel::default();
+    crate::bridge_crash::wire(ui, &data_dir, &crash_panel);
 
     // Console Actions
     let c_acts = ui.global::<ConsoleActions>();
@@ -238,41 +264,46 @@ pub fn wire_launch_and_console(
     let lf_c = launching_flag;
     let ct_c = cancel_token;
 
-    hud_acts.on_toggle_play(move || {
+    let on_play = Rc::new(move |target: Option<String>| {
         let Some(w) = ui_w.upgrade() else { return };
-        let settings = load_or_init_settings(&dir_c);
-        let inst_id = settings.active_instance_id.clone();
-
-        if lf_c.load(Ordering::SeqCst) {
-            ct_c.store(true, Ordering::SeqCst);
-            lf_c.store(false, Ordering::SeqCst);
-            sync_launch_state(&w, "idle", false);
-            con_c.push(&w, "[launcher/INFO] Запуск отменён пользователем.");
-            return;
-        }
-
+        if w.global::<ConsoleState>().get_crash_fix_busy() { return; }
         if w.get_is_game_running() {
-            let _ = kill_minecraft(&dir_c, &inst_id);
-            sync_launch_state(&w, "idle", false);
-            w.global::<ConsoleState>().set_game_pid(0);
-            sr_c.set_presence("online", None, None);
-            con_c.push(&w, "[launcher/INFO] Процесс Minecraft остановлен.");
+            if target.is_none() {
+                if let Some(sender) = game_stop.lock().unwrap().as_ref() {
+                    let _ = sender.send(());
+                }
+            }
+            return;
+        }
+        if lf_c.load(Ordering::SeqCst) {
+            if target.is_none() { ct_c.store(true, Ordering::SeqCst); }
             return;
         }
 
+        let settings = load_or_init_settings(&dir_c);
+        let explicitly_targeted = target.is_some();
+        let inst_id = target.unwrap_or_else(|| settings.active_instance_id.clone());
+        let crash = crash_panel.clone();
+        crash.clear(&w);
         // Lookup active instance metadata
-        let (mc_ver, loader, inst_name) = omega_core::db::init_db(&dir_c)
+        let instance = omega_core::db::init_db(&dir_c)
             .ok()
             .and_then(|c| omega_core::db::load_instances(&c).ok())
             .and_then(|list| list.into_iter().find(|i| i.id == inst_id))
-            .map(|i| (i.mc_version, i.loader, i.name))
-            .unwrap_or_else(|| {
-                (
-                    "1.21.4".to_string(),
-                    "Vanilla".to_string(),
-                    "Minecraft".to_string(),
-                )
+            .map(|i| (i.mc_version, i.loader, i.name));
+        if explicitly_targeted && instance.is_none() {
+            show_toast(&w, "Instance no longer exists", true);
+            return;
+        }
+        if explicitly_targeted && settings.active_instance_id != inst_id {
+            crate::state::mutate_and_save_settings(&dir_c, None, |current| {
+                current.active_instance_id = inst_id.clone();
             });
+            refresh_instances_list(&w, &dir_c);
+        }
+        let (mc_ver, loader, inst_name) = instance.unwrap_or_else(|| (
+            "1.21.4".into(), "Vanilla".into(), "Minecraft".into()
+        ));
 
         lf_c.store(true, Ordering::SeqCst);
         ct_c.store(false, Ordering::SeqCst);
@@ -293,6 +324,7 @@ pub fn wire_launch_and_console(
         let con_u = con_c.clone();
         let lf_u = lf_c.clone();
         let ct_u = ct_c.clone();
+        let stop_slot = game_stop.clone();
 
         tokio::spawn(async move {
             let ui_log = ui_async.clone();
@@ -314,7 +346,10 @@ pub fn wire_launch_and_console(
             }
 
             if ct_u.load(Ordering::SeqCst) {
-                lf_u.store(false, Ordering::SeqCst);
+                let _ = slint::invoke_from_event_loop(move || {
+                    lf_u.store(false, Ordering::SeqCst);
+                    if let Some(win) = ui_async.upgrade() { sync_launch_state(&win, "idle", false); }
+                });
                 return;
             }
 
@@ -339,9 +374,29 @@ pub fn wire_launch_and_console(
             };
             opts.inject_crown = settings.crown_equipped;
 
+            let process_start = SystemTime::now();
             match launch_game(&dir_u, opts, Some(&log_cb)).await {
                 Ok(mut active_game) => {
-                    lf_u.store(false, Ordering::SeqCst);
+                    if ct_u.load(Ordering::SeqCst) {
+                        let _ = active_game.child.kill();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            let _ = active_game.child.wait();
+                            let _ = std::fs::remove_file(active_game.pid_file);
+                        }).await;
+                        let _ = slint::invoke_from_event_loop(move || {
+                            lf_u.store(false, Ordering::SeqCst);
+                            if let Some(win) = ui_async.upgrade() { sync_launch_state(&win, "idle", false); }
+                        });
+                        return;
+                    }
+                    let (stop_tx, stop_rx) = mpsc::channel();
+                    *stop_slot.lock().unwrap() = Some(stop_tx);
+                    let crash_run = Arc::new(CrashRun {
+                        instance_id: inst_id.clone(),
+                        name: inst_name,
+                        started: process_start,
+                        log: StdMutex::new(Default::default()),
+                    });
                     let pid = active_game.pid;
                     let started_at = Instant::now();
                     let started_timestamp = std::time::SystemTime::now()
@@ -371,6 +426,7 @@ pub fn wire_launch_and_console(
                     let ui_run = ui_async.clone();
                     let dir_run = dir_u.clone();
                     let _ = slint::invoke_from_event_loop(move || {
+                        lf_u.store(false, Ordering::SeqCst);
                         if let Some(win) = ui_run.upgrade() {
                             sync_launch_state(&win, "running", true);
                             win.global::<ConsoleState>().set_game_pid(pid as i32);
@@ -412,10 +468,12 @@ pub fn wire_launch_and_console(
                     if let Some(stdout) = active_game.child.stdout.take() {
                         let ui_o = ui_async.clone();
                         let con_o = con_u.clone();
+                        let captured = crash_run.clone();
                         std::thread::spawn(move || {
                             use std::io::BufRead;
                             let reader = std::io::BufReader::new(stdout);
                             for line in reader.lines().map_while(Result::ok) {
+                                captured.log.lock().unwrap().push(&line);
                                 let ui_l = ui_o.clone();
                                 let con_l = con_o.clone();
                                 let _ = slint::invoke_from_event_loop(move || {
@@ -429,10 +487,12 @@ pub fn wire_launch_and_console(
                     if let Some(stderr) = active_game.child.stderr.take() {
                         let ui_e = ui_async.clone();
                         let con_e = con_u.clone();
+                        let captured = crash_run.clone();
                         std::thread::spawn(move || {
                             use std::io::BufRead;
                             let reader = std::io::BufReader::new(stderr);
                             for line in reader.lines().map_while(Result::ok) {
+                                captured.log.lock().unwrap().push(&line);
                                 let tagged = format!("[stderr/WARN] {line}");
                                 let ui_l = ui_e.clone();
                                 let con_l = con_e.clone();
@@ -446,8 +506,16 @@ pub fn wire_launch_and_console(
                     }
 
                     // Wait cleanly for Minecraft child process exit off executor thread
-                    let status_res =
-                        tokio::task::spawn_blocking(move || active_game.child.wait()).await;
+                    let ui_stop_error = ui_async.clone();
+                    let status_res = tokio::task::spawn_blocking(move || {
+                        wait_for_game(active_game.child, stop_rx, move |err| {
+                            let ui = ui_stop_error.clone();
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(win) = ui.upgrade() { show_toast(&win, err, true); }
+                            });
+                        })
+                    }).await;
+                    *stop_slot.lock().unwrap() = None;
                     timer_stop.store(true, Ordering::Relaxed);
                     let _ = std::fs::remove_file(&active_game.pid_file);
 
@@ -462,11 +530,15 @@ pub fn wire_launch_and_console(
                     run_post_exit_command(active_game.post_exit_command.as_deref(), &gdir);
                     sr_u.set_presence("online", None, None);
 
-                    let exit_code = status_res
-                        .ok()
-                        .and_then(|r| r.ok())
-                        .and_then(|s| s.code())
-                        .unwrap_or(0);
+                    let (status, crashed) = match status_res {
+                        Ok(Ok((status, stopped))) => (status.to_string(), !stopped && !status.success()),
+                        Ok(Err(err)) => (format!("status unavailable: {err}"), false),
+                        Err(err) => (format!("status unavailable: {err}"), false),
+                    };
+                    let open_console = crashed
+                        && omega_core::instances_edit::get_instance_config(&dir_u, &inst_id)
+                            .is_ok_and(|config| config.show_console_on_crash.unwrap_or(false));
+                    let lang = Lang::from_code(&settings.lang);
 
                     let ui_exit = ui_async;
                     let _ = slint::invoke_from_event_loop(move || {
@@ -476,8 +548,12 @@ pub fn wire_launch_and_console(
                             refresh_instances_list(&win, &dir_u);
                             con_u.push(
                                 &win,
-                                &format!("[launcher/INFO] Minecraft exited (code {exit_code})."),
+                                &format!("[launcher/INFO] Minecraft exit: {status}"),
                             );
+                            if crashed {
+                                crash.show(&win, crash_run, &status, lang);
+                                if open_console { win.set_active_screen("console".into()); }
+                            }
                             if hide_win {
                                 let _ = win.window().show();
                                 let ui_bg = win.as_weak();
@@ -495,12 +571,14 @@ pub fn wire_launch_and_console(
                     });
                 }
                 Err(e) => {
-                    lf_u.store(false, Ordering::SeqCst);
+                    let canceled = ct_u.load(Ordering::SeqCst);
                     let ui_e = ui_async;
                     let dir_err = dir_u;
                     let _ = slint::invoke_from_event_loop(move || {
+                        lf_u.store(false, Ordering::SeqCst);
                         if let Some(win) = ui_e.upgrade() {
                             sync_launch_state(&win, "idle", false);
+                            if canceled { return; }
                             con_u.push(&win, &format!("[launcher/ERROR] Launch failed: {e}"));
                             let msg = match active_lang(&dir_err) {
                                 Lang::Uk => format!("Помилка запуску: {e}"),
@@ -515,11 +593,42 @@ pub fn wire_launch_and_console(
         });
     });
 
+    let primary = on_play.clone();
+    hud_acts.on_toggle_play(move || primary(None));
+    hud_acts.on_play_instance(move |id| on_play(Some(id.to_string())));
+
     // Forward stop-game straight to toggle_play
     let ui_stop = ui.as_weak();
     ui.global::<HudActions>().on_stop_game(move || {
         if let Some(w) = ui_stop.upgrade() {
-            w.global::<HudActions>().invoke_toggle_play();
+            if w.get_is_game_running() || w.global::<HudState>().get_game_launching() {
+                w.global::<HudActions>().invoke_toggle_play();
+            }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nonzero_exit_is_distinct_from_manual_stop() {
+        let (send, receive) = mpsc::channel();
+        let child = std::process::Command::new("sh")
+            .args(["-c", "exit 17"])
+            .spawn()
+            .unwrap();
+        let (status, stopped) = wait_for_game(child, receive, |err| panic!("{err}")).unwrap();
+        assert_eq!(status.code(), Some(17));
+        assert!(!stopped);
+        drop(send);
+
+        let (send, receive) = mpsc::channel();
+        let child = std::process::Command::new("sleep").arg("10").spawn().unwrap();
+        send.send(()).unwrap();
+        let (status, stopped) = wait_for_game(child, receive, |err| panic!("{err}")).unwrap();
+        assert!(!status.success());
+        assert!(stopped);
+    }
 }

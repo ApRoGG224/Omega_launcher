@@ -1,6 +1,7 @@
 // Async Instances Bridge: Mojang Manifest V2 (923+ versions), Create, Import (.mrpack/.zip), & Editor Modal.
 
 use omega_core::db::{self, DbInstance, DbInstanceFolder};
+use omega_core::instance_creation::{self, InstanceTemplate, TEMPLATE_PREFIX};
 use omega_core::i18n::{strings, tr, Lang};
 use omega_core::versions::{
     build_fallback_catalog, fetch_version_catalog, VersionCatalog, VersionType,
@@ -10,7 +11,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex};
 
 use crate::state::{
-    active_lang, decode_base64_or_data_url_image, format_bytes_human, load_or_init_settings,
+    active_lang, copy_to_clipboard, decode_base64_or_data_url_image, format_bytes_human, load_or_init_settings,
     mutate_and_save_settings, pick_file_native, pick_folder_native, show_toast,
     sync_hud_accounts_and_shortcuts,
 };
@@ -25,41 +26,18 @@ fn filter_versions_into_ui(
     display_limit: usize,
 ) {
     let st = ui.global::<InstancesState>();
-    let tab = st.get_version_tab().to_string();
-    let q = st.get_version_search().trim().to_lowercase();
-
-    let source: Vec<&omega_core::versions::UiVersionItem> = match tab.as_str() {
-        "releases" => catalog
-            .all_versions
-            .iter()
-            .filter(|v| v.version_type == VersionType::Release)
-            .collect(),
-        "snapshots" => catalog
-            .all_versions
-            .iter()
-            .filter(|v| v.version_type == VersionType::Snapshot)
-            .collect(),
-        "legacy" => catalog
-            .all_versions
-            .iter()
-            .filter(|v| {
-                matches!(
-                    v.version_type,
-                    VersionType::OldBeta | VersionType::OldAlpha
-                )
-            })
-            .collect(),
-        _ => catalog.popular_versions.iter().collect(),
-    };
-
-    let filtered: Vec<&omega_core::versions::UiVersionItem> = source
-        .into_iter()
-        .filter(|v| {
-            q.is_empty()
-                || v.version.to_lowercase().contains(&q)
-                || v.tag.to_lowercase().contains(&q)
+    let query = st.get_version_search().trim().to_lowercase();
+    let selected = st.get_create_version();
+    let filtered: Vec<_> = catalog.all_versions.iter()
+        .filter(|item| match item.version_type {
+            VersionType::Release => st.get_filter_releases(),
+            VersionType::Snapshot => st.get_filter_snapshots(),
+            VersionType::OldAlpha | VersionType::OldBeta => st.get_filter_legacy(),
         })
+        .filter(|item| item.version.to_lowercase().contains(&query) || item.tag.to_lowercase().contains(&query))
         .collect();
+    st.set_selected_version_visible(filtered.iter().take(display_limit)
+        .any(|item| selected.as_str() == item.version));
 
     let total = filtered.len() as i32;
     let rows: Vec<VersionCatalogEntry> = filtered
@@ -157,6 +135,11 @@ fn sync_instance_folders(
         .any(|folder| folder.id == st.get_selected_folder_id())
     {
         st.set_selected_folder_id("all".into());
+    }
+    if st.get_create_modal_open() {
+        let selected = st.get_create_folder_id();
+        let index = folders.iter().position(|folder| folder.id == selected).map_or(-1, |i| i as i32);
+        st.set_create_folder_index(index);
     }
     st.set_folder_labels(ModelRc::new(VecModel::from(names)));
     st.set_folders(ModelRc::new(VecModel::from(folders)));
@@ -313,11 +296,82 @@ fn load_editor_tab_content(ui: &MainWindow, data_dir: &std::path::Path, inst_id:
     }
 }
 
+fn current_template(st: &InstancesState<'_>) -> InstanceTemplate {
+    let version = st.get_create_version().to_string();
+    let mut name = st.get_create_name().trim().to_string();
+    if name.is_empty() {
+        name = format!("Minecraft {version}");
+    }
+    InstanceTemplate {
+        schema: 1,
+        name,
+        icon: st.get_create_icon().to_string(),
+        version,
+        loader: st.get_create_loader().to_string(),
+        ram_mb: st.get_create_ram_mb() as u32,
+    }
+}
+
+fn format_ram(st: &InstancesState<'_>) {
+    let mb = st.get_create_ram_mb();
+    let text = if st.get_create_ram_gb() {
+        (f64::from(mb) / 1024.0).to_string()
+    } else {
+        mb.to_string()
+    };
+    st.set_create_ram_input(text.into());
+    st.set_create_ram_invalid(false);
+}
+
+fn submit_template(
+    ui: &MainWindow,
+    data_dir: PathBuf,
+    template: InstanceTemplate,
+    folder: Option<String>,
+    importing: bool,
+) {
+    let st = ui.global::<InstancesState>();
+    if importing { st.set_import_busy(true); } else { st.set_create_busy(true); }
+    let ui_w = ui.as_weak();
+    let name = template.name.clone();
+    tokio::spawn(async move {
+        let dir = data_dir.clone();
+        let result = tokio::task::spawn_blocking(move || template.create(&dir, folder))
+            .await.unwrap_or_else(|err| Err(err.to_string()));
+        let lang = active_lang(&data_dir);
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(win) = ui_w.upgrade() else { return };
+            let st = win.global::<InstancesState>();
+            if importing { st.set_import_busy(false); } else { st.set_create_busy(false); }
+            match result {
+                Ok(selected) => {
+                    if importing { st.set_import_modal_open(false); } else { st.set_create_modal_open(false); }
+                    refresh_instances_list(&win, &data_dir);
+                    let label = if selected {
+                        tr(lang, "Збірку створено", "Сборка создана", "Instance created")
+                    } else {
+                        tr(lang, "Збірку створено, але не вибрано", "Сборка создана, но не выбрана", "Instance created but could not be selected")
+                    };
+                    show_toast(&win, format!("{label} · {name}"), !selected);
+                }
+                Err(err) => {
+                    if importing { st.set_import_error(err.into()); } else { st.set_create_error(err.into()); }
+                }
+            }
+        });
+    });
+}
+
 pub fn wire_instances(ui: &MainWindow, data_dir: PathBuf) {
     let settings = load_or_init_settings(&data_dir);
     let catalog_state = Arc::new(StdMutex::new(build_fallback_catalog(&settings.lang)));
     let version_limit = Arc::new(StdMutex::new(60usize));
 
+    let limit = instance_creation::ram_limit(omega_core::cache::get_system_memory_info().total_ram_mb);
+    let st = ui.global::<InstancesState>();
+    st.set_create_ram_limit(limit as i32);
+    st.set_create_ram_mb(4096.min(limit as i32));
+    format_ram(&st);
     refresh_instances_list(ui, &data_dir);
     {
         let cat = catalog_state.lock().unwrap();
@@ -338,6 +392,9 @@ pub fn wire_instances(ui: &MainWindow, data_dir: PathBuf) {
                 if let Some(w) = ui_w.upgrade() {
                     let cat = cat_ref.lock().unwrap();
                     let lim = *lim_ref.lock().unwrap();
+                    let st = w.global::<InstancesState>();
+                    st.set_version_loading(false);
+                    st.set_version_fallback(!cat.all_versions.iter().any(|item| item.release_time.is_some()));
                     filter_versions_into_ui(&w, &cat, lim);
                 }
             });
@@ -582,13 +639,12 @@ pub fn wire_instances(ui: &MainWindow, data_dir: PathBuf) {
                 *lim_ref.lock().unwrap() = 60;
                 filter_versions_into_ui(&w, &cat_ref.lock().unwrap(), 60);
                 let st = w.global::<InstancesState>();
-                let selected = st.get_selected_folder_id();
-                let index = st
-                    .get_folders()
-                    .iter()
-                    .position(|entry| entry.id == selected)
-                    .unwrap_or_default();
+                let folder = st.get_selected_folder_id();
+                let index = st.get_folders().iter().position(|entry| entry.id == folder).unwrap_or_default();
                 st.set_create_folder_index(index as i32);
+                st.set_create_folder_id(folder);
+                st.set_create_error("".into());
+                st.set_create_link("".into());
                 st.set_create_modal_open(true);
             }
         });
@@ -598,35 +654,105 @@ pub fn wire_instances(ui: &MainWindow, data_dir: PathBuf) {
         let ui_w = ui.as_weak();
         actions.on_close_create_modal(move || {
             if let Some(w) = ui_w.upgrade() {
-                w.global::<InstancesState>().set_create_modal_open(false);
+                let st = w.global::<InstancesState>();
+                if !st.get_create_busy() { st.set_create_modal_open(false); }
             }
         });
     }
 
     {
         let ui_w = ui.as_weak();
-        let cat_ref = catalog_state.clone();
-        let lim_ref = version_limit.clone();
-        actions.on_switch_version_tab(move |tab| {
-            if let Some(w) = ui_w.upgrade() {
-                w.global::<InstancesState>().set_version_tab(tab);
-                *lim_ref.lock().unwrap() = 60;
-                filter_versions_into_ui(&w, &cat_ref.lock().unwrap(), 60);
+        actions.on_select_create_folder(move |index| {
+            let Some(w) = ui_w.upgrade() else { return };
+            let st = w.global::<InstancesState>();
+            if let Some(folder) = st.get_folders().row_data(index as usize) {
+                st.set_create_folder_id(folder.id);
+                st.set_create_folder_index(index);
             }
         });
     }
 
+    {
+        let ui_w = ui.as_weak();
+        actions.on_edit_create_ram(move |text| {
+            let Some(w) = ui_w.upgrade() else { return };
+            let st = w.global::<InstancesState>();
+            let mb = instance_creation::parse_ram_mb(&text, st.get_create_ram_gb(), st.get_create_ram_limit() as u32);
+            st.set_create_ram_invalid(mb.is_none());
+            if let Some(mb) = mb { st.set_create_ram_mb(mb as i32); }
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        actions.on_adjust_create_ram(move |step| {
+            let Some(w) = ui_w.upgrade() else { return };
+            let st = w.global::<InstancesState>();
+            if st.get_create_busy() || st.get_create_ram_invalid() { return; }
+            let mb = st.get_create_ram_mb() + step;
+            if !(512..=st.get_create_ram_limit()).contains(&mb) { return; }
+            if step == 0 { st.set_create_ram_gb(!st.get_create_ram_gb()); }
+            st.set_create_ram_mb(mb);
+            format_ram(&st);
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let cat_ref = catalog_state.clone();
+        let lim_ref = version_limit.clone();
+        actions.on_toggle_version_filter(move |category| {
+            let Some(w) = ui_w.upgrade() else { return };
+            let st = w.global::<InstancesState>();
+            let releases = st.get_filter_releases();
+            let snapshots = st.get_filter_snapshots();
+            let legacy = st.get_filter_legacy();
+            match category.as_str() {
+                "releases" if !releases || snapshots || legacy => st.set_filter_releases(!releases),
+                "snapshots" if !snapshots || releases || legacy => st.set_filter_snapshots(!snapshots),
+                "legacy" if !legacy || releases || snapshots => st.set_filter_legacy(!legacy),
+                _ => return,
+            }
+            *lim_ref.lock().unwrap() = 60;
+            filter_versions_into_ui(&w, &cat_ref.lock().unwrap(), 60);
+            st.set_version_scroll_reset(st.get_version_scroll_reset().wrapping_add(1));
+        });
+    }
     {
         let ui_w = ui.as_weak();
         let cat_ref = catalog_state.clone();
         let lim_ref = version_limit.clone();
         actions.on_search_versions(move |_| {
             if let Some(w) = ui_w.upgrade() {
-                filter_versions_into_ui(&w, &cat_ref.lock().unwrap(), *lim_ref.lock().unwrap());
+                *lim_ref.lock().unwrap() = 60;
+                filter_versions_into_ui(&w, &cat_ref.lock().unwrap(), 60);
+                let st = w.global::<InstancesState>();
+                st.set_version_scroll_reset(st.get_version_scroll_reset().wrapping_add(1));
             }
         });
     }
-
+    {
+        let ui_w = ui.as_weak();
+        let cat_ref = catalog_state.clone();
+        let lim_ref = version_limit.clone();
+        actions.on_reveal_create_version(move || {
+            let Some(w) = ui_w.upgrade() else { return };
+            let st = w.global::<InstancesState>();
+            let catalog = cat_ref.lock().unwrap();
+            let selected = st.get_create_version();
+            if let Some(item) = catalog.all_versions.iter().find(|item| selected.as_str() == item.version) {
+                match item.version_type {
+                    VersionType::Release => st.set_filter_releases(true),
+                    VersionType::Snapshot => st.set_filter_snapshots(true),
+                    _ => st.set_filter_legacy(true),
+                }
+                st.set_version_search(item.version.clone().into());
+                *lim_ref.lock().unwrap() = 60;
+                filter_versions_into_ui(&w, &catalog, 60);
+                st.set_version_scroll_reset(st.get_version_scroll_reset().wrapping_add(1));
+            } else {
+                st.set_create_error("Choose a version from the current catalog".into());
+            }
+        });
+    }
     {
         let ui_w = ui.as_weak();
         let cat_ref = catalog_state.clone();
@@ -639,57 +765,54 @@ pub fn wire_instances(ui: &MainWindow, data_dir: PathBuf) {
             }
         });
     }
-
     {
         let ui_w = ui.as_weak();
         let dir_c = data_dir.clone();
+        let cat_ref = catalog_state.clone();
         actions.on_submit_create_instance(move || {
             let Some(w) = ui_w.upgrade() else { return };
             let st = w.global::<InstancesState>();
-            let name = st.get_create_name().trim().to_string();
-            let clean_name = if name.is_empty() {
-                format!("Minecraft {}", st.get_create_version())
-            } else {
-                name
-            };
-            let id = format!(
-                "inst_{}",
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_millis()
-            );
-            let inst = DbInstance {
-                id: id.clone(),
-                name: clean_name.clone(),
-                mc_version: st.get_create_version().to_string(),
-                loader: st.get_create_loader().to_string(),
-                x: 0.0,
-                y: 0.0,
-                icon: Some(st.get_create_icon().to_string()),
-                group_name: st
-                    .get_folders()
-                    .row_data(st.get_create_folder_index() as usize)
-                    .filter(|folder| folder.id != "all")
-                    .map(|folder| folder.id.to_string()),
-                play_time_ms: Some(0),
-                last_played_at: None,
-            };
-            if let Ok(conn) = omega_core::db::init_db(&dir_c) {
-                let _ = omega_core::db::save_instance(&conn, &inst);
+            if st.get_create_busy() || st.get_create_ram_invalid() { return; }
+            let template = current_template(&st);
+            if let Err(err) = template.validate(&cat_ref.lock().unwrap()) {
+                st.set_create_error(err.into());
+                return;
             }
-            mutate_and_save_settings(&dir_c, None, |cfg| {
-                cfg.active_instance_id = id;
-                cfg.ram_mb = (st.get_create_ram_gb().max(1) as u32) * 1024;
-            });
-            st.set_create_modal_open(false);
-            refresh_instances_list(&w, &dir_c);
-            let msg = match active_lang(&dir_c) {
-                Lang::Uk => format!("Збірку «{clean_name}» створено!"),
-                Lang::En => format!("Instance \"{clean_name}\" created!"),
-                Lang::Ru => format!("Сборка «{clean_name}» создана!"),
+            st.set_create_error("".into());
+            let folder = st.get_create_folder_id();
+            submit_template(&w, dir_c.clone(), template, (folder != "all").then(|| folder.to_string()), false);
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let dir_c = data_dir.clone();
+        let cat_ref = catalog_state.clone();
+        actions.on_share_create_template(move || {
+            let Some(w) = ui_w.upgrade() else { return };
+            let st = w.global::<InstancesState>();
+            if st.get_create_busy() || st.get_create_ram_invalid() { return; }
+            let template = current_template(&st);
+            let link = match template.validate(&cat_ref.lock().unwrap()).and_then(|()| template.link()) {
+                Ok(link) => link,
+                Err(err) => { st.set_create_error(err.into()); return; }
             };
-            show_toast(&w, msg, false);
+            st.set_create_error("".into());
+            let lang = active_lang(&dir_c);
+            let ui = w.as_weak();
+            tokio::spawn(async move {
+                let (link, copied) = tokio::task::spawn_blocking(move || {
+                    let copied = copy_to_clipboard(&link);
+                    (link, copied)
+                }).await.unwrap_or_default();
+                let _ = slint::invoke_from_event_loop(move || {
+                    let Some(win) = ui.upgrade() else { return };
+                    if copied {
+                        show_toast(&win, tr(lang, "Посилання скопійовано", "Ссылка скопирована", "Link copied"), false);
+                    } else if win.global::<InstancesState>().get_create_modal_open() {
+                        win.global::<InstancesState>().set_create_link(link.into());
+                    }
+                });
+            });
         });
     }
 
@@ -819,7 +942,9 @@ pub fn wire_instances(ui: &MainWindow, data_dir: PathBuf) {
             if let Some(w) = ui_w.upgrade() {
                 let st = w.global::<InstancesState>();
                 st.set_import_error("".into());
+                if st.get_import_busy() { return; }
                 st.set_import_has_summary(false);
+                st.set_import_inspected_path("".into());
                 st.set_import_modal_open(true);
             }
         });
@@ -828,7 +953,12 @@ pub fn wire_instances(ui: &MainWindow, data_dir: PathBuf) {
         let ui_w = ui.as_weak();
         actions.on_close_import_modal(move || {
             if let Some(w) = ui_w.upgrade() {
-                w.global::<InstancesState>().set_import_modal_open(false);
+                let st = w.global::<InstancesState>();
+                if !st.get_import_busy() {
+                    st.set_import_modal_open(false);
+                    st.set_import_inspecting(false);
+                    st.set_import_inspected_path("".into());
+                }
             }
         });
     }
@@ -865,11 +995,36 @@ pub fn wire_instances(ui: &MainWindow, data_dir: PathBuf) {
     }
     {
         let ui_w = ui.as_weak();
+        let cat_ref = catalog_state.clone();
         actions.on_inspect_import_path(move |path_str| {
             let Some(w) = ui_w.upgrade() else { return };
             let st = w.global::<InstancesState>();
-            st.set_import_inspecting(true);
+            if st.get_import_busy() { return; }
+            st.set_import_inspected_path(path_str.clone());
+            st.set_import_has_summary(false);
             st.set_import_error("".into());
+            st.set_import_summary_ram(0);
+            if path_str.trim().starts_with(TEMPLATE_PREFIX) {
+                st.set_import_inspecting(false);
+                match InstanceTemplate::from_link(&path_str).and_then(|template| {
+                    template.validate(&cat_ref.lock().unwrap())?;
+                    Ok(template)
+                }) {
+                    Ok(template) => {
+                        st.set_import_has_summary(true);
+                        st.set_import_icon(template.icon.into());
+                        st.set_import_summary_name(template.name.into());
+                        st.set_import_summary_format("Omega".into());
+                        st.set_import_summary_version(template.version.into());
+                        st.set_import_summary_loader(template.loader.into());
+                        st.set_import_summary_ram((template.ram_mb as i32).min(st.get_create_ram_limit()));
+                    }
+                    Err(err) => st.set_import_error(err.into()),
+                }
+                return;
+            }
+            st.set_import_inspecting(true);
+            let requested_path = path_str.to_string();
             let path_owned = path_str.to_string();
             let ui_inner = w.as_weak();
             tokio::spawn(async move {
@@ -881,6 +1036,7 @@ pub fn wire_instances(ui: &MainWindow, data_dir: PathBuf) {
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(win) = ui_inner.upgrade() {
                         let st = win.global::<InstancesState>();
+                        if !st.get_import_modal_open() || st.get_import_inspected_path() != requested_path { return; }
                         st.set_import_inspecting(false);
                         match res {
                             Ok(sum) => {
@@ -904,10 +1060,24 @@ pub fn wire_instances(ui: &MainWindow, data_dir: PathBuf) {
     {
         let ui_w = ui.as_weak();
         let dir_c = data_dir.clone();
+        let cat_ref = catalog_state.clone();
         actions.on_confirm_import(move || {
             let Some(w) = ui_w.upgrade() else { return };
             let st = w.global::<InstancesState>();
             let path_s = st.get_import_path().to_string();
+            if st.get_import_busy() || st.get_import_inspecting() || !st.get_import_has_summary()
+                || st.get_import_inspected_path() != path_s { return; }
+            if path_s.trim().starts_with(TEMPLATE_PREFIX) {
+                match InstanceTemplate::from_link(&path_s).and_then(|mut template| {
+                    template.validate(&cat_ref.lock().unwrap())?;
+                    template.ram_mb = st.get_import_summary_ram() as u32;
+                    Ok(template)
+                }) {
+                    Ok(template) => submit_template(&w, dir_c.clone(), template, None, true),
+                    Err(err) => st.set_import_error(err.into()),
+                }
+                return;
+            }
             let icon_s = st.get_import_icon().to_string();
             st.set_import_busy(true);
             let id = format!(

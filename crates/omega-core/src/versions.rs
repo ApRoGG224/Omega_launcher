@@ -170,11 +170,17 @@ pub fn build_fallback_catalog(lang: &str) -> VersionCatalog {
 }
 
 fn finalize_catalog(
-    all_versions: Vec<UiVersionItem>,
+    mut all_versions: Vec<UiVersionItem>,
     latest_release: String,
     latest_snapshot: String,
     lang: &str,
 ) -> VersionCatalog {
+    all_versions.sort_by_cached_key(|version| {
+        std::cmp::Reverse(version.release_time.as_deref()
+            .and_then(|time| chrono::DateTime::parse_from_rfc3339(time).ok()))
+    });
+    let mut seen = std::collections::HashSet::new();
+    all_versions.retain(|item| seen.insert(item.version.clone()));
     let releases_count = all_versions
         .iter()
         .filter(|v| !v.is_snapshot && v.version_type == VersionType::Release)

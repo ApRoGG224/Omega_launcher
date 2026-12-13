@@ -39,342 +39,490 @@ export global ModalActions {
 }
 
 export component CreateInstanceModal inherits ModalShell {
-    dialog-width: 720px;
-    dialog-height: 600px;
+    dialog-width: 936px;
+    dialog-height: 620px;
+    property <bool> compact-preview: false;
     backdrop-clicked => { InstancesActions.close-create-modal(); }
 
-    VerticalLayout {
-        padding: 20px;
-        spacing: 14px;
+    body := HorizontalLayout {
+        property <bool> wide: self.width >= 850px;
+        spacing: 12px;
+        VerticalLayout {
+            padding: 20px;
+            spacing: 10px;
+            horizontal-stretch: 3;
 
-        HorizontalLayout {
-            alignment: space-between;
-            Text {
-                text: I18n.create-modal-title;
-                color: #ffffff;
-                font-family: Theme.font-ui;
-                font-size: 17px;
-                font-weight: 800;
-            }
-            ObsidianIconButton {
-                width: 32px;
-                height: 32px;
-                icon-source: @image-url("../../assets/svg/close.svg");
-                clicked => { InstancesActions.close-create-modal(); }
-            }
-        }
-
-        // Name & 9 Official Pixel Icons
-        HorizontalLayout {
-            spacing: 12px;
-            VerticalLayout {
-                horizontal-stretch: 1;
-                spacing: 6px;
+            HorizontalLayout {
+                alignment: space-between;
                 Text {
-                    text: I18n.name-label;
-                    color: #94a3b8;
+                    text: I18n.create-modal-title;
+                    color: #ffffff;
                     font-family: Theme.font-ui;
-                    font-size: 12px;
-                    font-weight: 700;
+                    font-size: 17px;
+                    font-weight: 800;
                 }
-                Rectangle {
-                    height: 38px;
-                    border-radius: 9px;
-                    background: #070a0f;
-                    border-width: 1px;
-                    border-color: #ffffff22;
-                    TextInput {
-                        x: 10px;
-                        width: parent.width - 20px;
-                        height: 38px;
-                        text <=> InstancesState.create-name;
-                        color: #ffffff;
+                ObsidianIconButton {
+                    width: 32px;
+                    height: 32px;
+                    icon-source: @image-url("../../assets/svg/close.svg");
+                    clicked => { InstancesActions.close-create-modal(); }
+                }
+            }
+
+            // Name & 9 Official Pixel Icons
+            HorizontalLayout {
+                spacing: 12px;
+                vertical-stretch: 0;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: start;
+                    spacing: 6px;
+                    Text {
+                        text: I18n.name-label;
+                        color: #94a3b8;
                         font-family: Theme.font-ui;
-                        font-size: 13px;
-                        vertical-alignment: center;
-                    }
-                }
-            }
-
-            VerticalLayout {
-                spacing: 6px;
-                Text {
-                    text: I18n.icon-label;
-                    color: #94a3b8;
-                    font-family: Theme.font-ui;
-                    font-size: 12px;
-                    font-weight: 700;
-                }
-                HorizontalLayout {
-                    spacing: 5px;
-                    for ic in [
-                        "diamond_sword", "diamond_pickaxe", "obsidian",
-                        "end_crystal", "totem_of_undying", "golden_apple",
-                        "ender_pearl", "tnt", "netherite_sword"
-                    ] : Rectangle {
-                        width: 36px;
-                        height: 36px;
-                        InstanceIconBadge {
-                            width: 36px;
-                            height: 36px;
-                            icon-id: ic;
-                            selected: InstancesState.create-icon == ic;
-                            icon-size: 22px;
-                            corner-radius: 8px;
-                        }
-                        TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { InstancesState.create-icon = ic; }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Loader + RAM Slider
-        HorizontalLayout {
-            spacing: 16px;
-            VerticalLayout {
-                horizontal-stretch: 1;
-                spacing: 6px;
-                Text {
-                    text: I18n.loader-label;
-                    color: #94a3b8;
-                    font-family: Theme.font-ui;
-                    font-size: 12px;
-                    font-weight: 700;
-                }
-                HorizontalLayout {
-                    spacing: 6px;
-                    for ld in ["Vanilla", "Fabric", "Forge", "NeoForge", "Quilt"] : ObsidianButton {
-                        horizontal-stretch: 1;
-                        height: 34px;
-                        text: ld;
-                        active: InstancesState.create-loader == ld;
-                        clicked => { InstancesState.create-loader = ld; }
-                    }
-                }
-            }
-
-            VerticalLayout {
-                width: 180px;
-                spacing: 6px;
-                Text {
-                    text: "RAM: " + InstancesState.create-ram-gb + " GB";
-                    color: #94a3b8;
-                    font-family: Theme.font-ui;
-                    font-size: 12px;
-                    font-weight: 700;
-                }
-                HorizontalLayout {
-                    spacing: 6px;
-                    ObsidianButton {
-                        width: 36px;
-                        height: 34px;
-                        text: "-";
-                        clicked => {
-                            if (InstancesState.create-ram-gb > 1) {
-                                InstancesState.create-ram-gb -= 1;
-                            }
-                        }
+                        font-size: 12px;
+                        font-weight: 700;
                     }
                     Rectangle {
-                        horizontal-stretch: 1;
-                        height: 34px;
-                        border-radius: 8px;
-                        background: #141a26;
-                        Text {
-                            text: InstancesState.create-ram-gb + " GB";
+                        height: 38px;
+                        border-radius: 9px;
+                        background: #070a0f;
+                        border-width: 1px;
+                        border-color: instance-name.has-focus ? Theme.accent-focus : Theme.panel-border;
+                        instance-name := TextInput {
+                            x: 10px;
+                            width: parent.width - 20px;
+                            height: 38px;
+                            accessible-label: I18n.name-label;
+                            init => { self.focus(); }
+                            enabled: !InstancesState.create-busy;
+                            text <=> InstancesState.create-name;
                             color: #ffffff;
                             font-family: Theme.font-ui;
                             font-size: 13px;
-                            font-weight: 700;
-                            horizontal-alignment: center;
                             vertical-alignment: center;
                         }
                     }
-                    ObsidianButton {
-                        width: 36px;
-                        height: 34px;
-                        text: "+";
-                        clicked => {
-                            if (InstancesState.create-ram-gb < 16) {
-                                InstancesState.create-ram-gb += 1;
+                }
+
+                VerticalLayout {
+                    alignment: start;
+                    spacing: 6px;
+                    Text {
+                        text: I18n.icon-label;
+                        color: #94a3b8;
+                        font-family: Theme.font-ui;
+                        font-size: 12px;
+                        font-weight: 700;
+                    }
+                    HorizontalLayout {
+                        spacing: 5px;
+                        for ic in [
+                            "diamond_sword", "diamond_pickaxe", "obsidian",
+                            "end_crystal", "totem_of_undying", "golden_apple",
+                            "ender_pearl", "tnt", "netherite_sword"
+                        ] : Rectangle {
+                            width: 36px;
+                            height: 36px;
+                            InstanceIconBadge {
+                                width: 36px;
+                                height: 36px;
+                                icon-id: ic;
+                                selected: InstancesState.create-icon == ic;
+                                icon-size: 22px;
+                                corner-radius: 8px;
+                            }
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { InstancesState.create-icon = ic; }
                             }
                         }
                     }
                 }
             }
-        }
 
-        HorizontalLayout {
-            spacing: 8px;
-            Text {
-                text: I18n.instance-folder;
-                color: #94a3b8;
-                font-size: 12px;
-                vertical-alignment: center;
-            }
-            ComboBox {
-                width: 180px;
-                model: InstancesState.folder-labels;
-                current-index <=> InstancesState.create-folder-index;
-            }
-        }
-
-        // Version Tabs (Popular / Releases / Snapshots / Beta & Alpha) + Search
-        HorizontalLayout {
-            spacing: 8px;
-            ObsidianButton {
-                horizontal-stretch: 1;
-                height: 32px;
-                font-size: 11.5px;
-                has-icon: true;
-                icon-source: @image-url("../../assets/svg/star.svg");
-                text: I18n.popular-tab;
-                active: InstancesState.version-tab == "popular";
-                clicked => { InstancesActions.switch-version-tab("popular"); }
-            }
-            ObsidianButton {
-                horizontal-stretch: 1;
-                height: 32px;
-                font-size: 11.5px;
-                text: I18n.releases-tab + " (" + InstancesState.releases-count + ")";
-                active: InstancesState.version-tab == "releases";
-                clicked => { InstancesActions.switch-version-tab("releases"); }
-            }
-            ObsidianButton {
-                horizontal-stretch: 1;
-                height: 32px;
-                font-size: 11.5px;
-                text: I18n.snapshots-tab + " (" + InstancesState.snapshots-count + ")";
-                active: InstancesState.version-tab == "snapshots";
-                clicked => { InstancesActions.switch-version-tab("snapshots"); }
-            }
-            ObsidianButton {
-                horizontal-stretch: 1;
-                height: 32px;
-                font-size: 11.5px;
-                text: "Beta/Alpha (" + InstancesState.legacy-count + ")";
-                active: InstancesState.version-tab == "legacy";
-                clicked => { InstancesActions.switch-version-tab("legacy"); }
-            }
-        }
-
-        Rectangle {
-            height: 34px;
-            border-radius: 8px;
-            background: #070a0f;
-            border-width: 1px;
-            border-color: #ffffff1f;
-            TextInput {
-                x: 10px;
-                width: parent.width - 20px;
-                height: 34px;
-                text <=> InstancesState.version-search;
-                color: #ffffff;
-                font-family: Theme.font-ui;
-                font-size: 12.5px;
-                vertical-alignment: center;
-                edited => { InstancesActions.search-versions(InstancesState.version-search); }
-            }
-            if InstancesState.version-search == "" : Text {
-                x: 10px;
-                width: parent.width - 20px;
-                height: 34px;
-                text: I18n.version-filter-ph;
-                color: #64748b;
-                font-family: Theme.font-ui;
-                font-size: 12px;
-                vertical-alignment: center;
-            }
-        }
-
-        // Scrollable Version List with Tag Badges
-        ScrollView {
-            vertical-stretch: 1;
-            VerticalLayout {
-                spacing: 5px;
-                for ver in InstancesState.visible-versions : Rectangle {
-                    height: 38px;
-                    border-radius: 8px;
-                    background: InstancesState.create-version == ver.id ? #18202d : (vt.has-hover ? #161c28 : #0d1117);
-                    border-width: 1px;
-                    border-color: InstancesState.create-version == ver.id ? #38bdf873 : #ffffff14;
-
+            // Loader and memory limit
+            HorizontalLayout {
+                spacing: 16px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 6px;
+                    Text {
+                        text: I18n.loader-label;
+                        color: #94a3b8;
+                        font-family: Theme.font-ui;
+                        font-size: 12px;
+                        font-weight: 700;
+                    }
                     HorizontalLayout {
-                        padding-left: 12px;
-                        padding-right: 12px;
-                        alignment: space-between;
+                        spacing: 6px;
+                        for ld in ["Vanilla", "Fabric", "Forge", "NeoForge", "Quilt"] : ObsidianButton {
+                            keyboard: true;
+                            horizontal-stretch: 1;
+                            height: 34px;
+                            text: ld;
+                            active: InstancesState.create-loader == ld;
+                            clicked => { InstancesState.create-loader = ld; }
+                        }
+                    }
+                }
 
+                VerticalLayout {
+                    width: 184px;
+                    spacing: 6px;
+                    HorizontalLayout {
+                        alignment: space-between;
                         Text {
-                            text: ver.id;
-                            color: #ffffff;
-                            font-family: Theme.font-ui;
-                            font-size: 13px;
-                            font-weight: 700;
+                            text: "RAM " + InstancesState.create-ram-input + (InstancesState.create-ram-gb ? " GB" : " MB");
+                            color: Theme.text-muted;
+                            font-size: 12px;
                             vertical-alignment: center;
                         }
-
-                        if ver.tag != "" : Rectangle {
-                            height: 22px;
-                            y: 8px;
-                            width: vtag.preferred-width + 16px;
-                            border-radius: 6px;
-                            background: ver.tag-tone == "emerald" ? #10b98129
-                                      : ver.tag-tone == "violet" ? #38bdf824
-                                      : ver.tag-tone == "amber" ? #f59e0b29 : #ffffff17;
-                            vtag := Text {
-                                text: ver.tag;
-                                color: ver.tag-tone == "emerald" ? #34d399
-                                     : ver.tag-tone == "violet" ? #38bdf8
-                                     : ver.tag-tone == "amber" ? #fbbf24 : #cbd5e1;
+                        ObsidianButton {
+                            keyboard: true;
+                            width: 42px;
+                            height: 24px;
+                            text: InstancesState.create-ram-gb ? "⇄ MB" : "⇄ GB";
+                            font-size: 11px;
+                            enabled: !InstancesState.create-ram-invalid && !InstancesState.create-busy;
+                            clicked => { InstancesActions.adjust-create-ram(0); }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        ObsidianButton {
+                            keyboard: true;
+                            width: 36px;
+                            height: 34px;
+                            text: "−";
+                            enabled: !InstancesState.create-ram-invalid && !InstancesState.create-busy && InstancesState.create-ram-mb >= 1024;
+                            clicked => { InstancesActions.adjust-create-ram(-512); }
+                        }
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            height: 34px;
+                            border-radius: Theme.button-radius;
+                            background: Theme.bg-deep;
+                            border-width: 1px;
+                            border-color: InstancesState.create-ram-invalid ? Theme.danger-red
+                                : ram-input.has-focus ? Theme.accent-focus : Theme.panel-border;
+                            ram-input := TextInput {
+                                x: 6px;
+                                width: parent.width - 12px;
+                                height: parent.height;
+                                text <=> InstancesState.create-ram-input;
+                                enabled: !InstancesState.create-busy;
+                                color: Theme.text-primary;
+                                accessible-label: "RAM";
                                 font-family: Theme.font-ui;
-                                font-size: 10px;
-                                font-weight: 700;
+                                font-size: 13px;
                                 horizontal-alignment: center;
                                 vertical-alignment: center;
+                                edited => { InstancesActions.edit-create-ram(self.text); }
                             }
                         }
-                    }
-
-                    vt := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { InstancesState.create-version = ver.id; }
+                        ObsidianButton {
+                            keyboard: true;
+                            width: 36px;
+                            height: 34px;
+                            text: "+";
+                            enabled: !InstancesState.create-ram-invalid && !InstancesState.create-busy && InstancesState.create-ram-mb + 512 <= InstancesState.create-ram-limit;
+                            clicked => { InstancesActions.adjust-create-ram(512); }
+                        }
                     }
                 }
+            }
 
-                if InstancesState.visible-versions.length < InstancesState.total-filtered-versions : ObsidianButton {
-                    height: 32px;
-                    text: I18n.show-more + " (" + (InstancesState.total-filtered-versions - InstancesState.visible-versions.length) + ")";
-                    clicked => { InstancesActions.show-more-versions(); }
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: I18n.instance-folder;
+                    color: #94a3b8;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+                ComboBox {
+                    width: 180px;
+                    model: InstancesState.folder-labels;
+                    current-index: InstancesState.create-folder-index;
+                    selected(_) => { InstancesActions.select-create-folder(self.current-index); }
                 }
             }
-        }
 
-        // Footer Submit
-        HorizontalLayout {
-            alignment: space-between;
-            Text {
-                text: I18n.selected-prefix + " " + InstancesState.create-loader + " " + InstancesState.create-version;
-                color: #38bdf8;
-                font-family: Theme.font-ui;
-                font-size: 12.5px;
-                font-weight: 700;
-                vertical-alignment: center;
-            }
+            // Version categories and search
             HorizontalLayout {
                 spacing: 8px;
                 ObsidianButton {
-                    width: 110px;
-                    text: I18n.cancel;
-                    clicked => { InstancesActions.close-create-modal(); }
+                    keyboard: true;
+                    horizontal-stretch: 1;
+                    height: 32px;
+                    font-size: 11.5px;
+                    text: (InstancesState.filter-releases ? "✓ " : "") + I18n.releases-tab + " (" + InstancesState.releases-count + ")";
+                    active: InstancesState.filter-releases;
+                    clicked => { InstancesActions.toggle-version-filter("releases"); }
                 }
                 ObsidianButton {
-                    width: 160px;
-                    primary: true;
-                    text: I18n.create-submit;
-                    clicked => { InstancesActions.submit-create-instance(); }
+                    keyboard: true;
+                    horizontal-stretch: 1;
+                    height: 32px;
+                    font-size: 11.5px;
+                    text: (InstancesState.filter-snapshots ? "✓ " : "") + I18n.snapshots-tab + " (" + InstancesState.snapshots-count + ")";
+                    active: InstancesState.filter-snapshots;
+                    clicked => { InstancesActions.toggle-version-filter("snapshots"); }
+                }
+                ObsidianButton {
+                    keyboard: true;
+                    horizontal-stretch: 1;
+                    height: 32px;
+                    font-size: 11.5px;
+                    text: (InstancesState.filter-legacy ? "✓ " : "") + "Beta/Alpha (" + InstancesState.legacy-count + ")";
+                    active: InstancesState.filter-legacy;
+                    clicked => { InstancesActions.toggle-version-filter("legacy"); }
+                }
+            }
+
+            Rectangle {
+                height: 34px;
+                border-radius: 8px;
+                background: #070a0f;
+                border-width: 1px;
+                border-color: #ffffff1f;
+                TextInput {
+                    x: 10px;
+                    width: parent.width - 20px;
+                    height: 34px;
+                    text <=> InstancesState.version-search;
+                    color: #ffffff;
+                    font-family: Theme.font-ui;
+                    font-size: 12.5px;
+                    vertical-alignment: center;
+                    edited => { InstancesActions.search-versions(InstancesState.version-search); }
+                }
+                if InstancesState.version-search == "" : Text {
+                    x: 10px;
+                    width: parent.width - 20px;
+                    height: 34px;
+                    text: I18n.version-filter-ph;
+                    color: #64748b;
+                    font-family: Theme.font-ui;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+            }
+
+            if InstancesState.version-loading || InstancesState.version-fallback || InstancesState.total-filtered-versions == 0 : HorizontalLayout {
+                alignment: space-between;
+                Text {
+                    text: InstancesState.version-loading
+                        ? I18n.localize("Оновлення версій…", "Обновление версий…", "Updating versions…")
+                        : InstancesState.total-filtered-versions == 0
+                        ? I18n.localize("Версій не знайдено", "Версии не найдены", "No versions match")
+                        : I18n.localize("Резервний каталог", "Резервный каталог", "Fallback catalog");
+                    color: Theme.text-muted;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+                if InstancesState.total-filtered-versions == 0 : ObsidianButton {
+                    keyboard: true;
+                    text: I18n.localize("Скинути пошук", "Сбросить поиск", "Clear search");
+                    height: 26px;
+                    clicked => { InstancesState.version-search = ""; InstancesActions.search-versions(""); }
+                }
+            }
+
+            version-scroll := ScrollView {
+                property <int> reset-count: InstancesState.version-scroll-reset;
+                changed reset-count => { self.content-y = 0px; }
+                vertical-stretch: 1;
+                VerticalLayout {
+                    spacing: 5px;
+                    for ver in InstancesState.visible-versions : Rectangle {
+                        height: 38px;
+                        border-radius: 8px;
+                        background: InstancesState.create-version == ver.id ? #18202d : (vt.has-hover ? #161c28 : #0d1117);
+                        border-width: 1px;
+                        border-color: InstancesState.create-version == ver.id ? #38bdf873 : #ffffff14;
+
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            alignment: space-between;
+
+                            Text {
+                                text: ver.id;
+                                color: #ffffff;
+                                font-family: Theme.font-ui;
+                                font-size: 13px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+
+                            if ver.tag != "" : Rectangle {
+                                height: 22px;
+                                y: 8px;
+                                width: vtag.preferred-width + 16px;
+                                border-radius: 6px;
+                                background: ver.tag-tone == "emerald" ? #10b98129
+                                          : ver.tag-tone == "violet" ? #38bdf824
+                                          : ver.tag-tone == "amber" ? #f59e0b29 : #ffffff17;
+                                vtag := Text {
+                                    text: ver.tag;
+                                    color: ver.tag-tone == "emerald" ? #34d399
+                                         : ver.tag-tone == "violet" ? #38bdf8
+                                         : ver.tag-tone == "amber" ? #fbbf24 : #cbd5e1;
+                                    font-family: Theme.font-ui;
+                                    font-size: 10px;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        vt := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { InstancesState.create-version = ver.id; }
+                        }
+                    }
+
+                    if InstancesState.visible-versions.length < InstancesState.total-filtered-versions : ObsidianButton {
+                        keyboard: true;
+                        height: 32px;
+                        text: I18n.show-more + " (" + (InstancesState.total-filtered-versions - InstancesState.visible-versions.length) + ")";
+                        clicked => { InstancesActions.show-more-versions(); }
+                    }
+                }
+            }
+
+            if InstancesState.create-ram-invalid || InstancesState.create-error != "" : Text {
+                text: InstancesState.create-ram-invalid
+                    ? I18n.localize("Введіть від ", "Введите от ", "Enter from ") + "512–" + InstancesState.create-ram-limit + " MB"
+                    : InstancesState.create-error;
+                color: Theme.danger-red;
+                wrap: word-wrap;
+                font-size: 12px;
+            }
+            if InstancesState.create-link != "" : TextInput {
+                text: InstancesState.create-link;
+                read-only: true;
+                color: Theme.text-primary;
+                font-size: 12px;
+                height: 24px;
+            }
+            if !InstancesState.selected-version-visible : ObsidianButton {
+                keyboard: true;
+                height: 27px;
+                text: I18n.localize("Показати обрану версію", "Показать выбранную версию", "Show selected version");
+                clicked => { InstancesActions.reveal-create-version(); }
+            }
+            if !body.wide : HorizontalLayout {
+                alignment: start;
+                spacing: 8px;
+                ObsidianButton {
+                    keyboard: true;
+                    height: 28px;
+                    text: root.compact-preview ? I18n.localize("Сховати огляд", "Скрыть превью", "Hide preview")
+                        : I18n.localize("Огляд збірки", "Превью сборки", "Instance preview");
+                    clicked => { root.compact-preview = !root.compact-preview; }
+                }
+                if root.compact-preview : InstanceIconBadge {
+                    width: 28px;
+                    height: 28px;
+                    icon-size: 18px;
+                    icon-id: InstancesState.create-icon;
+                }
+                if root.compact-preview : Text {
+                    horizontal-stretch: 1;
+                    text: (InstancesState.create-name == "" ? "Minecraft " + InstancesState.create-version : InstancesState.create-name)
+                        + " · " + InstancesState.create-ram-mb + " MB";
+                    color: Theme.text-primary;
+                    overflow: elide;
+                    vertical-alignment: center;
+                    font-size: 12px;
+                }
+            }
+            // Footer Submit
+            HorizontalLayout {
+                alignment: space-between;
+                Text {
+                    text: I18n.selected-prefix + " " + InstancesState.create-loader + " " + InstancesState.create-version;
+                    color: #38bdf8;
+                    font-family: Theme.font-ui;
+                    font-size: 12.5px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    if !body.wide : ObsidianButton {
+                        keyboard: true;
+                        text: I18n.localize("Поділитися", "Поделиться", "Share");
+                        enabled: !InstancesState.create-busy && !InstancesState.create-ram-invalid;
+                        clicked => { InstancesActions.share-create-template(); }
+                    }
+                    ObsidianButton {
+                        keyboard: true;
+                        width: 90px;
+                        enabled: !InstancesState.create-busy;
+                        text: I18n.cancel;
+                        clicked => { InstancesActions.close-create-modal(); }
+                    }
+                    ObsidianButton {
+                        keyboard: true;
+                        width: 132px;
+                        primary: true;
+                        enabled: !InstancesState.create-busy && !InstancesState.create-ram-invalid;
+                        text: InstancesState.create-busy ? I18n.localize("Збереження…", "Сохранение…", "Saving…") : I18n.create-submit;
+                        clicked => { InstancesActions.submit-create-instance(); }
+                    }
+                }
+            }
+        }
+        if body.wide : Rectangle {
+            width: (body.width - 12px) / 4;
+            background: Theme.panel-bg;
+            border-color: Theme.panel-border;
+            border-width: 1px;
+            border-radius: 16px;
+            VerticalLayout {
+                padding: 20px;
+                spacing: 10px;
+                Text {
+                    text: I18n.localize("Збірка", "Сборка", "Instance");
+                    color: Theme.text-muted;
+                    font-size: 12px;
+                }
+                InstanceIconBadge {
+                    width: 58px;
+                    height: 58px;
+                    icon-id: InstancesState.create-icon;
+                    icon-size: 34px;
+                    corner-radius: 12px;
+                }
+                Text {
+                    text: InstancesState.create-name == "" ? "Minecraft " + InstancesState.create-version : InstancesState.create-name;
+                    color: Theme.text-primary;
+                    font-size: 16px;
+                    font-weight: 700;
+                    overflow: elide;
+                }
+                Text {
+                    text: InstancesState.create-loader + " · " + InstancesState.create-version;
+                    color: Theme.accent-sky;
+                    font-size: 12px;
+                }
+                Text {
+                    text: InstancesState.create-ram-mb + " MB";
+                    color: Theme.text-muted;
+                    font-size: 12px;
+                }
+                Rectangle { vertical-stretch: 1; }
+                ObsidianButton {
+                    keyboard: true;
+                    text: I18n.localize("Поділитися", "Поделиться", "Share");
+                    enabled: !InstancesState.create-busy && !InstancesState.create-ram-invalid;
+                    clicked => { InstancesActions.share-create-template(); }
                 }
             }
         }
@@ -420,6 +568,7 @@ export component ImportArchiveModal inherits ModalShell {
                     x: 10px;
                     width: parent.width - 20px;
                     height: 38px;
+                    enabled: !InstancesState.import-busy;
                     text <=> InstancesState.import-path;
                     color: #ffffff;
                     font-family: Theme.font-ui;
@@ -431,14 +580,22 @@ export component ImportArchiveModal inherits ModalShell {
                     x: 10px;
                     width: parent.width - 20px;
                     height: 38px;
-                    text: I18n.archive-path-ph;
+                    text: I18n.localize("Шлях до архіву або посилання", "Путь к архиву или ссылка", "Archive path or link");
                     color: #64748b;
                     font-family: Theme.font-ui;
                     font-size: 12px;
                     vertical-alignment: center;
                 }
             }
+            if InstancesState.import-path != "" : ObsidianButton {
+                keyboard: true;
+                height: 38px;
+                text: I18n.localize("Перевірити", "Проверить", "Inspect");
+                enabled: !InstancesState.import-inspecting && !InstancesState.import-busy;
+                clicked => { InstancesActions.inspect-import-path(InstancesState.import-path); }
+            }
             ObsidianButton {
+                keyboard: true;
                 width: 126px;
                 height: 38px;
                 text: I18n.choose-file;
@@ -477,7 +634,7 @@ export component ImportArchiveModal inherits ModalShell {
                 }
             }
 
-            if !InstancesState.import-inspecting && InstancesState.import-has-summary : HorizontalLayout {
+            if !InstancesState.import-inspecting && InstancesState.import-has-summary && InstancesState.import-inspected-path == InstancesState.import-path : HorizontalLayout {
                 padding: 16px;
                 spacing: 14px;
                 InstanceIconBadge {
@@ -506,7 +663,9 @@ export component ImportArchiveModal inherits ModalShell {
                         font-weight: 600;
                     }
                     Text {
-                        text: I18n.mods-files-label + " " + InstancesState.import-summary-files;
+                        text: InstancesState.import-summary-ram > 0
+                            ? "RAM " + InstancesState.import-summary-ram + " MB"
+                            : I18n.mods-files-label + " " + InstancesState.import-summary-files;
                         color: #94a3b8;
                         font-family: Theme.font-ui;
                         font-size: 11.5px;
@@ -537,7 +696,8 @@ export component ImportArchiveModal inherits ModalShell {
                 width: 150px;
                 primary: true;
                 text: InstancesState.import-busy ? I18n.importing-dot : I18n.import-submit;
-                enabled: InstancesState.import-has-summary && !InstancesState.import-busy;
+                enabled: InstancesState.import-has-summary && !InstancesState.import-busy
+                    && !InstancesState.import-inspecting && InstancesState.import-inspected-path == InstancesState.import-path;
                 clicked => { InstancesActions.confirm-import(); }
             }
         }

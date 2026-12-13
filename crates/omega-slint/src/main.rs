@@ -1,6 +1,7 @@
 // Omega Launcher Native Slint Entrypoint — modular 5-layer UI + ultra-low RAM engine.
 
 mod bridge_catalog;
+mod bridge_crash;
 mod bridge_instances;
 mod bridge_launch;
 mod bridge_settings;
@@ -12,7 +13,7 @@ mod wallpapers;
 
 use image::RgbaImage;
 use slint::ComponentHandle;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::{Arc, Mutex as StdMutex};
@@ -40,13 +41,14 @@ pub fn parse_launch_arg<I: Iterator<Item = String>>(mut args: I) -> Option<Strin
     None
 }
 
-/// Attempts to connect to an already-running instance's Unix socket and forward a `LAUNCH` or `FOCUS` command.
-fn try_forward_to_running_instance(sock_path: &Path, launch_id: Option<&str>) -> bool {
+/// Forwards one command to the existing launcher window.
+fn try_forward_to_running_instance(sock_path: &Path, launch_id: Option<&str>, template: Option<&str>) -> bool {
     match UnixStream::connect(sock_path) {
         Ok(mut stream) => {
-            let payload = match launch_id {
-                Some(id) => format!("LAUNCH:{id}\n"),
-                None => "FOCUS\n".to_string(),
+            let payload = match (template, launch_id) {
+                (Some(link), _) => format!("IMPORT:{link}\n"),
+                (None, Some(id)) => format!("LAUNCH:{id}\n"),
+                (None, None) => "FOCUS\n".to_string(),
             };
             let _ = stream.write_all(payload.as_bytes());
             let _ = stream.flush();
@@ -70,6 +72,16 @@ fn bind_single_instance_listener(sock_path: &Path) -> Option<UnixListener> {
         let _ = std::fs::remove_file(sock_path);
     }
     UnixListener::bind(sock_path).ok()
+}
+
+fn open_template_import(ui: &MainWindow, link: String) {
+    let st = ui.global::<InstancesState>();
+    if st.get_create_busy() || st.get_import_busy() { return; }
+    if st.get_create_modal_open() { ui.global::<InstancesActions>().invoke_close_create_modal(); }
+    let actions = ui.global::<InstancesActions>();
+    actions.invoke_open_import_modal();
+    st.set_import_path(link.clone().into());
+    actions.invoke_inspect_import_path(link.into());
 }
 
 fn seed_defaults_if_empty(data_dir: &std::path::Path) {
@@ -154,11 +166,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let launch_target = parse_launch_arg(std::env::args());
+    let template_link = std::env::args().skip(1).find(|arg| {
+        arg.len() <= 2100 && arg.starts_with(omega_core::instance_creation::TEMPLATE_PREFIX)
+            && !arg.chars().any(char::is_control)
+    });
     let data_dir = omega_core::util::app_data_dir();
     let sock_path = data_dir.join("omega-slint.sock");
 
     // Enforce single-instance window lock and forward `--launch <id>` or focus to existing process
-    if try_forward_to_running_instance(&sock_path, launch_target.as_deref()) {
+    if try_forward_to_running_instance(&sock_path, launch_target.as_deref(), template_link.as_deref()) {
         return Ok(());
     }
     let single_listener = bind_single_instance_listener(&sock_path);
@@ -224,15 +240,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
                 let mut line = String::new();
-                let mut reader = BufReader::new(stream);
-                if reader.read_line(&mut line).is_ok() {
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(1)));
+                let mut reader = BufReader::new(stream).take(4096);
+                if reader.read_line(&mut line).is_ok() && line.ends_with('\n') {
                     let cmd = line.trim().to_string();
                     let ui_w = ui_ipc.clone();
                     let dir_u = dir_ipc.clone();
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(win) = ui_w.upgrade() {
                             let _ = win.window().show();
-                            if let Some(inst_id) = cmd.strip_prefix("LAUNCH:") {
+                            if let Some(link) = cmd.strip_prefix("IMPORT:") {
+                                open_template_import(&win, link.to_owned());
+                            } else if let Some(inst_id) = cmd.strip_prefix("LAUNCH:") {
                                 let clean_id = inst_id.trim();
                                 if !clean_id.is_empty() {
                                     state::mutate_and_save_settings(&dir_u, None, |cfg| {
@@ -254,7 +273,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     ui.show()?;
-    if launch_target.is_some() {
+    if let Some(link) = template_link {
+        open_template_import(&ui, link);
+    } else if launch_target.is_some() {
         let ui_start = ui.as_weak();
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(win) = ui_start.upgrade() {
@@ -296,7 +317,7 @@ mod tests {
     fn single_instance_socket_forwards_command() {
         let sock = std::env::temp_dir().join(format!("omega_lock_test_{}.sock", std::process::id()));
         let listener = bind_single_instance_listener(&sock).expect("bind test socket");
-        assert!(try_forward_to_running_instance(&sock, Some("inst_99")));
+        assert!(try_forward_to_running_instance(&sock, Some("inst_99"), None));
 
         let (stream, _) = listener.accept().expect("accept client");
         let mut line = String::new();

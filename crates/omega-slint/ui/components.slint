@@ -31,6 +31,7 @@ export component ObsidianButton inherits Rectangle {
     in property <bool> danger: false;
     in property <bool> active: false;
     in property <bool> enabled: true;
+    in property <bool> keyboard: false;
     in property <length> corner-radius: Theme.button-radius;
     in property <length> font-size: 13px;
     callback clicked;
@@ -44,6 +45,7 @@ export component ObsidianButton inherits Rectangle {
         (touch.pressed ? #14171d : touch.has-hover ? #22262e : #1a1d24);
     border-width: 1px;
     border-color: !enabled ? #ffffff12 :
+        key-target.has-focus ? Theme.accent-focus :
         danger ? (touch.has-hover ? #ef4444 : #f8717140) :
         primary ? #ffffff :
         active ? #ffffff47 :
@@ -83,10 +85,26 @@ export component ObsidianButton inherits Rectangle {
         }
     }
 
+    key-target := FocusScope {
+        enabled: root.keyboard && root.enabled;
+        accessible-role: button;
+        accessible-label: root.text;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
     touch := TouchArea {
         enabled: root.enabled;
         mouse-cursor: root.enabled ? pointer : default;
-        clicked => { root.clicked(); }
+        clicked => {
+            if (root.keyboard) { key-target.focus(); }
+            root.clicked();
+        }
     }
 }
 

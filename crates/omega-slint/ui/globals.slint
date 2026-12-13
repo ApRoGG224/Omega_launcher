@@ -81,6 +81,9 @@ export global Theme {
 }
 
 export global I18n {
+    pure public function localize(uk: string, ru: string, en: string) -> string {
+        return self.lang-code == "uk" ? uk : self.lang-code == "en" ? en : ru;
+    }
     in-out property <string> lang-code: "ru";
     in-out property <string> home-tooltip: "Главная";
     in-out property <string> settings-tooltip: "Настройки";
@@ -436,6 +439,7 @@ export global HudState {
 export global HudActions {
     callback navigate(string);
     callback toggle-play();
+    callback play-instance(string);
     callback stop-game();
     callback open-instance-picker();
     callback select-shortcut(string);

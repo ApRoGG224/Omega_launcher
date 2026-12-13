@@ -884,16 +884,21 @@ pub async fn launch_game(
     };
 
     // 8. Build OS Command with GameMode, GPU offload, MangoHud, custom commands
-    let max_ram_mb = inst_cfg
+    let instance_heap_limit = inst_cfg
         .as_ref()
         .and_then(|c| c.max_memory_mb)
-        .filter(|&mb| mb > 0)
-        .unwrap_or_else(|| opts.ram_mb.max(512));
+        .filter(|&mb| mb > 0);
+    let max_ram_mb = instance_heap_limit.unwrap_or_else(|| opts.ram_mb.max(512));
     let min_ram_mb = inst_cfg
         .as_ref()
         .and_then(|c| c.min_memory_mb)
         .filter(|&mb| mb > 0)
-        .unwrap_or_else(|| max_ram_mb.min(1024));
+        .unwrap_or_else(|| max_ram_mb.min(1024))
+        .min(max_ram_mb);
+    let include_jvm_arg = |arg: &str| {
+        instance_heap_limit.is_none() || !["-Xmx", "-Xms", "-XX:MaxHeapSize=", "-XX:InitialHeapSize="]
+            .iter().any(|prefix| arg.starts_with(prefix))
+    };
 
     let use_gamemode = opts
         .enable_gamemode
@@ -967,23 +972,20 @@ pub async fn launch_game(
         let trimmed = user_args.trim();
         if !trimmed.is_empty() {
             emit_log(on_log, &format!("[launcher/INFO] Using custom JVM arguments: {trimmed}"));
-            for arg in trimmed.split_whitespace() {
-                command.arg(arg);
-            }
+            command.args(trimmed.split_whitespace().filter(|arg| include_jvm_arg(arg)));
         }
     }
     if let Some(inst_args) = inst_cfg.as_ref().and_then(|c| c.custom_jvm_args.as_ref()) {
         let trimmed = inst_args.trim();
         if !trimmed.is_empty() {
             emit_log(on_log, &format!("[launcher/INFO] Using instance JVM arguments: {trimmed}"));
-            for arg in trimmed.split_whitespace() {
-                command.arg(arg);
-            }
+            command.args(trimmed.split_whitespace().filter(|arg| include_jvm_arg(arg)));
         }
     }
 
     for arg in &launch_cfg.jvm_args {
-        command.arg(replace_launch_placeholders(arg, &launch_cfg));
+        let resolved = replace_launch_placeholders(arg, &launch_cfg);
+        if include_jvm_arg(&resolved) { command.arg(resolved); }
     }
 
     command.arg("-cp").arg(&classpath).arg(&launch_cfg.main_class);

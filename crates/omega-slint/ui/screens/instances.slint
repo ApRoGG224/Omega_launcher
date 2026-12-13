@@ -61,12 +61,26 @@ export global InstancesState {
 
     // Create Modal State & moj-v2 Version Catalog
     in-out property <bool> create-modal-open: false;
-    in-out property <string> create-name: "Новая сборка";
+    in-out property <string> create-name: "";
     in-out property <string> create-icon: "diamond_sword";
     in-out property <string> create-loader: "Fabric";
     in-out property <string> create-version: "1.21.4";
-    in-out property <int> create-ram-gb: 4;
-    in-out property <string> version-tab: "popular"; // "popular" | "releases" | "snapshots" | "legacy"
+    in-out property <string> create-folder-id: "all";
+    in-out property <int> create-ram-mb: 4096;
+    in-out property <int> create-ram-limit: 32768;
+    in-out property <string> create-ram-input: "4";
+    in-out property <bool> create-ram-gb: true;
+    in-out property <bool> create-ram-invalid: false;
+    in-out property <bool> create-busy: false;
+    in-out property <string> create-error;
+    in-out property <string> create-link;
+    in-out property <bool> filter-releases: true;
+    in-out property <bool> filter-snapshots: false;
+    in-out property <bool> filter-legacy: false;
+    in-out property <bool> selected-version-visible: true;
+    in-out property <bool> version-loading: true;
+    in-out property <bool> version-fallback: true;
+    in-out property <int> version-scroll-reset;
     in-out property <string> version-search: "";
     in-out property <[VersionCatalogEntry]> visible-versions: [];
     in-out property <int> total-filtered-versions: 0;
@@ -87,6 +101,8 @@ export global InstancesState {
     in-out property <string> import-icon: "end_crystal";
     in-out property <string> import-error: "";
     in-out property <bool> import-busy: false;
+    in-out property <string> import-inspected-path;
+    in-out property <int> import-summary-ram;
 
     // Instance Editor Modal State
     in-out property <bool> editor-open: false;
@@ -141,7 +157,12 @@ export global InstancesActions {
 
     callback open-create-modal();
     callback close-create-modal();
-    callback switch-version-tab(string);
+    callback toggle-version-filter(string);
+    callback reveal-create-version();
+    callback select-create-folder(int);
+    callback edit-create-ram(string);
+    callback adjust-create-ram(int);
+    callback share-create-template();
     callback search-versions(string);
     callback show-more-versions();
     callback submit-create-instance();
