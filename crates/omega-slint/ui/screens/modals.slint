@@ -848,7 +848,7 @@ export component InstanceEditorModal inherits ModalShell {
                         : InstancesState.editor-shaderpacks)) : Rectangle {
                         height: 44px;
                         border-radius: 9px;
-                        background: row.enabled ? #121926 : #0b0e14;
+                        background: row.enabled ? Theme.control-bg : #0b0e14;
                         border-width: 1px;
                         border-color: row.enabled ? #ffffff1a : #ffffff0d;
 
@@ -904,7 +904,7 @@ export component InstanceEditorModal inherits ModalShell {
                 for w[idx] in InstancesState.editor-worlds : Rectangle {
                     height: 52px;
                     border-radius: 9px;
-                    background: #121926;
+                    background: Theme.control-bg;
                     border-width: 1px;
                     border-color: #ffffff1a;
                     HorizontalLayout {
@@ -1082,7 +1082,7 @@ export component InstanceEditorModal inherits ModalShell {
                             horizontal-stretch: 1;
                             height: 36px;
                             border-radius: 8px;
-                            background: #121722;
+                            background: Theme.control-bg;
                             Text {
                                 text: InstancesState.editor-cfg-ram-mb;
                                 color: #ffffff;
@@ -1240,7 +1240,7 @@ export component CartQueueModal inherits ModalShell {
                 for item[idx] in CatalogState.cart : Rectangle {
                     height: 56px;
                     border-radius: 10px;
-                    background: #121722;
+                    background: Theme.control-bg;
                     border-width: 1px;
                     border-color: item.status == "done" ? #10b98188
                                 : (item.status == "error" ? #ef444488 : #ffffff18);

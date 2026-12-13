@@ -42,6 +42,7 @@ export global ConsoleActions {
     callback clear-logs();
     callback kill-game();
     callback analyze-crash();
+    callback recover-crash();
     callback hide-crash();
     callback apply-crash-repair(bool);
     callback undo-crash-repair();
@@ -235,6 +236,14 @@ export component ConsoleScreenView inherits Rectangle {
                         wrap: word-wrap;
                     }
                 }
+                if ConsoleState.crash-repair != "" && HudState.game-running : Text {
+                    text: I18n.localize("Закрийте вікно помилки Fabric, щоб застосувати виправлення.",
+                        "Закройте окно ошибки Fabric, чтобы применить исправление.",
+                        "Close the Fabric error window to apply the fix.");
+                    color: Theme.text-muted;
+                    wrap: word-wrap;
+                    font-size: 12px;
+                }
                 if ConsoleState.crash-repair != "" : HorizontalLayout {
                     spacing: 8px;
                     Text {
@@ -246,13 +255,13 @@ export component ConsoleScreenView inherits Rectangle {
                     ObsidianButton {
                         height: 30px;
                         text: I18n.localize("Застосувати", "Применить", "Apply");
-                        enabled: !ConsoleState.crash-fix-busy;
+                        enabled: !ConsoleState.crash-fix-busy && !HudState.game-running;
                         clicked => { ConsoleActions.apply-crash-repair(false); }
                     }
                     ObsidianButton {
                         height: 30px;
                         text: I18n.localize("Застосувати й запустити", "Применить и запустить", "Apply and launch");
-                        enabled: !ConsoleState.crash-fix-busy;
+                        enabled: !ConsoleState.crash-fix-busy && !HudState.game-running;
                         clicked => { ConsoleActions.apply-crash-repair(true); }
                     }
                 }

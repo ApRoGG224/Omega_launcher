@@ -233,6 +233,9 @@ export component ObsidianRow inherits Rectangle {
 
 // 9 Official Minecraft 16x16 PNG pixel-art item icons with category border framing.
 export component InstanceIconBadge inherits Rectangle {
+    in property <bool> framed: true;
+    in property <image> custom-icon;
+    in property <bool> has-custom-icon: false;
     in property <string> icon-id: "diamond_sword";
     in property <bool> selected: false;
     in property <length> icon-size: 22px;
@@ -245,7 +248,7 @@ export component InstanceIconBadge inherits Rectangle {
     property <bool> is-tnt: icon-id == "tnt";
     property <bool> is-ender: icon-id == "ender_pearl";
 
-    background: is-diamond ? @linear-gradient(135deg, #10272b 0%, #08171a 100%)
+    background: !framed || has-custom-icon ? transparent : is-diamond ? @linear-gradient(135deg, #10272b 0%, #08171a 100%)
               : is-crystal ? @linear-gradient(135deg, #24102c 0%, #120618 100%)
               : is-obsidian ? @linear-gradient(135deg, #1b1228 0%, #0b0712 100%)
               : is-gold ? @linear-gradient(135deg, #2b210e 0%, #151006 100%)
@@ -253,7 +256,7 @@ export component InstanceIconBadge inherits Rectangle {
               : is-ender ? @linear-gradient(135deg, #0b2420 0%, #051210 100%)
               : #111a2a;
     border-radius: corner-radius;
-    border-width: selected ? 1.5px : 1px;
+    border-width: !framed || has-custom-icon ? 0px : selected ? 1.5px : 1px;
     border-color: is-diamond ? (selected ? #32dbcb : #32dbcb66)
                 : is-crystal ? (selected ? #c084fc : #c084fc73)
                 : is-obsidian ? (selected ? #a855f7 : #a855f766)
@@ -267,8 +270,9 @@ export component InstanceIconBadge inherits Rectangle {
         height: root.icon-size;
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
-        image-rendering: pixelated;
-        source: icon-id == "obsidian" || icon-id == "rust" ? @image-url("../assets/icons/minecraft/obsidian.png")
+        image-rendering: root.has-custom-icon ? smooth : pixelated;
+        image-fit: contain;
+        source: root.has-custom-icon ? root.custom-icon : icon-id == "obsidian" || icon-id == "rust" ? @image-url("../assets/icons/minecraft/obsidian.png")
               : icon-id == "end_crystal" ? @image-url("../assets/icons/minecraft/end_crystal.png")
               : icon-id == "diamond_pickaxe" ? @image-url("../assets/icons/minecraft/diamond_pickaxe.png")
               : icon-id == "netherite_sword" ? @image-url("../assets/icons/minecraft/netherite_sword.png")

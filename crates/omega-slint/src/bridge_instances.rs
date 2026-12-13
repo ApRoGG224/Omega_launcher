@@ -73,6 +73,35 @@ fn filter_versions_into_ui(
     st.set_legacy_count(catalog.beta_alpha_count as i32);
 }
 
+fn read_folder_icon(path: &std::path::Path) -> Result<(String, image::RgbaImage), String> {
+    use base64::Engine as _;
+    use std::io::Read;
+
+    const MAX_BYTES: u64 = 8 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(MAX_BYTES + 1).read_to_end(&mut bytes))
+        .map_err(|err| err.to_string())?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err("Folder icon exceeds 8 MB".into());
+    }
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format().map_err(|err| err.to_string())?;
+    if !matches!(reader.format(), Some(image::ImageFormat::Png | image::ImageFormat::Jpeg | image::ImageFormat::WebP)) {
+        return Err("Choose a PNG, JPEG or WebP image".into());
+    }
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(4096);
+    limits.max_image_height = Some(4096);
+    limits.max_alloc = Some(80 * 1024 * 1024);
+    reader.limits(limits);
+    let pixels = reader.decode().map_err(|err| err.to_string())?.thumbnail(64, 64).to_rgba8();
+    let mut png = std::io::Cursor::new(Vec::new());
+    pixels.write_to(&mut png, image::ImageFormat::Png).map_err(|err| err.to_string())?;
+    let data = base64::engine::general_purpose::STANDARD.encode(png.into_inner());
+    Ok((format!("data:image/png;base64,{data}"), pixels))
+}
+
 fn sync_instance_folders(
     ui: &MainWindow,
     data_dir: &std::path::Path,
@@ -84,6 +113,7 @@ fn sync_instance_folders(
         id: "all".into(),
         name: labels.folder_all.into(),
         icon: "diamond_sword".into(),
+        ..Default::default()
     }];
     if let Ok(conn) = db::init_db(data_dir) {
         let persisted = match db::load_instance_folders(&conn) {
@@ -121,10 +151,16 @@ fn sync_instance_folders(
             }
             Err(_) => return,
         };
-        folders.extend(persisted.into_iter().map(|folder| FolderEntry {
-            id: folder.id.into(),
-            name: folder.name.into(),
-            icon: folder.icon.into(),
+        folders.extend(persisted.into_iter().map(|folder| {
+            let custom_icon = folder.icon.starts_with("data:image/png;base64,")
+                .then(|| decode_base64_or_data_url_image(&folder.icon)).flatten();
+            FolderEntry {
+                id: folder.id.into(),
+                name: folder.name.into(),
+                icon: folder.icon.into(),
+                has_custom_icon: custom_icon.is_some(),
+                custom_icon: custom_icon.unwrap_or_default(),
+            }
         }));
     }
     let mut names: Vec<_> = folders.iter().map(|folder| folder.name.clone()).collect();
@@ -429,12 +465,48 @@ pub fn wire_instances(ui: &MainWindow, data_dir: PathBuf) {
                     .map(|folder| folder.name.clone())
                     .unwrap_or_default(),
             );
-            st.set_folder_edit_icon(
-                folder
-                    .map(|folder| folder.icon)
-                    .unwrap_or_else(|| "diamond_pickaxe".into()),
-            );
+            st.set_folder_edit_custom_icon(folder.as_ref().map(|f| f.custom_icon.clone()).unwrap_or_default());
+            st.set_folder_edit_custom_id(folder.as_ref().filter(|f| f.has_custom_icon).map(|f| f.icon.clone()).unwrap_or_default());
+            st.set_folder_edit_icon(folder.map(|f| f.icon).unwrap_or_else(|| "diamond_pickaxe".into()));
+            st.set_folder_editor_generation(st.get_folder_editor_generation().wrapping_add(1));
+            st.set_folder_icon_busy(false);
             st.set_folder_editing(true);
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        let dir_c = data_dir.clone();
+        actions.on_pick_folder_icon(move || {
+            let Some(w) = ui_w.upgrade() else { return };
+            let st = w.global::<InstancesState>();
+            if !st.get_folder_editing() || st.get_folder_icon_busy() { return; }
+            st.set_folder_icon_busy(true);
+            let generation = st.get_folder_editor_generation();
+            let lang = active_lang(&dir_c);
+            let title = tr(lang, "Оберіть іконку теки", "Выберите иконку папки", "Choose folder icon");
+            let ui = w.as_weak();
+            tokio::spawn(async move {
+                let result = tokio::task::spawn_blocking(move || {
+                    pick_file_native(title, "*.png *.jpg *.jpeg *.webp")
+                        .map(|path| read_folder_icon(&path))
+                        .transpose()
+                }).await.unwrap_or_else(|err| Err(err.to_string()));
+                let _ = slint::invoke_from_event_loop(move || {
+                    let Some(win) = ui.upgrade() else { return };
+                    let st = win.global::<InstancesState>();
+                    if !st.get_folder_editing() || st.get_folder_editor_generation() != generation { return; }
+                    st.set_folder_icon_busy(false);
+                    match result {
+                        Ok(Some((encoded, pixels))) => {
+                            st.set_folder_edit_custom_icon(crate::state::rgba_to_slint_image(&pixels));
+                            st.set_folder_edit_custom_id(encoded.clone().into());
+                            st.set_folder_edit_icon(encoded.into());
+                        }
+                        Ok(None) => {}
+                        Err(err) => show_toast(&win, err, true),
+                    }
+                });
+            });
         });
     }
     {
@@ -443,6 +515,7 @@ pub fn wire_instances(ui: &MainWindow, data_dir: PathBuf) {
         actions.on_save_folder(move || {
             let Some(w) = ui_w.upgrade() else { return };
             let st = w.global::<InstancesState>();
+            if st.get_folder_icon_busy() { return; }
             let name = st.get_folder_edit_name().trim().to_owned();
             if name.is_empty() || name.chars().count() > 40 {
                 let lang = active_lang(&dir_c);

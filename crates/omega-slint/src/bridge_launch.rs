@@ -129,6 +129,32 @@ fn wait_for_game(
     }
 }
 
+fn capture_game_line(
+    run: &Arc<CrashRun>,
+    panel: &CrashPanel,
+    ui: &slint::Weak<MainWindow>,
+    lang: Lang,
+    line: &str,
+) {
+    run.log.lock().unwrap().push(line);
+    if !run.loader.eq_ignore_ascii_case("fabric") || !omega_core::crash_diagnosis::missing_fabric_api(line)
+        || run.fabric_failure.swap(true, Ordering::SeqCst)
+    {
+        return;
+    }
+    let panel = panel.clone();
+    let run = run.clone();
+    let ui = ui.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        let Some(win) = ui.upgrade() else { return };
+        // Fabric may keep the JVM alive until its error dialog is dismissed.
+        let _ = win.window().show();
+        win.global::<HudActions>().invoke_navigate("console".into());
+        panel.show(&win, run, "Fabric", lang);
+        win.global::<ConsoleActions>().invoke_analyze_crash();
+    });
+}
+
 pub fn wire_launch_and_console(
     ui: &MainWindow,
     data_dir: PathBuf,
@@ -394,6 +420,9 @@ pub fn wire_launch_and_console(
                     let crash_run = Arc::new(CrashRun {
                         instance_id: inst_id.clone(),
                         name: inst_name,
+                        version: mc_ver.clone(),
+                        loader: loader.clone(),
+                        fabric_failure: AtomicBool::new(false),
                         started: process_start,
                         log: StdMutex::new(Default::default()),
                     });
@@ -414,15 +443,9 @@ pub fn wire_launch_and_console(
                     }
                     sr_u.set_presence("in_game", Some(format!("{loader} {mc_ver}")), quick_play);
 
-                    if settings.launch_window_mode == LaunchWindowMode::CloseOnLaunch {
-                        std::mem::forget(active_game.child);
-                        let _ = slint::invoke_from_event_loop(move || {
-                            let _ = slint::quit_event_loop();
-                        });
-                        return;
-                    }
-
-                    let hide_win = settings.launch_window_mode == LaunchWindowMode::HideToHibernate;
+                    let close_after_play = settings.launch_window_mode == LaunchWindowMode::CloseOnLaunch;
+                    let hide_win = settings.launch_window_mode != LaunchWindowMode::KeepOpen;
+                    let lang = Lang::from_code(&settings.lang);
                     let ui_run = ui_async.clone();
                     let dir_run = dir_u.clone();
                     let _ = slint::invoke_from_event_loop(move || {
@@ -436,6 +459,9 @@ pub fn wire_launch_and_console(
                                 let hud = win.global::<HudState>();
                                 hud.set_bg_image(slint::Image::default());
                                 hud.set_stage_char_image(slint::Image::default());
+                                if close_after_play {
+                                    crate::window_geometry::WindowGeometry::save(win.window(), &dir_run);
+                                }
                                 let _ = win.window().hide();
                             }
                         }
@@ -464,16 +490,20 @@ pub fn wire_launch_and_console(
                         }
                     });
 
+                    // Allow the readers to consume the last error lines before showing diagnosis.
+                    let (pipe_done, pipes) = mpsc::channel();
                     // Pipe live Minecraft stdout & stderr cleanly into ConsoleStore
                     if let Some(stdout) = active_game.child.stdout.take() {
                         let ui_o = ui_async.clone();
                         let con_o = con_u.clone();
                         let captured = crash_run.clone();
+                        let done = pipe_done.clone();
+                        let panel = crash.clone();
                         std::thread::spawn(move || {
                             use std::io::BufRead;
                             let reader = std::io::BufReader::new(stdout);
                             for line in reader.lines().map_while(Result::ok) {
-                                captured.log.lock().unwrap().push(&line);
+                                capture_game_line(&captured, &panel, &ui_o, lang, &line);
                                 let ui_l = ui_o.clone();
                                 let con_l = con_o.clone();
                                 let _ = slint::invoke_from_event_loop(move || {
@@ -482,17 +512,20 @@ pub fn wire_launch_and_console(
                                     }
                                 });
                             }
+                            let _ = done.send(());
                         });
                     }
                     if let Some(stderr) = active_game.child.stderr.take() {
                         let ui_e = ui_async.clone();
                         let con_e = con_u.clone();
                         let captured = crash_run.clone();
+                        let done = pipe_done.clone();
+                        let panel = crash.clone();
                         std::thread::spawn(move || {
                             use std::io::BufRead;
                             let reader = std::io::BufReader::new(stderr);
                             for line in reader.lines().map_while(Result::ok) {
-                                captured.log.lock().unwrap().push(&line);
+                                capture_game_line(&captured, &panel, &ui_e, lang, &line);
                                 let tagged = format!("[stderr/WARN] {line}");
                                 let ui_l = ui_e.clone();
                                 let con_l = con_e.clone();
@@ -502,18 +535,24 @@ pub fn wire_launch_and_console(
                                     }
                                 });
                             }
+                            let _ = done.send(());
                         });
                     }
 
+                    drop(pipe_done);
                     // Wait cleanly for Minecraft child process exit off executor thread
                     let ui_stop_error = ui_async.clone();
                     let status_res = tokio::task::spawn_blocking(move || {
-                        wait_for_game(active_game.child, stop_rx, move |err| {
+                        let status = wait_for_game(active_game.child, stop_rx, move |err| {
                             let ui = ui_stop_error.clone();
                             let _ = slint::invoke_from_event_loop(move || {
                                 if let Some(win) = ui.upgrade() { show_toast(&win, err, true); }
                             });
-                        })
+                        });
+                        for _ in 0..2 {
+                            if pipes.recv_timeout(Duration::from_millis(150)).is_err() { break; }
+                        }
+                        status
                     }).await;
                     *stop_slot.lock().unwrap() = None;
                     timer_stop.store(true, Ordering::Relaxed);
@@ -535,10 +574,14 @@ pub fn wire_launch_and_console(
                         Ok(Err(err)) => (format!("status unavailable: {err}"), false),
                         Err(err) => (format!("status unavailable: {err}"), false),
                     };
-                    let open_console = crashed
-                        && omega_core::instances_edit::get_instance_config(&dir_u, &inst_id)
-                            .is_ok_and(|config| config.show_console_on_crash.unwrap_or(false));
-                    let lang = Lang::from_code(&settings.lang);
+                    let fabric_failed = crash_run.fabric_failure.load(Ordering::SeqCst);
+                    let crashed = crashed || fabric_failed;
+                    let open_console = crashed && (fabric_failed || omega_core::instances_edit::get_instance_config(&dir_u, &inst_id)
+                        .map(|config| config.show_console_on_crash.unwrap_or(true)).unwrap_or(true));
+                    if close_after_play && !crashed {
+                        let _ = slint::invoke_from_event_loop(move || { let _ = slint::quit_event_loop(); });
+                        return;
+                    }
 
                     let ui_exit = ui_async;
                     let _ = slint::invoke_from_event_loop(move || {
@@ -552,7 +595,12 @@ pub fn wire_launch_and_console(
                             );
                             if crashed {
                                 crash.show(&win, crash_run, &status, lang);
-                                if open_console { win.set_active_screen("console".into()); }
+                                if open_console {
+                                    win.global::<HudActions>().invoke_navigate("console".into());
+                                    win.global::<ConsoleActions>().invoke_analyze_crash();
+                                } else {
+                                    show_toast(&win, tr(lang, "Збій гри. Відкрийте консоль.", "Сбой игры. Откройте консоль.", "Game crashed. Open Console."), true);
+                                }
                             }
                             if hide_win {
                                 let _ = win.window().show();

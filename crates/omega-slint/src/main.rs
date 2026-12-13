@@ -11,6 +11,8 @@ mod character_3d;
 mod state;
 mod wallpapers;
 
+mod window_geometry;
+
 use image::RgbaImage;
 use slint::ComponentHandle;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -272,7 +274,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
+    let geometry = window_geometry::WindowGeometry::load(&data_dir);
+    if let Some(geometry) = geometry { geometry.apply(ui.window()); }
     ui.show()?;
+    if let Some(geometry) = geometry { geometry.restore_in_niri(); }
     if let Some(link) = template_link {
         open_template_import(&ui, link);
     } else if launch_target.is_some() {
@@ -287,7 +292,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // Keep the event loop alive while HideToHibernate hides the window; quit explicitly on user close.
-    ui.window().on_close_requested(|| {
+    let closing_ui = ui.as_weak();
+    ui.window().on_close_requested(move || {
+        if let Some(ui) = closing_ui.upgrade() {
+            window_geometry::WindowGeometry::save(ui.window(), &data_dir);
+        }
         let _ = slint::quit_event_loop();
         slint::CloseRequestResponse::HideWindow
     });
@@ -357,7 +366,7 @@ mod tests {
             })
             .collect();
         ui.global::<CatalogState>()
-            .set_items(slint::ModelRc::new(slint::VecModel::from(mock_cards)));
+            .set_rows(bridge_catalog::catalog_rows(mock_cards));
 
         ui.show().expect("show MainWindow");
 

@@ -701,6 +701,7 @@ pub fn sync_hud_accounts_and_shortcuts(
     hud.set_shortcuts(ModelRc::new(VecModel::from(shortcuts)));
 
     if let Some(inst) = instances.iter().find(|i| i.id == active_instance_id) {
+        let changed = hud.get_active_instance_id() != inst.id;
         hud.set_active_instance_id(inst.id.clone().into());
         hud.set_active_instance_name(inst.name.clone().into());
         hud.set_active_instance_loader(inst.loader.clone().into());
@@ -712,6 +713,9 @@ pub fn sync_hud_accounts_and_shortcuts(
                 .into(),
         );
         hud.set_active_instance_playtime((inst.play_time_ms.unwrap_or(0) / 60_000) as i32);
+        if changed {
+            ui.global::<crate::CatalogActions>().invoke_refresh_installed();
+        }
     }
 }
 
@@ -1026,6 +1030,9 @@ pub fn wire_hud(ui: &MainWindow, data_dir: PathBuf, stage: Arc<StdMutex<StageCha
                     crate::bridge_social::refresh_and_ping_servers(&w, dir_c.clone());
                 } else if screen == "modrinth" {
                     crate::bridge_catalog::ensure_initial_loaded(&w);
+                    w.global::<crate::CatalogActions>().invoke_refresh_installed();
+                } else if screen == "console" {
+                    w.global::<crate::ConsoleActions>().invoke_recover_crash();
                 } else if screen == "store" {
                     let cur_tab = w.global::<crate::StoreState>().get_active_tab();
                     w.global::<crate::StoreActions>().invoke_switch_tab(cur_tab);

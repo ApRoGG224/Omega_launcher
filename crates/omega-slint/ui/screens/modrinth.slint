@@ -22,6 +22,10 @@ export struct CatalogCardEntry {
     in-cart: bool,
 }
 
+export struct CatalogRow {
+    cards: [CatalogCardEntry],
+}
+
 export struct CartItemEntry {
     id: string,
     title: string,
@@ -59,8 +63,10 @@ export global CatalogState {
     in-out property <bool> has-more: true;
     in-out property <int> window-start: 0;
     in-out property <length> scroll-y: 0px;
+    in-out property <bool> applying-page;
+    in-out property <int> page-revision;
     in-out property <string> error: "";
-    in-out property <[CatalogCardEntry]> items: [];
+    in-out property <[CatalogRow]> rows: [];
 
     in-out property <[CartItemEntry]> cart: [];
     in-out property <bool> cart-open: false;
@@ -101,8 +107,9 @@ export global CatalogActions {
     callback search-changed(string);
     callback set-loader(string);
     callback set-sort(string);
-    callback load-more();
+    callback load-more(length);
     callback load-prev();
+    callback refresh-installed();
     callback toggle-card-action(int);
     callback open-details(int);
     callback close-details();
@@ -397,7 +404,7 @@ export component ModrinthScreenView inherits Rectangle {
                 }
             }
 
-            if !CatalogState.loading && CatalogState.error != "" && CatalogState.items.length == 0 : Text {
+            if !CatalogState.loading && CatalogState.error != "" && CatalogState.rows.length == 0 : Text {
                 text: CatalogState.error;
                 color: #f87171;
                 font-family: Theme.font-ui;
@@ -409,26 +416,46 @@ export component ModrinthScreenView inherits Rectangle {
             if !CatalogState.loading : cat-scroll := ScrollView {
                 content-y <=> CatalogState.scroll-y;
 
-                function check-infinite-edges() {
-                    if (CatalogState.loading || CatalogState.loading-more || CatalogState.loading-prev || CatalogState.items.length == 0) {
-                        return;
-                    }
-                    if (CatalogState.has-more
-                        && self.content-height > self.visible-height
-                        && (self.content-height + self.content-y - self.visible-height) < 180px)
-                    {
-                        CatalogActions.load-more();
-                    } else if (CatalogState.window-start > 0 && self.content-y > -90px) {
-                        CatalogActions.load-prev();
-                    }
+                property <length> last-input-y;
+                property <int> idle-ticks;
+                property <int> page-revision: CatalogState.page-revision;
+                init => { self.last-input-y = self.content-y; }
+                changed page-revision => {
+                    self.last-input-y = self.content-y;
+                    edge-watch.running = false;
                 }
 
+                // Watch the wheel animation only after real input. Rebasing a page
+                // cannot start a request in the opposite direction.
                 scrolled => {
-                    self.check-infinite-edges();
+                    self.idle-ticks = 0;
+                    if (!edge-watch.running && !CatalogState.applying-page) { edge-watch.running = true; }
                 }
 
-                changed content-y => {
-                    self.check-infinite-edges();
+                edge-watch := Timer {
+                    interval: 36ms;
+                    running: false;
+                    triggered => {
+                        let movement = cat-scroll.content-y - cat-scroll.last-input-y;
+                        cat-scroll.last-input-y = cat-scroll.content-y;
+                        if (movement > -0.5px && movement < 0.5px) {
+                            cat-scroll.idle-ticks += 1;
+                            if (cat-scroll.idle-ticks >= 4) { self.running = false; }
+                        } else {
+                            cat-scroll.idle-ticks = 0;
+                        }
+                        if (!CatalogState.applying-page && !CatalogState.loading
+                            && !CatalogState.loading-more && !CatalogState.loading-prev
+                            && CatalogState.rows.length > 0)
+                        {
+                            let remaining = cat-scroll.content-height + cat-scroll.content-y - cat-scroll.visible-height;
+                            if (movement < -0.5px && CatalogState.has-more && remaining < 360px) {
+                                CatalogActions.load-more(remaining);
+                            } else if (movement > 0.5px && CatalogState.window-start > 0 && cat-scroll.content-y > -90px) {
+                                CatalogActions.load-prev();
+                            }
+                        }
+                    }
                 }
 
                 VerticalLayout {
@@ -436,35 +463,33 @@ export component ModrinthScreenView inherits Rectangle {
                     padding-bottom: 48px;
 
                     // 2-column grid of uniform 142px height cards
-                    for row-idx in Math.ceil(CatalogState.items.length / 2) : HorizontalLayout {
+                    for row[row-idx] in CatalogState.rows : HorizontalLayout {
                         spacing: 12px;
 
-                        for col-idx in 2 : Rectangle {
+                        for card[col-idx] in row.cards : Rectangle {
                             property <int> idx: row-idx * 2 + col-idx;
                             horizontal-stretch: 1;
                             height: 142px;
                             border-radius: 12px;
-                            background: idx < CatalogState.items.length
-                                ? (Theme.catalog-custom-enabled ? Theme.catalog-card-brush : #0d1117f2)
-                                : transparent;
-                            border-width: idx < CatalogState.items.length ? 1px : 0px;
-                            border-color: idx < CatalogState.items.length && CatalogState.items[idx].in-cart
+                            background: Theme.catalog-custom-enabled ? Theme.catalog-card-brush : #0d1117f2;
+                            border-width: 1px;
+                            border-color: card.in-cart
                                 ? #ffffff47
                                 : (Theme.catalog-custom-enabled ? Theme.catalog-border : #ffffff14);
                             clip: true;
                             // Reuse the composited card while the scroll viewport moves it.
-                            cache-rendering-hint: idx < CatalogState.items.length;
+                            cache-rendering-hint: true;
 
-                            if idx < CatalogState.items.length : Rectangle {
+                            Rectangle {
                                 width: 100%;
                                 height: 100%;
 
                                 // Pre-blurred CPU ambient icon artwork on right 65% (opaque 0.72 pre-baked onto #0d1117)
-                                if CatalogState.items[idx].has-icon : Image {
+                                if card.has-icon : Image {
                                     x: parent.width * 0.35;
                                     width: parent.width * 0.65;
                                     height: parent.height;
-                                    source: CatalogState.items[idx].ambient-backdrop;
+                                    source: card.ambient-backdrop;
                                     image-fit: cover;
                                 }
 
@@ -494,13 +519,13 @@ export component ModrinthScreenView inherits Rectangle {
                                             border-color: #ffffff1f;
                                             clip: true;
 
-                                            if CatalogState.items[idx].has-icon : Image {
+                                            if card.has-icon : Image {
                                                 width: 100%;
                                                 height: 100%;
-                                                source: CatalogState.items[idx].icon-image;
+                                                source: card.icon-image;
                                                 image-fit: cover;
                                             }
-                                            if !CatalogState.items[idx].has-icon : Image {
+                                            if !card.has-icon : Image {
                                                 width: 24px;
                                                 height: 24px;
                                                 x: 12px;
@@ -510,12 +535,12 @@ export component ModrinthScreenView inherits Rectangle {
                                             }
                                         }
 
-                                        if CatalogState.items[idx].loader-1 != "" : Rectangle {
+                                        if card.loader-1 != "" : Rectangle {
                                             height: 16px;
                                             border-radius: 5px;
                                             background: #ffffff17;
                                             Text {
-                                                text: CatalogState.items[idx].loader-1;
+                                                text: card.loader-1;
                                                 color: #e2e8f0;
                                                 font-family: Theme.font-ui;
                                                 font-size: 9.5px;
@@ -524,12 +549,12 @@ export component ModrinthScreenView inherits Rectangle {
                                                 vertical-alignment: center;
                                             }
                                         }
-                                        if CatalogState.items[idx].loader-2 != "" : Rectangle {
+                                        if card.loader-2 != "" : Rectangle {
                                             height: 16px;
                                             border-radius: 5px;
                                             background: #ffffff14;
                                             Text {
-                                                text: CatalogState.items[idx].loader-2;
+                                                text: card.loader-2;
                                                 color: #cbd5e1;
                                                 font-family: Theme.font-ui;
                                                 font-size: 9.5px;
@@ -538,12 +563,12 @@ export component ModrinthScreenView inherits Rectangle {
                                                 vertical-alignment: center;
                                             }
                                         }
-                                        if CatalogState.items[idx].loader-more != "" : Rectangle {
+                                        if card.loader-more != "" : Rectangle {
                                             height: 15px;
                                             border-radius: 5px;
                                             background: #ffffff1a;
                                             Text {
-                                                text: CatalogState.items[idx].loader-more;
+                                                text: card.loader-more;
                                                 color: #b4b9c2;
                                                 font-family: Theme.font-ui;
                                                 font-size: 9px;
@@ -564,7 +589,7 @@ export component ModrinthScreenView inherits Rectangle {
                                             spacing: 8px;
                                             Text {
                                                 horizontal-stretch: 1;
-                                                text: CatalogState.items[idx].title;
+                                                text: card.title;
                                                 color: #f8fafc;
                                                 font-family: Theme.font-ui;
                                                 font-size: 14.5px;
@@ -572,7 +597,7 @@ export component ModrinthScreenView inherits Rectangle {
                                                 overflow: elide;
                                             }
                                             Text {
-                                                text: CatalogState.items[idx].author;
+                                                text: card.author;
                                                 color: #8b95a5;
                                                 font-family: Theme.font-ui;
                                                 font-size: 11px;
@@ -582,7 +607,7 @@ export component ModrinthScreenView inherits Rectangle {
 
                                         Text {
                                             vertical-stretch: 1;
-                                            text: CatalogState.items[idx].desc;
+                                            text: card.desc;
                                             color: #b4b9c2;
                                             font-family: Theme.font-ui;
                                             font-size: 11.5px;
@@ -604,7 +629,7 @@ export component ModrinthScreenView inherits Rectangle {
                                                     colorize: #8b95a5;
                                                 }
                                                 Text {
-                                                    text: CatalogState.items[idx].downloads-formatted;
+                                                    text: card.downloads-formatted;
                                                     color: #cbd5e1;
                                                     font-family: Theme.font-ui;
                                                     font-size: 11.5px;
@@ -617,11 +642,11 @@ export component ModrinthScreenView inherits Rectangle {
                                                 width: 118px;
                                                 height: 30px;
                                                 font-size: 12px;
-                                                text: CatalogState.items[idx].installed ? I18n.installed-badge
-                                                    : (CatalogState.items[idx].in-cart ? I18n.in-cart-badge : I18n.install-btn);
-                                                primary: !CatalogState.items[idx].installed && !CatalogState.items[idx].in-cart;
-                                                active: CatalogState.items[idx].in-cart;
-                                                enabled: !CatalogState.items[idx].installed;
+                                                text: card.installed ? I18n.installed-badge
+                                                    : (card.in-cart ? I18n.in-cart-badge : I18n.install-btn);
+                                                primary: !card.installed && !card.in-cart;
+                                                active: card.in-cart;
+                                                enabled: !card.installed;
                                                 clicked => { CatalogActions.toggle-card-action(idx); }
                                             }
                                         }
@@ -629,8 +654,11 @@ export component ModrinthScreenView inherits Rectangle {
                                 }
                             }
                         }
-                    }
 
+                        if row.cards.length == 1 : Rectangle {
+                            horizontal-stretch: 1;
+                        }
+                    }
                 }
             }
 
