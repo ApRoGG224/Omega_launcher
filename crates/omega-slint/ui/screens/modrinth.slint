@@ -1,0 +1,759 @@
+// Modrinth & CurseForge Unified Catalog Screen with uniform 142px cards, pre-blurred ambient backdrops, & Cart.
+import { ScrollView } from "std-widgets.slint";
+import { Theme, I18n, HudState } from "../globals.slint";
+import { ObsidianButton, PixelSpinner, InstanceIconBadge } from "../components.slint";
+
+export struct CatalogCardEntry {
+    id: string,
+    slug: string,
+    title: string,
+    author: string,
+    desc: string,
+    downloads-formatted: string,
+    source: string,
+    project-type: string,
+    loader-1: string,
+    loader-2: string,
+    loader-more: string,
+    icon-image: image,
+    ambient-backdrop: image,
+    has-icon: bool,
+    installed: bool,
+    in-cart: bool,
+}
+
+export struct CartItemEntry {
+    id: string,
+    title: string,
+    project-type: string,
+    icon-image: image,
+    has-icon: bool,
+    checked: bool,
+    status: string, // "pending" | "installing" | "done" | "error"
+    error-msg: string,
+}
+
+export struct CatalogDetailVersionEntry {
+    id: string,
+    name: string,
+    version-number: string,
+    loaders: string,
+    game-versions: string,
+    version-type: string,
+    downloads: string,
+    published: string,
+}
+
+export global CatalogState {
+    in-out property <string> source: "Modrinth"; // "Modrinth" | "CurseForge"
+    in-out property <string> tab: "mods"; // "mods" | "shaders" | "tex" | "modpacks"
+    in-out property <string> query: "";
+    in-out property <string> loader: ""; // "" | "fabric" | "forge" | "neoforge" | "quilt"
+    in-out property <string> sort: "p"; // "p" | "r" | "u"
+    in-out property <bool> loader-dropdown-open: false;
+    in-out property <bool> sort-dropdown-open: false;
+
+    in-out property <bool> loading: false;
+    in-out property <bool> loading-more: false;
+    in-out property <bool> loading-prev: false;
+    in-out property <bool> has-more: true;
+    in-out property <int> window-start: 0;
+    in-out property <length> scroll-y: 0px;
+    in-out property <string> error: "";
+    in-out property <[CatalogCardEntry]> items: [];
+
+    in-out property <[CartItemEntry]> cart: [];
+    in-out property <bool> cart-open: false;
+    in-out property <bool> cart-installing: false;
+
+    // Project Detail & Version Picker Modal State
+    in-out property <bool> detail-open: false;
+    in-out property <bool> detail-loading: false;
+    in-out property <string> detail-project-id: "";
+    in-out property <string> detail-source: "Modrinth";
+    in-out property <string> detail-project-type: "mods";
+    in-out property <string> detail-title: "";
+    in-out property <string> detail-author: "";
+    in-out property <string> detail-desc: "";
+    in-out property <string> detail-body: "";
+    in-out property <string> detail-downloads: "";
+    in-out property <image> detail-icon;
+    in-out property <bool> detail-has-icon: false;
+    in-out property <[CatalogDetailVersionEntry]> detail-versions: [];
+    in-out property <string> detail-selected-version-id: "";
+    in-out property <bool> detail-installing: false;
+
+    in-out property <string> tab-mods: "Моды";
+    in-out property <string> tab-shaders: "Шейдеры";
+    in-out property <string> tab-tex: "Текстуры";
+    in-out property <string> tab-modpacks: "Сборки";
+    in-out property <string> search-placeholder: "Поиск модов, сборок, шейдеров...";
+    in-out property <string> queue-label: "Очередь";
+    in-out property <string> install-label: "Установить";
+    in-out property <string> in-cart-label: "В очереди ✓";
+    in-out property <string> installed-label: "Установлено";
+    in-out property <string> load-more-label: "Загрузить ещё";
+}
+
+export global CatalogActions {
+    callback switch-source(string);
+    callback switch-tab(string);
+    callback search-changed(string);
+    callback set-loader(string);
+    callback set-sort(string);
+    callback load-more();
+    callback load-prev();
+    callback toggle-card-action(int);
+    callback open-details(int);
+    callback close-details();
+    callback select-detail-version(string);
+    callback install-detail-version();
+    callback open-cart();
+    callback close-cart();
+    callback toggle-cart-item(int);
+    callback remove-cart-item(int);
+    callback install-cart-all();
+}
+
+component CatTabBtn inherits Rectangle {
+    in property <string> text: "";
+    in property <bool> active: false;
+    callback clicked;
+
+    height: 36px;
+    width: t.preferred-width + 20px;
+    border-radius: Theme.button-radius;
+    background: active ? #252e40 : (ta.has-hover ? #1c2230 : #121620cc);
+    border-width: 1px;
+    border-color: active ? #ffffff47 : (ta.has-hover ? #ffffff2e : #ffffff14);
+
+    animate background { duration: 120ms; }
+
+    t := Text {
+        text: root.text;
+        color: root.active ? #ffffff : #cbd5e1;
+        font-family: Theme.font-ui;
+        font-size: 13px;
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component ModrinthScreenView inherits Rectangle {
+    background: transparent;
+
+    VerticalLayout {
+        spacing: 12px;
+        padding: 4px;
+
+        // Category tabs, target instance, and source switcher
+        HorizontalLayout {
+            alignment: space-between;
+            spacing: 10px;
+
+            HorizontalLayout {
+                spacing: 8px;
+                CatTabBtn {
+                    text: I18n.tab-mods;
+                    active: CatalogState.tab == "mods";
+                    clicked => { CatalogActions.switch-tab("mods"); }
+                }
+                CatTabBtn {
+                    text: I18n.tab-shaders;
+                    active: CatalogState.tab == "shaders";
+                    clicked => { CatalogActions.switch-tab("shaders"); }
+                }
+                CatTabBtn {
+                    text: I18n.tab-textures;
+                    active: CatalogState.tab == "tex";
+                    clicked => { CatalogActions.switch-tab("tex"); }
+                }
+                CatTabBtn {
+                    text: I18n.tab-modpacks;
+                    active: CatalogState.tab == "modpacks";
+                    clicked => { CatalogActions.switch-tab("modpacks"); }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+
+                // Target instance badge
+                Rectangle {
+                    height: 36px;
+                    width: Math.min(200px, inst-lbl.preferred-width + 42px);
+                    border-radius: 10px;
+                    background: #101520e0;
+                    border-width: 1px;
+                    border-color: #ffffff18;
+
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 10px;
+                        spacing: 7px;
+
+                        InstanceIconBadge {
+                            width: 22px;
+                            height: 22px;
+                            y: 7px;
+                            icon-id: HudState.active-instance-icon;
+                            icon-size: 16px;
+                            corner-radius: 5px;
+                        }
+                        inst-lbl := Text {
+                            horizontal-stretch: 1;
+                            text: HudState.active-instance-name + " · " + HudState.active-instance-version;
+                            color: #cbd5e1;
+                            font-family: Theme.font-ui;
+                            font-size: 11.5px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                }
+
+                // Modrinth / CurseForge Toggle
+                Rectangle {
+                    height: 36px;
+                    border-radius: 10px;
+                    background: #0d1118e6;
+                    border-width: 1px;
+                    border-color: #ffffff1a;
+
+                    HorizontalLayout {
+                        padding: 3px;
+                        spacing: 4px;
+
+                        CatTabBtn {
+                            height: 28px;
+                            text: "Modrinth";
+                            active: CatalogState.source == "Modrinth";
+                            clicked => { CatalogActions.switch-source("Modrinth"); }
+                        }
+                        CatTabBtn {
+                            height: 28px;
+                            text: "CurseForge";
+                            active: CatalogState.source == "CurseForge";
+                            clicked => { CatalogActions.switch-source("CurseForge"); }
+                        }
+                    }
+                }
+
+            }
+        }
+
+        // Filter & Search Row (Custom Obsidian Dropdowns)
+        HorizontalLayout {
+            spacing: 10px;
+
+            Rectangle {
+                horizontal-stretch: 1;
+                height: 38px;
+                border-radius: 10px;
+                background: #090c11eb;
+                border-width: 1px;
+                border-color: qin.has-focus ? #5796dc : #ffffff18;
+
+                qin := TextInput {
+                    x: 12px;
+                    width: parent.width - 44px;
+                    height: 38px;
+                    text <=> CatalogState.query;
+                    color: #f8fafc;
+                    font-family: Theme.font-ui;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                    edited => { CatalogActions.search-changed(CatalogState.query); }
+                    accepted => { CatalogActions.search-changed(CatalogState.query); }
+                }
+
+                if CatalogState.query == "" : Text {
+                    x: 12px;
+                    width: parent.width - 44px;
+                    height: 38px;
+                    text: I18n.catalog-search-ph;
+                    color: #64748b;
+                    font-family: Theme.font-ui;
+                    font-size: 12.5px;
+                    vertical-alignment: center;
+                }
+
+                Image {
+                    x: parent.width - 28px;
+                    y: 11px;
+                    width: 16px;
+                    height: 16px;
+                    source: @image-url("../../assets/svg/search.svg");
+                    colorize: #94a3b8;
+                }
+            }
+
+            // Custom Loader Filter Pill
+            Rectangle {
+                width: 146px;
+                height: 38px;
+                border-radius: 10px;
+                background: #0d1117eb;
+                border-width: 1px;
+                border-color: CatalogState.loader-dropdown-open ? #5796dc : #ffffff18;
+
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 10px;
+                    alignment: space-between;
+                    Text {
+                        text: I18n.loader-prefix + " " + (CatalogState.loader == "" ? I18n.all-loaders : CatalogState.loader);
+                        color: #e6e8ec;
+                        font-family: Theme.font-ui;
+                        font-size: 12px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    Image {
+                        width: 13px;
+                        height: 13px;
+                        y: 12.5px;
+                        source: @image-url("../../assets/svg/chevron_down.svg");
+                        colorize: #8b919c;
+                    }
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        CatalogState.loader-dropdown-open = !CatalogState.loader-dropdown-open;
+                        CatalogState.sort-dropdown-open = false;
+                    }
+                }
+            }
+
+            // Custom Sort Pill
+            Rectangle {
+                width: 170px;
+                height: 38px;
+                border-radius: 10px;
+                background: #0d1117eb;
+                border-width: 1px;
+                border-color: CatalogState.sort-dropdown-open ? #5796dc : #ffffff18;
+
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 10px;
+                    alignment: space-between;
+                    Text {
+                        text: CatalogState.sort == "r" ? I18n.sort-relevance
+                            : (CatalogState.sort == "u" ? I18n.sort-updated : I18n.sort-popular);
+                        color: #f2f4f8;
+                        font-family: Theme.font-ui;
+                        font-size: 12px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    Image {
+                        width: 13px;
+                        height: 13px;
+                        y: 12.5px;
+                        source: @image-url("../../assets/svg/chevron_down.svg");
+                        colorize: #94a3b8;
+                    }
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        CatalogState.sort-dropdown-open = !CatalogState.sort-dropdown-open;
+                        CatalogState.loader-dropdown-open = false;
+                    }
+                }
+            }
+        }
+
+        // Catalog Grid of Uniform 142px Cards + Ambient Backdrops
+        Rectangle {
+            vertical-stretch: 1;
+            background: transparent;
+
+            if CatalogState.loading : VerticalLayout {
+                alignment: center;
+                spacing: 12px;
+                PixelSpinner {
+                    size: 32px;
+                    x: (parent.width - self.width) / 2;
+                    block-color: #e6e8ec;
+                }
+                Text {
+                    text: I18n.searching-word + " " + CatalogState.source + "...";
+                    color: #94a3b8;
+                    font-family: Theme.font-ui;
+                    font-size: 13px;
+                    horizontal-alignment: center;
+                }
+            }
+
+            if !CatalogState.loading && CatalogState.error != "" && CatalogState.items.length == 0 : Text {
+                text: CatalogState.error;
+                color: #f87171;
+                font-family: Theme.font-ui;
+                font-size: 13px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+
+            if !CatalogState.loading : cat-scroll := ScrollView {
+                content-y <=> CatalogState.scroll-y;
+
+                function check-infinite-edges() {
+                    if (CatalogState.loading || CatalogState.loading-more || CatalogState.loading-prev || CatalogState.items.length == 0) {
+                        return;
+                    }
+                    if (CatalogState.has-more
+                        && self.content-height > self.visible-height
+                        && (self.content-height + self.content-y - self.visible-height) < 180px)
+                    {
+                        CatalogActions.load-more();
+                    } else if (CatalogState.window-start > 0 && self.content-y > -90px) {
+                        CatalogActions.load-prev();
+                    }
+                }
+
+                scrolled => {
+                    self.check-infinite-edges();
+                }
+
+                changed content-y => {
+                    self.check-infinite-edges();
+                }
+
+                VerticalLayout {
+                    spacing: 12px;
+                    padding-bottom: 48px;
+
+                    // 2-column grid of uniform 142px height cards
+                    for row-idx in Math.ceil(CatalogState.items.length / 2) : HorizontalLayout {
+                        spacing: 12px;
+
+                        for col-idx in 2 : Rectangle {
+                            property <int> idx: row-idx * 2 + col-idx;
+                            horizontal-stretch: 1;
+                            height: 142px;
+                            border-radius: 12px;
+                            background: idx < CatalogState.items.length
+                                ? (Theme.catalog-custom-enabled ? Theme.catalog-card-brush : #0d1117f2)
+                                : transparent;
+                            border-width: idx < CatalogState.items.length ? 1px : 0px;
+                            border-color: idx < CatalogState.items.length && CatalogState.items[idx].in-cart
+                                ? #ffffff47
+                                : (Theme.catalog-custom-enabled ? Theme.catalog-border : #ffffff14);
+                            clip: true;
+                            // Reuse the composited card while the scroll viewport moves it.
+                            cache-rendering-hint: idx < CatalogState.items.length;
+
+                            if idx < CatalogState.items.length : Rectangle {
+                                width: 100%;
+                                height: 100%;
+
+                                // Pre-blurred CPU ambient icon artwork on right 65% (opaque 0.72 pre-baked onto #0d1117)
+                                if CatalogState.items[idx].has-icon : Image {
+                                    x: parent.width * 0.35;
+                                    width: parent.width * 0.65;
+                                    height: parent.height;
+                                    source: CatalogState.items[idx].ambient-backdrop;
+                                    image-fit: cover;
+                                }
+
+                                // Card click opens full project details & version picker modal
+                                TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { CatalogActions.open-details(idx); }
+                                }
+
+                                HorizontalLayout {
+                                    padding: 14px;
+                                    spacing: 12px;
+
+                                    // Left 52px Icon + Compact Vertical Loader Stack
+                                    VerticalLayout {
+                                        width: 54px;
+                                        spacing: 5px;
+                                        alignment: start;
+
+                                        Rectangle {
+                                            width: 48px;
+                                            height: 48px;
+                                            x: 3px;
+                                            border-radius: 11px;
+                                            background: #12151b;
+                                            border-width: 1px;
+                                            border-color: #ffffff1f;
+                                            clip: true;
+
+                                            if CatalogState.items[idx].has-icon : Image {
+                                                width: 100%;
+                                                height: 100%;
+                                                source: CatalogState.items[idx].icon-image;
+                                                image-fit: cover;
+                                            }
+                                            if !CatalogState.items[idx].has-icon : Image {
+                                                width: 24px;
+                                                height: 24px;
+                                                x: 12px;
+                                                y: 12px;
+                                                source: @image-url("../../assets/svg/puzzle.svg");
+                                                colorize: #94a3b8;
+                                            }
+                                        }
+
+                                        if CatalogState.items[idx].loader-1 != "" : Rectangle {
+                                            height: 16px;
+                                            border-radius: 5px;
+                                            background: #ffffff17;
+                                            Text {
+                                                text: CatalogState.items[idx].loader-1;
+                                                color: #e2e8f0;
+                                                font-family: Theme.font-ui;
+                                                font-size: 9.5px;
+                                                font-weight: 700;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                        if CatalogState.items[idx].loader-2 != "" : Rectangle {
+                                            height: 16px;
+                                            border-radius: 5px;
+                                            background: #ffffff14;
+                                            Text {
+                                                text: CatalogState.items[idx].loader-2;
+                                                color: #cbd5e1;
+                                                font-family: Theme.font-ui;
+                                                font-size: 9.5px;
+                                                font-weight: 700;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                        if CatalogState.items[idx].loader-more != "" : Rectangle {
+                                            height: 15px;
+                                            border-radius: 5px;
+                                            background: #ffffff1a;
+                                            Text {
+                                                text: CatalogState.items[idx].loader-more;
+                                                color: #b4b9c2;
+                                                font-family: Theme.font-ui;
+                                                font-size: 9px;
+                                                font-weight: 700;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                    }
+
+                                    // Right Info & Footer Column
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        alignment: space-between;
+                                        spacing: 6px;
+
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            Text {
+                                                horizontal-stretch: 1;
+                                                text: CatalogState.items[idx].title;
+                                                color: #f8fafc;
+                                                font-family: Theme.font-ui;
+                                                font-size: 14.5px;
+                                                font-weight: 700;
+                                                overflow: elide;
+                                            }
+                                            Text {
+                                                text: CatalogState.items[idx].author;
+                                                color: #8b95a5;
+                                                font-family: Theme.font-ui;
+                                                font-size: 11px;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+
+                                        Text {
+                                            vertical-stretch: 1;
+                                            text: CatalogState.items[idx].desc;
+                                            color: #b4b9c2;
+                                            font-family: Theme.font-ui;
+                                            font-size: 11.5px;
+                                            wrap: word-wrap;
+                                            overflow: elide;
+                                        }
+
+                                        HorizontalLayout {
+                                            alignment: space-between;
+                                            height: 30px;
+
+                                            HorizontalLayout {
+                                                spacing: 5px;
+                                                Image {
+                                                    width: 13px;
+                                                    height: 13px;
+                                                    y: 8.5px;
+                                                    source: @image-url("../../assets/svg/download.svg");
+                                                    colorize: #8b95a5;
+                                                }
+                                                Text {
+                                                    text: CatalogState.items[idx].downloads-formatted;
+                                                    color: #cbd5e1;
+                                                    font-family: Theme.font-ui;
+                                                    font-size: 11.5px;
+                                                    font-weight: 700;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+
+                                            ObsidianButton {
+                                                width: 118px;
+                                                height: 30px;
+                                                font-size: 12px;
+                                                text: CatalogState.items[idx].installed ? I18n.installed-badge
+                                                    : (CatalogState.items[idx].in-cart ? I18n.in-cart-badge : I18n.install-btn);
+                                                primary: !CatalogState.items[idx].installed && !CatalogState.items[idx].in-cart;
+                                                active: CatalogState.items[idx].in-cart;
+                                                enabled: !CatalogState.items[idx].installed;
+                                                clicked => { CatalogActions.toggle-card-action(idx); }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                }
+            }
+
+            // Floating compact loading pill so ScrollView content geometry never shifts
+            if CatalogState.loading-more || CatalogState.loading-prev : Rectangle {
+                width: 42px;
+                height: 30px;
+                x: (parent.width - self.width) / 2;
+                y: CatalogState.loading-prev ? 8px : parent.height - self.height - 8px;
+                border-radius: 9px;
+                background: #0d1117f2;
+                border-width: 1px;
+                border-color: #ffffff24;
+
+                PixelSpinner {
+                    size: 18px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    block-color: #e6e8ec;
+                }
+            }
+
+            ObsidianButton {
+                x: 8px;
+                y: parent.height - self.height - 8px;
+                width: max(58px, self.preferred-width);
+                primary: true;
+                has-icon: true;
+                icon-source: @image-url("../../assets/svg/cart.svg");
+                text: "\{CatalogState.cart.length}";
+                accessible-role: button;
+                accessible-label: I18n.queue-btn + " (" + CatalogState.cart.length + ")";
+                accessible-action-default => { CatalogActions.open-cart(); }
+                clicked => { CatalogActions.open-cart(); }
+            }
+        }
+    }
+
+    // Click-outside backdrop for Loader & Sort dropdowns
+    if CatalogState.loader-dropdown-open || CatalogState.sort-dropdown-open : TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => {
+            CatalogState.loader-dropdown-open = false;
+            CatalogState.sort-dropdown-open = false;
+        }
+    }
+
+    // Floating Loader Dropdown Menu
+    if CatalogState.loader-dropdown-open : Rectangle {
+        x: parent.width - 330px;
+        y: 94px;
+        width: 146px;
+        height: loader-menu.preferred-height;
+        border-radius: 10px;
+        background: #0d1117fa;
+        border-width: 1px;
+        border-color: #ffffff24;
+        TouchArea {}
+
+        loader-menu := VerticalLayout {
+            padding: 5px;
+            spacing: 4px;
+            for l in ["", "fabric", "forge", "neoforge", "quilt"] : Rectangle {
+                height: 32px;
+                border-radius: 7px;
+                background: CatalogState.loader == l ? #252e40 : (lt.has-hover ? #ffffff14 : transparent);
+                Text {
+                    x: 10px;
+                    text: l == "" ? I18n.all-loaders : l;
+                    color: #e6e8ec;
+                    font-family: Theme.font-ui;
+                    font-size: 12px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+                lt := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        CatalogState.loader-dropdown-open = false;
+                        CatalogActions.set-loader(l);
+                    }
+                }
+            }
+        }
+    }
+
+    // Floating Sort Dropdown Menu
+    if CatalogState.sort-dropdown-open : Rectangle {
+        x: parent.width - 174px;
+        y: 94px;
+        width: 170px;
+        height: sort-menu.preferred-height;
+        border-radius: 10px;
+        background: #0d1117fa;
+        border-width: 1px;
+        border-color: #ffffff24;
+        TouchArea {}
+
+        sort-menu := VerticalLayout {
+            padding: 5px;
+            spacing: 4px;
+            for s in ["p", "r", "u"] : Rectangle {
+                height: 32px;
+                border-radius: 7px;
+                background: CatalogState.sort == s ? #252e40 : (st.has-hover ? #ffffff14 : transparent);
+                Text {
+                    x: 10px;
+                    text: s == "p" ? I18n.sort-popular : (s == "r" ? I18n.sort-relevance : I18n.sort-updated);
+                    color: #e6e8ec;
+                    font-family: Theme.font-ui;
+                    font-size: 12px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+                st := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        CatalogState.sort-dropdown-open = false;
+                        CatalogActions.set-sort(s);
+                    }
+                }
+            }
+        }
+    }
+}

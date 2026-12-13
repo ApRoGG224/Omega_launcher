@@ -1,0 +1,564 @@
+// Instances Screen: Version/Modpack cards, Folder Filters, Search, Create & Import triggers.
+import { ScrollView } from "std-widgets.slint";
+import { Theme, I18n, HudState } from "../globals.slint";
+import { ObsidianButton, ObsidianIconButton, InstanceIconBadge, PixelSpinner } from "../components.slint";
+
+export struct InstanceEntry {
+    id: string,
+    name: string,
+    mc-version: string,
+    loader: string,
+    icon: string,
+    play-time-minutes: int,
+    group-name: string,
+    selected: bool,
+}
+
+export struct FolderEntry {
+    id: string,
+    name: string,
+    icon: string,
+}
+
+export struct VersionCatalogEntry {
+    id: string,
+    vtype: string, // "release" | "snapshot" | "old_beta" | "old_alpha"
+    tag: string,
+    tag-tone: string, // "emerald" | "violet" | "amber" | "slate"
+}
+
+export struct EditorModRow {
+    filename: string,
+    name: string,
+    enabled: bool,
+    size-text: string,
+}
+
+export struct EditorWorldRow {
+    folder-name: string,
+    display-name: string,
+    size-text: string,
+    game-mode: string,
+}
+
+export struct EditorScreenshotRow {
+    filename: string,
+    preview: image,
+}
+
+export global InstancesState {
+    in-out property <[InstanceEntry]> instances: [];
+    in-out property <[FolderEntry]> folders: [];
+    in-out property <[string]> folder-labels: [];
+    in-out property <string> selected-folder-id: "all";
+    in-out property <bool> folder-editing: false;
+    in-out property <string> folder-edit-id: "";
+    in-out property <string> folder-edit-name: "";
+    in-out property <string> folder-edit-icon: "diamond_pickaxe";
+    in-out property <int> create-folder-index: 0;
+    in-out property <int> editor-folder-index: 0;
+    in-out property <string> search-query: "";
+
+    // Create Modal State & moj-v2 Version Catalog
+    in-out property <bool> create-modal-open: false;
+    in-out property <string> create-name: "";
+    in-out property <string> create-icon: "diamond_sword";
+    in-out property <string> create-loader: "Fabric";
+    in-out property <string> create-version: "1.21.4";
+    in-out property <string> create-folder-id: "all";
+    in-out property <int> create-ram-mb: 4096;
+    in-out property <int> create-ram-limit: 32768;
+    in-out property <string> create-ram-input: "4";
+    in-out property <bool> create-ram-gb: true;
+    in-out property <bool> create-ram-invalid: false;
+    in-out property <bool> create-busy: false;
+    in-out property <string> create-error;
+    in-out property <string> create-link;
+    in-out property <bool> filter-releases: true;
+    in-out property <bool> filter-snapshots: false;
+    in-out property <bool> filter-legacy: false;
+    in-out property <bool> selected-version-visible: true;
+    in-out property <bool> version-loading: true;
+    in-out property <bool> version-fallback: true;
+    in-out property <int> version-scroll-reset;
+    in-out property <string> version-search: "";
+    in-out property <[VersionCatalogEntry]> visible-versions: [];
+    in-out property <int> total-filtered-versions: 0;
+    in-out property <int> releases-count: 103;
+    in-out property <int> snapshots-count: 759;
+    in-out property <int> legacy-count: 61;
+
+    // Import Modal State
+    in-out property <bool> import-modal-open: false;
+    in-out property <string> import-path: "";
+    in-out property <bool> import-inspecting: false;
+    in-out property <bool> import-has-summary: false;
+    in-out property <string> import-summary-name: "";
+    in-out property <string> import-summary-format: "";
+    in-out property <string> import-summary-version: "";
+    in-out property <string> import-summary-loader: "";
+    in-out property <int> import-summary-files: 0;
+    in-out property <string> import-icon: "end_crystal";
+    in-out property <string> import-error: "";
+    in-out property <bool> import-busy: false;
+    in-out property <string> import-inspected-path;
+    in-out property <int> import-summary-ram;
+
+    // Instance Editor Modal State
+    in-out property <bool> editor-open: false;
+    in-out property <string> editor-instance-id: "";
+    in-out property <string> editor-instance-name: "";
+    in-out property <string> editor-instance-version: "";
+    in-out property <string> editor-instance-loader: "";
+    in-out property <string> editor-instance-icon: "diamond_sword";
+    in-out property <string> editor-tab: "mods"; // "mods"|"resourcepacks"|"shaderpacks"|"worlds"|"screenshots"|"notes"|"logs"|"config"
+    in-out property <bool> editor-loading: false;
+    in-out property <[EditorModRow]> editor-mods: [];
+    in-out property <[EditorModRow]> editor-resourcepacks: [];
+    in-out property <[EditorModRow]> editor-shaderpacks: [];
+    in-out property <[EditorWorldRow]> editor-worlds: [];
+    in-out property <[EditorScreenshotRow]> editor-screenshots: [];
+    in-out property <string> editor-notes: "";
+    in-out property <string> editor-logs: "";
+    in-out property <int> editor-cfg-ram-mb: 4096;
+    in-out property <string> editor-cfg-jvm-args: "";
+    in-out property <string> editor-cfg-java-path: "";
+    in-out property <bool> editor-cfg-fullscreen: false;
+    in-out property <bool> editor-cfg-gamemode: false;
+    in-out property <bool> editor-cfg-mangohud: false;
+    in-out property <bool> editor-cfg-zink: false;
+    in-out property <string> editor-cfg-pre-launch: "";
+    in-out property <string> editor-cfg-post-exit: "";
+    in-out property <bool> updating-mods: false;
+
+    // Export Instance Modal State
+    in-out property <bool> export-modal-open: false;
+    in-out property <string> export-instance-id: "";
+    in-out property <string> export-instance-name: "";
+    in-out property <string> export-instance-version: "";
+    in-out property <string> export-instance-loader: "";
+    in-out property <string> export-format: "mrpack"; // "mrpack" | "omega"
+    in-out property <string> export-folder: "";
+    in-out property <bool> export-busy: false;
+}
+
+export global InstancesActions {
+    callback select-folder(string);
+    callback open-folder-editor(string);
+    callback save-folder();
+    callback delete-folder();
+    callback set-editor-folder(int);
+    callback filter-instances(string);
+    callback select-instance(string);
+    callback launch-instance(string);
+    callback delete-instance(string);
+    callback open-instance-folder(string);
+    callback create-shortcut(string);
+
+    callback open-create-modal();
+    callback close-create-modal();
+    callback toggle-version-filter(string);
+    callback reveal-create-version();
+    callback select-create-folder(int);
+    callback edit-create-ram(string);
+    callback adjust-create-ram(int);
+    callback share-create-template();
+    callback search-versions(string);
+    callback show-more-versions();
+    callback submit-create-instance();
+
+    callback open-import-modal();
+    callback close-import-modal();
+    callback pick-import-file();
+    callback inspect-import-path(string);
+    callback confirm-import();
+
+    callback open-export-modal(string);
+    callback close-export-modal();
+    callback pick-export-folder();
+    callback confirm-export();
+
+    callback open-editor(string);
+    callback close-editor();
+    callback switch-editor-tab(string);
+    callback toggle-editor-item(string, int);
+    callback delete-editor-item(string, int);
+    callback add-editor-file(string);
+    callback update-all-mods();
+    callback open-editor-subfolder(string);
+    callback save-editor-notes(string);
+    callback save-editor-config();
+}
+
+export component InstancesScreenView inherits Rectangle {
+    background: transparent;
+
+    VerticalLayout {
+        spacing: 14px;
+        padding: 4px;
+
+        // Search and instance actions
+        HorizontalLayout {
+            spacing: 10px;
+
+            // Instance Search Field
+            Rectangle {
+                horizontal-stretch: 1;
+                height: 38px;
+                border-radius: 10px;
+                background: #090c11eb;
+                border-width: 1px;
+                border-color: iq.has-focus ? #5796dc : #ffffff18;
+
+                iq := TextInput {
+                    x: 12px;
+                    width: parent.width - 44px;
+                    height: 38px;
+                    text <=> InstancesState.search-query;
+                    color: #f8fafc;
+                    font-family: Theme.font-ui;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                    edited => { InstancesActions.filter-instances(InstancesState.search-query); }
+                }
+                if InstancesState.search-query == "" : Text {
+                    x: 12px;
+                    width: parent.width - 44px;
+                    height: 38px;
+                    text: I18n.instances-search-ph;
+                    color: #64748b;
+                    font-family: Theme.font-ui;
+                    font-size: 12.5px;
+                    vertical-alignment: center;
+                }
+                Image {
+                    x: parent.width - 28px;
+                    y: 11px;
+                    width: 16px;
+                    height: 16px;
+                    source: @image-url("../../assets/svg/search.svg");
+                    colorize: #94a3b8;
+                }
+            }
+
+            ObsidianButton {
+                width: 120px;
+                height: 38px;
+                text: I18n.import-instance;
+                clicked => { InstancesActions.open-import-modal(); }
+            }
+
+            ObsidianButton {
+                width: 150px;
+                height: 38px;
+                primary: true;
+                text: I18n.create-instance;
+                clicked => { InstancesActions.open-create-modal(); }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+
+            ScrollView {
+                height: 43px;
+                horizontal-stretch: 1;
+                vertical-scrollbar-policy: always-off;
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    padding-bottom: 8px;
+                    alignment: start;
+
+                    for folder in InstancesState.folders : Rectangle {
+                        width: folder-label.preferred-width + 40px;
+                        height: 32px;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: InstancesState.selected-folder-id == folder.id ? #ffffff47 : #ffffff18;
+                        background: InstancesState.selected-folder-id == folder.id
+                            ? #252e40 : (folder-touch.has-hover ? #22262e : #151922);
+                        InstanceIconBadge {
+                            x: 7px;
+                            y: 6px;
+                            width: 20px;
+                            height: 20px;
+                            icon-size: 14px;
+                            icon-id: folder.icon;
+                        }
+                        folder-label := Text {
+                            x: 32px;
+                            width: parent.width - 40px;
+                            text: folder.name;
+                            color: #f2f4f8;
+                            font-size: 12px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                        accessible-role: button;
+                        accessible-label: folder.name;
+                        accessible-action-default => { InstancesActions.select-folder(folder.id); }
+                        folder-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { InstancesActions.select-folder(folder.id); }
+                        }
+                    }
+                }
+            }
+            ObsidianIconButton {
+                width: 34px;
+                height: 32px;
+                icon-source: @image-url("../../assets/svg/plus.svg");
+                accessible-role: button;
+                accessible-label: I18n.new-instance-folder;
+                accessible-action-default => { self.clicked(); }
+                clicked => { InstancesActions.open-folder-editor(""); }
+            }
+            if InstancesState.selected-folder-id != "all" : ObsidianIconButton {
+                width: 34px;
+                height: 32px;
+                icon-source: @image-url("../../assets/svg/edit.svg");
+                accessible-role: button;
+                accessible-label: I18n.edit-instance-folder;
+                accessible-action-default => { self.clicked(); }
+                clicked => { InstancesActions.open-folder-editor(InstancesState.selected-folder-id); }
+            }
+        }
+
+        if InstancesState.folder-editing : HorizontalLayout {
+            spacing: 8px;
+            Rectangle {
+                height: 34px;
+                horizontal-stretch: 1;
+                border-radius: 8px;
+                background: #090c11;
+                border-width: 1px;
+                border-color: folder-name.has-focus ? #5796dc : #ffffff18;
+                folder-name := TextInput {
+                    x: 10px;
+                    width: parent.width - 20px;
+                    text <=> InstancesState.folder-edit-name;
+                    color: #f8fafc;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                    accessible-label: I18n.instance-folder;
+                    accepted => { InstancesActions.save-folder(); }
+                    init => { self.focus(); }
+                }
+            }
+            for icon in ["diamond_pickaxe", "netherite_sword", "end_crystal", "obsidian"] : Rectangle {
+                width: 34px;
+                height: 34px;
+                border-radius: 8px;
+                background: InstancesState.folder-edit-icon == icon ? #252e40 : #1a1d24;
+                InstanceIconBadge {
+                    x: 4px;
+                    y: 4px;
+                    width: 26px;
+                    height: 26px;
+                    icon-size: 18px;
+                    icon-id: icon;
+                }
+                accessible-role: button;
+                accessible-label: icon;
+                accessible-action-default => { InstancesState.folder-edit-icon = icon; }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { InstancesState.folder-edit-icon = icon; }
+                }
+            }
+            ObsidianButton {
+                height: 34px;
+                text: I18n.done-btn;
+                primary: true;
+                enabled: InstancesState.folder-edit-name != "";
+                clicked => { InstancesActions.save-folder(); }
+            }
+            if InstancesState.folder-edit-id != "" : ObsidianIconButton {
+                height: 34px;
+                danger: true;
+                icon-source: @image-url("../../assets/svg/trash.svg");
+                accessible-role: button;
+                accessible-label: I18n.delete-btn;
+                accessible-action-default => { self.clicked(); }
+                clicked => { InstancesActions.delete-folder(); }
+            }
+            ObsidianButton {
+                height: 34px;
+                text: I18n.cancel;
+                clicked => { InstancesState.folder-editing = false; }
+            }
+        }
+
+        // Instances Cards List
+        ScrollView {
+            vertical-stretch: 1;
+
+            VerticalLayout {
+                spacing: 10px;
+                padding-bottom: 10px;
+
+                if InstancesState.instances.length == 0 : Rectangle {
+                    height: 160px;
+                    Text {
+                        text: I18n.instances-empty;
+                        color: #94a3b8;
+                        font-family: Theme.font-ui;
+                        font-size: 14px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                for inst in InstancesState.instances : Rectangle {
+                    height: 82px;
+                    border-radius: 14px;
+                    background: inst.selected ? #141821f5 : (row-t.has-hover ? #121722f0 : #0d1117eb);
+                    border-width: 1px;
+                    border-color: inst.selected ? #ffffff38 : (row-t.has-hover ? #ffffff2c : #ffffff14);
+
+                    animate background { duration: 120ms; }
+
+                    row-t := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { InstancesActions.select-instance(inst.id); }
+                    }
+
+                    HorizontalLayout {
+                        padding: 14px;
+                        spacing: 14px;
+
+                        InstanceIconBadge {
+                            width: 52px;
+                            height: 52px;
+                            icon-id: inst.icon;
+                            selected: inst.selected;
+                            icon-size: 30px;
+                            corner-radius: 11px;
+                        }
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 6px;
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                Text {
+                                    text: inst.name;
+                                    color: #e6e8ec;
+                                    font-family: Theme.font-ui;
+                                    font-size: 15.5px;
+                                    font-weight: 800;
+                                }
+                                if inst.selected : Rectangle {
+                                    height: 20px;
+                                    width: act-lbl.preferred-width + 14px;
+                                    border-radius: 6px;
+                                    background: #252e40;
+                                    border-width: 1px;
+                                    border-color: #ffffff38;
+                                    act-lbl := Text {
+                                        text: I18n.active-badge;
+                                        color: #e6e8ec;
+                                        font-family: Theme.font-ui;
+                                        font-size: 10px;
+                                        font-weight: 700;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                Rectangle {
+                                    height: 20px;
+                                    width: ld.preferred-width + 14px;
+                                    border-radius: 6px;
+                                    background: #ffffff17;
+                                    ld := Text {
+                                        text: inst.loader;
+                                        color: #e2e8f0;
+                                        font-family: Theme.font-ui;
+                                        font-size: 10.5px;
+                                        font-weight: 700;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                Rectangle {
+                                    height: 20px;
+                                    width: mv.preferred-width + 14px;
+                                    border-radius: 6px;
+                                    background: #ffffff12;
+                                    mv := Text {
+                                        text: inst.mc-version;
+                                        color: #cbd5e1;
+                                        font-family: Theme.font-ui;
+                                        font-size: 10.5px;
+                                        font-weight: 700;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                Text {
+                                    text: inst.play-time-minutes + " " + I18n.minutes-short;
+                                    color: #94a3b8;
+                                    font-family: Theme.font-ui;
+                                    font-size: 11px;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        // Quick Instance Action Buttons
+                        HorizontalLayout {
+                            spacing: 7px;
+                            padding-top: 9px;
+
+                            ObsidianButton {
+                                width: 88px;
+                                height: 34px;
+                                primary: true;
+                                text: I18n.play-btn;
+                                clicked => { InstancesActions.launch-instance(inst.id); }
+                            }
+
+                            ObsidianButton {
+                                width: 96px;
+                                height: 34px;
+                                text: I18n.editor-btn;
+                                clicked => { InstancesActions.open-editor(inst.id); }
+                            }
+
+                            ObsidianIconButton {
+                                icon-source: @image-url("../../assets/svg/folder.svg");
+                                clicked => { InstancesActions.open-instance-folder(inst.id); }
+                            }
+
+                            ObsidianIconButton {
+                                icon-source: @image-url("../../assets/svg/upload.svg");
+                                clicked => { InstancesActions.open-export-modal(inst.id); }
+                            }
+
+                            ObsidianIconButton {
+                                icon-source: @image-url("../../assets/svg/external_link.svg");
+                                clicked => { InstancesActions.create-shortcut(inst.id); }
+                            }
+
+                            ObsidianIconButton {
+                                danger: true;
+                                icon-source: @image-url("../../assets/svg/trash.svg");
+                                clicked => { InstancesActions.delete-instance(inst.id); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+}

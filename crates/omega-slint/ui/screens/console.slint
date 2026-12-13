@@ -1,0 +1,408 @@
+// Console Screen: Channel/Level Filters, Log Search, Line Numbers, Copy, Export, Open Logs, Kill Process.
+import { LineEdit, ScrollView } from "std-widgets.slint";
+import { Theme, I18n, HudState } from "../globals.slint";
+import { ObsidianButton } from "../components.slint";
+
+export struct ConsoleLogLine {
+    line-num: int,
+    level: string,   // "INFO" | "WARN" | "ERROR" | "AUTH"
+    channel: string, // "GAME" | "LAUNCHER"
+    message: string,
+}
+
+export global ConsoleState {
+    in-out property <string> active-filter: "ALL"; // "ALL"|"GAME"|"LAUNCHER"|"INFO"|"WARN"|"ERROR"
+    in-out property <string> search-query: "";
+    in-out property <bool> show-line-numbers: true;
+    in-out property <bool> auto-scroll: true;
+    in-out property <int> game-pid: 0;
+    in-out property <string> elapsed-text: "00:00:00";
+    in-out property <[ConsoleLogLine]> visible-lines: [];
+    in-out property <int> total-count: 0;
+    in-out property <int> warn-count: 0;
+    in-out property <int> error-count: 0;
+    in-out property <string> crash-title;
+    in-out property <string> crash-diagnosis;
+    in-out property <string> crash-evidence;
+    in-out property <string> crash-repair;
+    in-out property <bool> crash-busy;
+    in-out property <bool> crash-fix-busy;
+    in-out property <string> cloud-signals;
+    in-out property <string> cloud-advice;
+    in-out property <string> cloud-error;
+    in-out property <bool> cloud-busy;
+}
+
+export global ConsoleActions {
+    callback set-filter(string);
+    callback set-search(string);
+    callback copy-logs();
+    callback export-logs();
+    callback open-logs-folder();
+    callback clear-logs();
+    callback kill-game();
+    callback analyze-crash();
+    callback hide-crash();
+    callback apply-crash-repair(bool);
+    callback undo-crash-repair();
+    callback analyze-crash-in-cloud(string);
+    callback cancel-crash-cloud();
+}
+
+export component ConsoleScreenView inherits Rectangle {
+    background: transparent;
+    property <bool> evidence-open: false;
+    property <bool> undo-confirm: false;
+    property <bool> cloud-review: false;
+    property <string> crash-title: ConsoleState.crash-title;
+    changed crash-title => { root.evidence-open = false; root.undo-confirm = false; root.cloud-review = false; }
+
+    VerticalLayout {
+        spacing: 10px;
+        padding: 4px;
+
+        // Top Filter Chips + Process Pill + Action Toolbar
+        HorizontalLayout {
+            alignment: space-between;
+            spacing: 8px;
+
+            HorizontalLayout {
+                spacing: 6px;
+                for f in ["ALL", "GAME", "LAUNCHER", "INFO", "WARN", "ERROR"] : ObsidianButton {
+                    height: 32px;
+                    width: f == "LAUNCHER" ? 96px : (f == "ERROR" ? 84px : 72px);
+                    font-size: 11px;
+                    text: f == "ALL" ? ("ALL (" + ConsoleState.total-count + ")")
+                        : (f == "WARN" ? ("WARN (" + ConsoleState.warn-count + ")")
+                        : (f == "ERROR" ? ("ERR (" + ConsoleState.error-count + ")") : f));
+                    active: ConsoleState.active-filter == f;
+                    clicked => { ConsoleActions.set-filter(f); }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 6px;
+                Rectangle {
+                    height: 32px;
+                    width: pid-lbl.preferred-width + 20px;
+                    border-radius: 8px;
+                    background: HudState.game-running ? #10b98122 : #121722;
+                    border-width: 1px;
+                    border-color: HudState.game-running ? #10b98166 : #ffffff18;
+
+                    pid-lbl := Text {
+                        text: HudState.game-running
+                            ? ("PID " + ConsoleState.game-pid + " · " + ConsoleState.elapsed-text)
+                            : I18n.idle-status;
+                        color: HudState.game-running ? #34d399 : #94a3b8;
+                        font-size: 11px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+                if HudState.game-running : ObsidianButton {
+                    width: 110px;
+                    height: 32px;
+                    danger: true;
+                    text: I18n.kill-short;
+                    clicked => { ConsoleActions.kill-game(); }
+                }
+            }
+        }
+
+        if ConsoleState.crash-title != "" : Rectangle {
+            background: Theme.panel-bg;
+            border-width: 1px;
+            border-color: Theme.panel-border;
+            border-radius: Theme.button-radius;
+            VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: ConsoleState.crash-title;
+                        color: Theme.text-primary;
+                        font-family: Theme.font-ui;
+                        font-weight: 700;
+                        overflow: elide;
+                        vertical-alignment: center;
+                    }
+                    ObsidianButton {
+                        text: ConsoleState.crash-busy ? I18n.localize("Аналіз…", "Анализ…", "Analyzing…")
+                            : I18n.localize("Розібрати збій", "Разобрать сбой", "Diagnose crash");
+                        enabled: !ConsoleState.crash-busy && !ConsoleState.crash-fix-busy;
+                        height: 32px;
+                        clicked => { ConsoleActions.analyze-crash(); }
+                    }
+                    ObsidianButton {
+                        text: ConsoleState.crash-busy ? I18n.cancel : I18n.localize("Сховати", "Скрыть", "Hide");
+                        enabled: !ConsoleState.crash-fix-busy;
+                        height: 32px;
+                        clicked => { ConsoleActions.hide-crash(); }
+                    }
+                }
+                if ConsoleState.crash-diagnosis != "" : Text {
+                    text: I18n.localize("Локальний аналіз", "Локальный анализ", "Local diagnosis") + " · " + ConsoleState.crash-diagnosis;
+                    color: Theme.text-primary;
+                    font-family: Theme.font-ui;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+                if ConsoleState.crash-evidence != "" : HorizontalLayout {
+                    alignment: start;
+                    ObsidianButton {
+                        text: root.evidence-open ? I18n.localize("Сховати фрагмент", "Скрыть фрагмент", "Hide log excerpt")
+                            : I18n.localize("Показати фрагмент", "Показать фрагмент", "Show log excerpt");
+                        height: 28px;
+                        clicked => { root.evidence-open = !root.evidence-open; }
+                    }
+                }
+                if root.evidence-open && ConsoleState.crash-evidence != "" : ScrollView {
+                    height: 56px;
+                    Text {
+                        width: parent.width;
+                        text: ConsoleState.crash-evidence;
+                        color: Theme.text-muted;
+                        font-size: 11px;
+                        wrap: char-wrap;
+                    }
+                }
+                if ConsoleState.cloud-signals != "" && !root.cloud-review && ConsoleState.cloud-advice == "" : HorizontalLayout {
+                    alignment: start;
+                    ObsidianButton {
+                        height: 28px;
+                        text: I18n.localize("Запитати Gemini", "Спросить Gemini", "Ask Gemini");
+                        clicked => { root.cloud-review = true; }
+                    }
+                }
+                if root.cloud-review && ConsoleState.cloud-signals != "" && ConsoleState.cloud-advice == "" : VerticalLayout {
+                    spacing: 6px;
+                    Text {
+                        text: I18n.localize("Google Gemini отримає лише ці ознаки збою. Використайте ключ проєкту без білінгу.",
+                            "Google Gemini получит только эти признаки сбоя. Используйте ключ проекта без биллинга.",
+                            "Google Gemini will receive only these crash markers. Use a key from a project with billing disabled.");
+                        wrap: word-wrap;
+                        color: Theme.text-muted;
+                        font-size: 12px;
+                    }
+                    ScrollView {
+                        height: 68px;
+                        Text {
+                            width: parent.width;
+                            text: ConsoleState.cloud-signals;
+                            color: Theme.text-primary;
+                            font-size: 11px;
+                            wrap: word-wrap;
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        cloud-key := LineEdit {
+                            input-type: password;
+                            placeholder-text: I18n.localize("Ключ Gemini на один запит", "Ключ Gemini на один запрос", "Gemini key for this request");
+                            enabled: !ConsoleState.cloud-busy;
+                        }
+                        ObsidianButton {
+                            text: I18n.cancel;
+                            clicked => { ConsoleActions.cancel-crash-cloud(); root.cloud-review = false; }
+                        }
+                        ObsidianButton {
+                            text: ConsoleState.cloud-busy ? "Gemini…" : I18n.localize("Надіслати", "Отправить", "Send");
+                            enabled: !ConsoleState.cloud-busy && cloud-key.text != "";
+                            clicked => {
+                                ConsoleActions.analyze-crash-in-cloud(cloud-key.text);
+                                cloud-key.text = "";
+                            }
+                        }
+                    }
+                }
+                if ConsoleState.cloud-error != "" : Text {
+                    text: ConsoleState.cloud-error;
+                    color: Theme.danger-red;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+                if ConsoleState.cloud-advice != "" : ScrollView {
+                    height: 85px;
+                    Text {
+                        width: parent.width;
+                        text: "Gemini · " + ConsoleState.cloud-advice;
+                        color: Theme.text-primary;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                }
+                if ConsoleState.crash-repair != "" : HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: ConsoleState.crash-repair;
+                        color: Theme.text-primary;
+                        vertical-alignment: center;
+                    }
+                    ObsidianButton {
+                        height: 30px;
+                        text: I18n.localize("Застосувати", "Применить", "Apply");
+                        enabled: !ConsoleState.crash-fix-busy;
+                        clicked => { ConsoleActions.apply-crash-repair(false); }
+                    }
+                    ObsidianButton {
+                        height: 30px;
+                        text: I18n.localize("Застосувати й запустити", "Применить и запустить", "Apply and launch");
+                        enabled: !ConsoleState.crash-fix-busy;
+                        clicked => { ConsoleActions.apply-crash-repair(true); }
+                    }
+                }
+            }
+        }
+
+        // Search + LineNumbers + Copy/Export/Folder/Clear Row
+        HorizontalLayout {
+            spacing: 8px;
+
+            Rectangle {
+                horizontal-stretch: 1;
+                height: 34px;
+                border-radius: 8px;
+                background: #070a0f;
+                border-width: 1px;
+                border-color: #ffffff20;
+                TextInput {
+                    x: 10px;
+                    width: parent.width - 20px;
+                    height: 34px;
+                    text <=> ConsoleState.search-query;
+                    color: #ffffff;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                    edited => { ConsoleActions.set-search(ConsoleState.search-query); }
+                }
+                if ConsoleState.search-query == "" : Text {
+                    x: 10px;
+                    width: parent.width - 20px;
+                    height: 34px;
+                    text: I18n.console-filter-ph;
+                    color: #64748b;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+            }
+
+            ObsidianButton {
+                width: 96px;
+                height: 34px;
+                font-size: 11.5px;
+                text: I18n.line-nums-btn;
+                active: ConsoleState.show-line-numbers;
+                clicked => { ConsoleState.show-line-numbers = !ConsoleState.show-line-numbers; }
+            }
+            ObsidianButton {
+                width: 96px;
+                height: 34px;
+                font-size: 11.5px;
+                text: I18n.copy-btn;
+                clicked => { ConsoleActions.copy-logs(); }
+            }
+            ObsidianButton {
+                width: 96px;
+                height: 34px;
+                font-size: 11.5px;
+                text: I18n.export-btn;
+                clicked => { ConsoleActions.export-logs(); }
+            }
+            ObsidianButton {
+                width: 88px;
+                height: 34px;
+                font-size: 11.5px;
+                text: I18n.folder-btn;
+                clicked => { ConsoleActions.open-logs-folder(); }
+            }
+            ObsidianButton {
+                width: 90px;
+                height: 34px;
+                font-size: 11.5px;
+                danger: true;
+                text: I18n.clear-btn;
+                clicked => { ConsoleActions.clear-logs(); }
+            }
+        }
+
+        // Terminal Output Viewport
+        Rectangle {
+            vertical-stretch: 1;
+            border-radius: 12px;
+            background: #05070cf2;
+            border-width: 1px;
+            border-color: #ffffff1a;
+
+            if !HudState.game-running && !HudState.game-launching : HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            if root.undo-confirm : Text {
+                text: ConsoleState.crash-title != ""
+                    ? I18n.localize("Відновити RAM збірки зі збою?", "Восстановить RAM упавшей сборки?", "Restore RAM for the crashed instance?")
+                    : I18n.localize("Відновити RAM вибраної збірки?", "Восстановить RAM выбранной сборки?", "Restore RAM for the selected instance?");
+                color: Theme.text-muted;
+                vertical-alignment: center;
+                font-size: 12px;
+            }
+            if root.undo-confirm : ObsidianButton {
+                height: 28px;
+                text: I18n.cancel;
+                clicked => { root.undo-confirm = false; }
+            }
+            ObsidianButton {
+                height: 28px;
+                enabled: !ConsoleState.crash-fix-busy;
+                text: root.undo-confirm ? I18n.localize("Відновити", "Восстановить", "Restore")
+                    : I18n.localize("Відкотити зміну RAM", "Откатить изменение RAM", "Undo RAM repair");
+                clicked => {
+                    if (root.undo-confirm) { ConsoleActions.undo-crash-repair(); root.undo-confirm = false; }
+                    else { root.undo-confirm = true; }
+                }
+            }
+        }
+
+        ScrollView {
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 3px;
+
+                    for row in ConsoleState.visible-lines : HorizontalLayout {
+                        spacing: 8px;
+                        if ConsoleState.show-line-numbers : Text {
+                            width: 36px;
+                            text: row.line-num;
+                            color: #475569;
+                            font-family: "monospace";
+                            font-size: 11px;
+                            horizontal-alignment: right;
+                        }
+                        Text {
+                            width: 44px;
+                            text: "[" + row.level + "]";
+                            color: row.level == "ERROR" ? #f87171
+                                 : (row.level == "WARN" ? #fbbf24
+                                 : (row.level == "AUTH" ? #38bdf8 : #34d399));
+                            font-family: "monospace";
+                            font-size: 11px;
+                            font-weight: 700;
+                        }
+                        Text {
+                            horizontal-stretch: 1;
+                            text: row.message;
+                            color: row.level == "ERROR" ? #fecaca
+                                 : (row.level == "WARN" ? #fde68a : #e2e8f0);
+                            font-family: "monospace";
+                            font-size: 11.5px;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

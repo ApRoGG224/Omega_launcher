@@ -1,287 +1,901 @@
-export component TopBar inherits Rectangle {
-    in-out property <string> username: "Гость";
-    in-out property <string> active-tab: "home";
-    in-out property <bool> is-dropdown-open: false;
-    in-out property <bool> is-muted: false;
+// Layer 2: HUD TopBar, Account Popover Dropdown, Tooltips, and Home Flank Controls.
+import { ScrollView } from "std-widgets.slint";
+import { Theme, I18n, HudState, HudActions } from "globals.slint";
+import { InstanceIconBadge, PixelSpinner } from "components.slint";
 
-    callback tab-selected(string);
-    callback toggle-profile-dropdown();
-    callback login-microsoft();
-    callback create-offline-account();
-    callback toggle-sound();
+export component HudTooltip inherits Rectangle {
+    in property <string> text: "";
+    in property <bool> shown: false;
+    in property <bool> above: false;
+    in property <length> arrow-x: (self.width - 10px) / 2;
 
-    height: 52px;
+    height: 28px;
+    width: txt.preferred-width + 20px;
+    border-radius: 8px;
+    background: #0e121af2;
+    border-width: 1px;
+    border-color: #ffffff1f;
+    opacity: shown && text != "" ? 1.0 : 0.0;
+    visible: shown && text != "";
+
+    animate opacity { duration: 120ms; }
+
+    // Caret arrow pointing up toward a button above the tooltip
+    if !root.above : Path {
+        width: 10px;
+        height: 6px;
+        x: root.arrow-x;
+        y: -5px;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 10;
+        viewbox-height: 6;
+        fill: #0e121af2;
+        stroke-width: 0px;
+        MoveTo { x: 0; y: 6; }
+        LineTo { x: 5; y: 0; }
+        LineTo { x: 10; y: 6; }
+        Close {}
+    }
+
+    if !root.above : Path {
+        width: 10px;
+        height: 6px;
+        x: root.arrow-x;
+        y: -5px;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 10;
+        viewbox-height: 6;
+        fill: transparent;
+        stroke: #ffffff26;
+        stroke-width: 1px;
+        MoveTo { x: 0.5; y: 5.5; }
+        LineTo { x: 5; y: 0.8; }
+        LineTo { x: 9.5; y: 5.5; }
+    }
+
+    // Caret arrow pointing down toward a button below the tooltip
+    if root.above : Path {
+        width: 10px;
+        height: 6px;
+        x: root.arrow-x;
+        y: parent.height - 1px;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 10;
+        viewbox-height: 6;
+        fill: #0e121af2;
+        stroke-width: 0px;
+        MoveTo { x: 0; y: 0; }
+        LineTo { x: 10; y: 0; }
+        LineTo { x: 5; y: 6; }
+        Close {}
+    }
+
+    if root.above : Path {
+        width: 10px;
+        height: 6px;
+        x: root.arrow-x;
+        y: parent.height - 1px;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 10;
+        viewbox-height: 6;
+        fill: transparent;
+        stroke: #ffffff26;
+        stroke-width: 1px;
+        MoveTo { x: 0.5; y: 0.5; }
+        LineTo { x: 5; y: 5.2; }
+        LineTo { x: 9.5; y: 0.5; }
+    }
+
+    txt := Text {
+        text: root.text;
+        color: #f8fafc;
+        font-family: Theme.font-ui;
+        font-size: 11px;
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        x: 10px;
+        width: parent.width - 20px;
+        height: parent.height;
+    }
+}
+
+component TopNavButton inherits Rectangle {
+    in property <image> icon-source;
+    in property <string> tooltip: "";
+    in property <bool> active: false;
+    in property <bool> is-play-btn: false;
+    in property <bool> running: false;
+    callback clicked;
+
+    width: 36px;
+    height: 36px;
+    border-radius: 9px;
+
+    property <color> base-bg: is-play-btn ? (running ? #7e3230 : #1e2634)
+                          : (Theme.topbar-custom-enabled ? Theme.topbar-btn-bg : #161b25);
+    property <color> hover-bg: is-play-btn ? (running ? #9e403d : #273245)
+                           : (Theme.topbar-custom-enabled ? Theme.topbar-btn-hover : #212938);
+    property <color> act-bg: is-play-btn && running ? #7e3230
+                         : (Theme.topbar-custom-enabled ? Theme.topbar-btn-active : #252f42);
+
+    background: active ? act-bg : (touch.has-hover ? hover-bg : base-bg);
+    border-width: 1px;
+    border-color: is-play-btn && running ? #9e4a46
+                : active ? (Theme.topbar-custom-enabled ? Theme.topbar-accent : #ffffff42)
+                : (touch.has-hover ? #ffffff2e : (Theme.topbar-custom-enabled ? Theme.topbar-btn-border : #ffffff14));
+
+    animate background { duration: 120ms; }
+    animate border-color { duration: 120ms; }
+
+    Image {
+        source: root.icon-source;
+        width: root.is-play-btn ? 16px : 18px;
+        height: root.is-play-btn ? 16px : 18px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        colorize: root.is-play-btn && root.running ? #faefee
+                : (root.active || touch.has-hover ? #ffffff : #cbd5e1);
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    HudTooltip {
+        text: root.tooltip;
+        shown: touch.has-hover;
+        x: (parent.width - self.width) / 2;
+        y: parent.height + 9px;
+    }
+}
+
+export component GitHubButton inherits Rectangle {
+    width: 38px;
+    height: 38px;
+    border-radius: 8px;
     background: transparent;
 
-    HorizontalLayout {
+    Image {
+        source: @image-url("../assets/svg/github.svg");
+        width: 22px;
+        height: 22px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        colorize: touch.has-hover ? #ffffff : #94a3b8;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { HudActions.open-github(); }
+    }
+
+    HudTooltip {
+        text: "GitHub";
+        shown: touch.has-hover;
+        x: (parent.width - self.width) / 2;
+        y: parent.height + 9px;
+    }
+}
+
+export component SoundButton inherits Rectangle {
+    in property <bool> muted: HudState.sound-muted;
+
+    width: 38px;
+    height: 38px;
+    border-radius: 10px;
+    background: muted ? #ef44441a : (touch.has-hover ? #141b28f0 : #0d111ae0);
+    border-width: 1px;
+    border-color: muted ? #ef444459 : (touch.has-hover ? #ffffff33 : #ffffff14);
+
+    animate background { duration: 120ms; }
+    animate border-color { duration: 120ms; }
+
+    Image {
+        source: root.muted ? @image-url("../assets/svg/volume_off.svg") : @image-url("../assets/svg/volume.svg");
+        width: 18px;
+        height: 18px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        colorize: root.muted ? #ef4444 : (touch.has-hover ? #ffffff : #94a3b8);
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { HudActions.toggle-mute(); }
+    }
+
+    HudTooltip {
+        text: root.muted ? I18n.sound-on : I18n.sound-off;
+        shown: touch.has-hover;
+        x: parent.width - self.width;
+        y: parent.height + 9px;
+        arrow-x: self.width - parent.width / 2 - 5px;
+    }
+}
+
+export component TopBarSlot inherits HorizontalLayout {
+    in property <string> item-id;
+
+    if item-id == "profile" : prof-btn := Rectangle {
+        height: 36px;
+        width: prof-row.preferred-width;
+        border-radius: 9px;
+        background: HudState.account-dropdown-open ? #ffffff24
+                  : (prof-touch.has-hover ? #ffffff18 : #ffffff0b);
+        border-width: 1px;
+        border-color: HudState.account-dropdown-open ? #ffffff40
+                    : (prof-touch.has-hover ? #ffffff2b : #ffffff14);
+
+        animate background { duration: 120ms; }
+
+        prof-row := HorizontalLayout {
+            padding-left: 7px;
+            padding-right: 7px;
+            spacing: 7px;
+            alignment: center;
+
+            Image {
+                source: @image-url("../assets/svg/chevron_down.svg");
+                width: 13px;
+                height: 13px;
+                y: (parent.height - self.height) / 2;
+                colorize: #94a3b8;
+            }
+
+            Text {
+                max-width: 112px;
+                text: HudState.active-account != "" ? HudState.active-account : I18n.guest-label;
+                color: #f2f4f8;
+                font-family: Theme.font-ui;
+                font-size: 13px;
+                font-weight: 700;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            Rectangle {
+                width: 26px;
+                height: 26px;
+                y: 5px;
+                border-radius: 6px;
+                background: #0a0c12;
+                border-width: 1px;
+                border-color: #ffffff20;
+                clip: true;
+
+                Image {
+                    width: 100%;
+                    height: 100%;
+                    source: HudState.active-skin-head;
+                    image-rendering: pixelated;
+                }
+            }
+        }
+
+        prof-touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { HudActions.toggle-account-dropdown(); }
+        }
+
+        HudTooltip {
+            text: I18n.accounts-tooltip;
+            shown: prof-touch.has-hover && !HudState.account-dropdown-open;
+            x: (parent.width - self.width) / 2;
+            y: parent.height + 9px;
+        }
+    }
+
+    if item-id == "divider_profile" : Rectangle {
+        width: 5px;
+        height: 36px;
+        Rectangle {
+            x: 2px;
+            y: 10px;
+            width: 1px;
+            height: 16px;
+            background: #ffffff18;
+        }
+    }
+
+    if item-id == "play" : TopNavButton {
+        icon-source: HudState.game-running ? @image-url("../assets/svg/stop.svg") : @image-url("../assets/svg/play.svg");
+        tooltip: HudState.game-running ? I18n.stop-btn
+               : (HudState.active-screen == "home" ? I18n.play-btn : I18n.home-tooltip);
+        active: HudState.active-screen == "home";
+        is-play-btn: true;
+        running: HudState.game-running;
+        clicked => {
+            if (HudState.active-screen != "home") {
+                HudActions.navigate("home");
+            } else {
+                HudActions.toggle-play();
+            }
+        }
+    }
+
+    if item-id == "settings" : TopNavButton {
+        icon-source: @image-url("../assets/svg/settings.svg");
+        tooltip: I18n.settings-tooltip;
+        active: HudState.active-screen == "settings";
+        clicked => {
+            HudActions.navigate(HudState.active-screen == "settings" ? "home" : "settings");
+        }
+    }
+
+    if item-id == "modrinth" : TopNavButton {
+        icon-source: @image-url("../assets/svg/puzzle.svg");
+        tooltip: I18n.catalog-tooltip;
+        active: HudState.active-screen == "modrinth";
+        clicked => {
+            HudActions.navigate(HudState.active-screen == "modrinth" ? "home" : "modrinth");
+        }
+    }
+
+    if item-id == "instances" : TopNavButton {
+        icon-source: @image-url("../assets/svg/package.svg");
+        tooltip: I18n.instances-tooltip;
+        active: HudState.active-screen == "instances";
+        clicked => {
+            HudActions.navigate(HudState.active-screen == "instances" ? "home" : "instances");
+        }
+    }
+
+    if item-id == "servers" : TopNavButton {
+        icon-source: @image-url("../assets/svg/server.svg");
+        tooltip: I18n.servers-tooltip;
+        active: HudState.active-screen == "servers";
+        clicked => {
+            HudActions.navigate(HudState.active-screen == "servers" ? "home" : "servers");
+        }
+    }
+
+    if item-id == "store" : TopNavButton {
+        icon-source: @image-url("../assets/svg/store.svg");
+        tooltip: I18n.store-tooltip;
+        active: HudState.active-screen == "store";
+        clicked => {
+            HudActions.navigate(HudState.active-screen == "store" ? "home" : "store");
+        }
+    }
+
+    if item-id == "console" : TopNavButton {
+        icon-source: @image-url("../assets/svg/terminal.svg");
+        tooltip: I18n.console-tooltip;
+        active: HudState.active-screen == "console";
+        clicked => {
+            HudActions.navigate(HudState.active-screen == "console" ? "home" : "console");
+        }
+    }
+
+    if item-id == "divider_shortcuts" || item-id == "divider_friends" : Rectangle {
+        width: 7px;
+        height: 36px;
+        Rectangle {
+            x: 3px;
+            y: 7px;
+            width: 1px;
+            height: 22px;
+            background: #ffffff1a;
+        }
+    }
+
+    if item-id == "shortcuts" : HorizontalLayout {
+        spacing: 5px;
+        padding-top: 1px;
+
+        for sc in HudState.shortcuts : Rectangle {
+            width: 34px;
+            height: 34px;
+
+            InstanceIconBadge {
+                width: 34px;
+                height: 34px;
+                icon-id: sc.icon;
+                selected: sc.selected;
+                icon-size: 22px;
+                corner-radius: 8px;
+            }
+
+            sc-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { HudActions.select-shortcut(sc.id); }
+            }
+
+            HudTooltip {
+                text: sc.name;
+                shown: sc-touch.has-hover;
+                x: (parent.width - self.width) / 2;
+                y: parent.height + 9px;
+            }
+        }
+    }
+
+    if item-id == "friends" : Rectangle {
+        width: 36px;
+        height: 36px;
+
+        TopNavButton {
+            icon-source: @image-url("../assets/svg/users.svg");
+            tooltip: I18n.friends-tooltip;
+            active: HudState.active-screen == "friends";
+            clicked => {
+                HudActions.navigate(HudState.active-screen == "friends" ? "home" : "friends");
+            }
+        }
+
+        if HudState.friends-online-count > 0 : Rectangle {
+            x: 20px;
+            y: 2px;
+            width: 15px;
+            height: 15px;
+            border-radius: 7.5px;
+            background: #ef4444;
+            border-width: 1px;
+            border-color: #7f1d1d;
+
+            Text {
+                text: HudState.friends-online-count;
+                color: #ffffff;
+                font-family: Theme.font-ui;
+                font-size: 8.5px;
+                font-weight: 800;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    if item-id == "chevron" : TopNavButton {
+        icon-source: @image-url("../assets/svg/chevron_right.svg");
+        tooltip: I18n.settings-tooltip;
+        active: HudState.active-screen == "settings";
+        clicked => {
+            HudActions.navigate(HudState.active-screen == "settings" ? "home" : "settings");
+        }
+    }
+}
+
+export component TopBar inherits Rectangle {
+    height: 46px;
+    width: layout-row.preferred-width;
+    border-radius: 12px;
+    background: Theme.topbar-custom-enabled ? Theme.topbar-bg-brush : #0d111ae6;
+    border-width: 1px;
+    border-color: Theme.topbar-custom-enabled ? Theme.topbar-border : #ffffff1a;
+
+    // Baked customizer grain texture clipped smoothly inside border radius
+    if Theme.topbar-custom-enabled : Rectangle {
+        x: 1px;
+        y: 1px;
+        width: parent.width - 2px;
+        height: parent.height - 2px;
+        border-radius: 11px;
+        clip: true;
+
+        Image {
+            width: 100%;
+            height: 100%;
+            source: Theme.topbar-baked-pattern;
+            image-fit: fill;
+        }
+    }
+
+    layout-row := HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        padding-top: 5px;
+        padding-bottom: 5px;
+        spacing: 5px;
         alignment: center;
 
-        // The Floating Top Dock
-        Rectangle {
-            height: 48px;
-            background: #0e121a;
-            border-width: 1px;
-            border-color: #262e40;
-            border-radius: 14px;
+        for item-id in HudState.topbar-layout : TopBarSlot {
+            item-id: item-id;
+        }
+    }
+}
 
-            HorizontalLayout {
-                padding-left: 8px;
-                padding-right: 8px;
-                spacing: 6px;
-                alignment: center;
+export component TopBarAccountDropdown inherits Rectangle {
+    width: 266px;
+    height: acc-col.preferred-height;
+    border-radius: 10px;
+    background: Theme.topbar-custom-enabled ? Theme.topbar-bg-brush : #0e1118;
+    border-width: 1px;
+    border-color: Theme.topbar-custom-enabled ? Theme.topbar-border : #ffffff1a;
 
-                // 1. Profile Pill
-                profile_btn := Rectangle {
-                    height: 36px;
-                    width: 130px;
-                    background: root.is-dropdown-open ? #1a2232 : #111622;
+    // Intercept clicks inside the popover so backdrop does not dismiss unintentionally
+    TouchArea {}
+
+    acc-col := VerticalLayout {
+        padding: 10px;
+        spacing: 6px;
+
+        // Header row
+        HorizontalLayout {
+            padding-left: 2px;
+            padding-right: 2px;
+            alignment: space-between;
+
+            Text {
+                text: I18n.my-accounts;
+                color: #7d8594;
+                font-family: Theme.font-ui;
+                font-size: 11px;
+                font-weight: 700;
+                letter-spacing: 0.8px;
+                vertical-alignment: center;
+            }
+
+            Rectangle {
+                height: 18px;
+                width: cnt-lbl.preferred-width + 14px;
+                border-radius: 9px;
+                background: #ffffff14;
+
+                cnt-lbl := Text {
+                    text: HudState.accounts.length;
+                    color: #94a3b8;
+                    font-family: Theme.font-ui;
+                    font-size: 10.5px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        // Scrollable account list
+        ScrollView {
+            height: Math.min(200px, Math.max(46px, HudState.accounts.length * 49px));
+
+            VerticalLayout {
+                spacing: 5px;
+                padding-right: 2px;
+
+                for acc[idx] in HudState.accounts : Rectangle {
+                    height: 44px;
+                    border-radius: 9px;
+                    background: acc.selected ? #252e40 : (acc-touch.has-hover ? #ffffff19 : #ffffff0d);
                     border-width: 1px;
-                    border-color: root.is-dropdown-open ? #38bdf8 : #1e293b;
-                    border-radius: 10px;
+                    border-color: acc.selected ? #ffffff47 : #ffffff17;
 
-                    TouchArea {
-                        clicked => { root.toggle-profile-dropdown(); }
+                    animate background { duration: 120ms; }
+
+                    acc-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { HudActions.select-account(idx); }
                     }
 
                     HorizontalLayout {
-                        padding-left: 10px;
-                        padding-right: 6px;
-                        spacing: 8px;
-                        alignment: center;
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 9px;
 
-                        Text {
-                            text: root.username;
-                            color: #f8fafc;
-                            font-size: 13px;
-                            font-weight: 700;
-                            vertical-alignment: center;
-                            horizontal-stretch: 1;
-                            overflow: elide;
-                        }
-
-                        // Avatar
                         Rectangle {
-                            width: 26px;
-                            height: 26px;
-                            border-radius: 4px;
-                            background: #1e293b;
+                            width: 30px;
+                            height: 30px;
+                            y: 7px;
+                            border-radius: 6px;
+                            background: #0a0c12;
+                            clip: true;
 
                             Image {
-                                source: @image-url("../assets/skins/steve.png");
-                                width: 22px;
-                                height: 22px;
-                                image-fit: contain;
+                                width: 100%;
+                                height: 100%;
+                                source: acc.avatar;
                                 image-rendering: pixelated;
+                            }
+                        }
+
+                        VerticalLayout {
+                            padding-top: 6px;
+                            padding-bottom: 6px;
+                            spacing: 1px;
+                            horizontal-stretch: 1;
+
+                            Text {
+                                text: acc.name;
+                                color: #f2f4f8;
+                                font-family: Theme.font-ui;
+                                font-size: 13px;
+                                font-weight: 700;
+                                overflow: elide;
+                            }
+
+                            HorizontalLayout {
+                                spacing: 5px;
+                                alignment: start;
+
+                                if acc.acc-type == "microsoft" : Image {
+                                    width: 11px;
+                                    height: 11px;
+                                    y: 2px;
+                                    source: @image-url("../assets/svg/microsoft.svg");
+                                }
+
+                                Text {
+                                    text: acc.acc-type == "microsoft" ? "Microsoft"
+                                        : (acc.acc-type == "ely" ? "Ely.by" : I18n.offline-account);
+                                    color: acc.acc-type == "microsoft" ? #93c5fd
+                                         : (acc.acc-type == "ely" ? #6ee7b7 : #7d8594);
+                                    font-family: Theme.font-ui;
+                                    font-size: 11px;
+                                }
+                            }
+                        }
+
+                        if acc.selected : Image {
+                            width: 15px;
+                            height: 15px;
+                            y: 14px;
+                            source: @image-url("../assets/svg/check.svg");
+                            colorize: #e6e8ec;
+                        }
+
+                        if HudState.accounts.length > 1 : Rectangle {
+                            width: 24px;
+                            height: 24px;
+                            y: 10px;
+                            border-radius: 6px;
+                            background: del-touch.has-hover ? #ef444429 : transparent;
+                            border-width: 1px;
+                            border-color: del-touch.has-hover ? #f8717159 : transparent;
+
+                            Image {
+                                width: 13px;
+                                height: 13px;
+                                x: 5.5px;
+                                y: 5.5px;
+                                source: @image-url("../assets/svg/trash.svg");
+                                colorize: del-touch.has-hover ? #f87171 : #8b919c;
+                            }
+
+                            del-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { HudActions.delete-account(idx); }
                             }
                         }
                     }
                 }
+            }
+        }
 
-                // Divider
-                Rectangle {
-                    width: 1px;
-                    height: 22px;
-                    background: #1e293b;
+        // Divider
+        Rectangle {
+            height: 1px;
+            background: #ffffff14;
+        }
+
+        // Microsoft login action
+        Rectangle {
+            height: 38px;
+            border-radius: 9px;
+            background: ms-touch.has-hover && !HudState.ms-auth-busy ? #00a4ef28 : #00a4ef14;
+            border-width: 1px;
+            border-color: ms-touch.has-hover && !HudState.ms-auth-busy ? #00a4ef80 : #00a4ef40;
+
+            animate background { duration: 120ms; }
+
+            HorizontalLayout {
+                alignment: center;
+                spacing: 8px;
+
+                if HudState.ms-auth-busy : PixelSpinner {
+                    size: 14px;
+                    y: 12px;
+                    block-color: #60a5fa;
+                }
+                if !HudState.ms-auth-busy : Image {
+                    width: 13px;
+                    height: 13px;
+                    y: 12.5px;
+                    source: @image-url("../assets/svg/microsoft.svg");
                 }
 
-                // 2. Play / Home Button
-                Rectangle {
-                    width: 36px;
-                    height: 36px;
-                    background: root.active-tab == "home" ? #1d5dc7 : #111622;
-                    border-width: 1px;
-                    border-color: root.active-tab == "home" ? #3b82f6 : #1e293b;
-                    border-radius: 9px;
+                Text {
+                    text: HudState.ms-auth-busy ? I18n.authorizing : I18n.login-microsoft;
+                    color: #f2f4f8;
+                    font-family: Theme.font-ui;
+                    font-size: 12.5px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+            }
 
-                    TouchArea {
-                        clicked => { root.tab-selected("home"); }
-                    }
+            ms-touch := TouchArea {
+                enabled: !HudState.ms-auth-busy;
+                mouse-cursor: HudState.ms-auth-busy ? default : pointer;
+                clicked => { HudActions.login-microsoft(); }
+            }
+        }
 
-                    Image {
-                        source: @image-url("../assets/svg/home.svg");
-                        width: 18px;
-                        height: 18px;
-                        image-fit: contain;
-                    }
+        // Inline offline add trigger or nickname input form
+        if !HudState.offline-add-open : Rectangle {
+            height: 38px;
+            border-radius: 9px;
+            background: off-touch.has-hover ? #ffffff1a : #ffffff0a;
+            border-width: 1px;
+            border-color: off-touch.has-hover ? #ffffff3d : #ffffff1f;
+
+            animate background { duration: 120ms; }
+
+            HorizontalLayout {
+                alignment: center;
+                spacing: 8px;
+
+                Image {
+                    width: 14px;
+                    height: 14px;
+                    y: 12px;
+                    source: @image-url("../assets/svg/user.svg");
+                    colorize: #e2e8f0;
                 }
 
-                // 3. Modrinth Catalog (Puzzle)
-                Rectangle {
-                    width: 36px;
-                    height: 36px;
-                    background: root.active-tab == "modrinth" ? #1d5dc7 : #111622;
-                    border-width: 1px;
-                    border-color: root.active-tab == "modrinth" ? #3b82f6 : #1e293b;
-                    border-radius: 9px;
-
-                    TouchArea {
-                        clicked => { root.tab-selected("modrinth"); }
-                    }
-
-                    Image {
-                        source: @image-url("../assets/svg/puzzle.svg");
-                        width: 18px;
-                        height: 18px;
-                        image-fit: contain;
-                    }
+                Text {
+                    text: I18n.add-offline;
+                    color: #f2f4f8;
+                    font-family: Theme.font-ui;
+                    font-size: 12.5px;
+                    font-weight: 700;
+                    vertical-alignment: center;
                 }
+            }
 
-                // 4. Instances / Versions (Package)
-                Rectangle {
-                    width: 36px;
-                    height: 36px;
-                    background: root.active-tab == "instances" ? #1d5dc7 : #111622;
-                    border-width: 1px;
-                    border-color: root.active-tab == "instances" ? #3b82f6 : #1e293b;
-                    border-radius: 9px;
-
-                    TouchArea {
-                        clicked => { root.tab-selected("instances"); }
-                    }
-
-                    Image {
-                        source: @image-url("../assets/svg/package.svg");
-                        width: 18px;
-                        height: 18px;
-                        image-fit: contain;
-                    }
+            off-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    HudState.offline-add-open = true;
+                    HudState.offline-error = "";
                 }
+            }
+        }
 
-                // 5. Servers (Server)
+        if HudState.offline-add-open : VerticalLayout {
+            spacing: 4px;
+
+            HorizontalLayout {
+                spacing: 5px;
+                height: 38px;
+
                 Rectangle {
-                    width: 36px;
-                    height: 36px;
-                    background: root.active-tab == "servers" ? #1d5dc7 : #111622;
+                    horizontal-stretch: 1;
+                    height: 38px;
+                    border-radius: 8px;
+                    background: #090c14;
                     border-width: 1px;
-                    border-color: root.active-tab == "servers" ? #3b82f6 : #1e293b;
-                    border-radius: 9px;
+                    border-color: nick-input.has-focus ? #60a5fa : #ffffff24;
 
-                    TouchArea {
-                        clicked => { root.tab-selected("servers"); }
+                    nick-input := TextInput {
+                        x: 10px;
+                        width: parent.width - 20px;
+                        height: 38px;
+                        text <=> HudState.offline-input;
+                        color: #f2f4f8;
+                        font-family: Theme.font-ui;
+                        font-size: 12.5px;
+                        vertical-alignment: center;
+                        accepted => {
+                            HudActions.create-offline-account(HudState.offline-input);
+                        }
                     }
 
-                    Image {
-                        source: @image-url("../assets/svg/server.svg");
-                        width: 18px;
-                        height: 18px;
-                        image-fit: contain;
-                    }
-                }
-
-                // 6. Omega Store (Shopping Bag)
-                Rectangle {
-                    width: 36px;
-                    height: 36px;
-                    background: root.active-tab == "store" ? #1d5dc7 : #111622;
-                    border-width: 1px;
-                    border-color: root.active-tab == "store" ? #3b82f6 : #1e293b;
-                    border-radius: 9px;
-
-                    TouchArea {
-                        clicked => { root.tab-selected("store"); }
-                    }
-
-                    Image {
-                        source: @image-url("../assets/svg/store.svg");
-                        width: 18px;
-                        height: 18px;
-                        image-fit: contain;
-                    }
-                }
-
-                // 7. Console (Terminal)
-                Rectangle {
-                    width: 36px;
-                    height: 36px;
-                    background: root.active-tab == "console" ? #1d5dc7 : #111622;
-                    border-width: 1px;
-                    border-color: root.active-tab == "console" ? #3b82f6 : #1e293b;
-                    border-radius: 9px;
-
-                    TouchArea {
-                        clicked => { root.tab-selected("console"); }
-                    }
-
-                    Image {
-                        source: @image-url("../assets/svg/terminal.svg");
-                        width: 18px;
-                        height: 18px;
-                        image-fit: contain;
-                    }
-                }
-
-                // 8. Friends (Users)
-                Rectangle {
-                    width: 36px;
-                    height: 36px;
-                    background: root.active-tab == "friends" ? #1d5dc7 : #111622;
-                    border-width: 1px;
-                    border-color: root.active-tab == "friends" ? #3b82f6 : #1e293b;
-                    border-radius: 9px;
-
-                    TouchArea {
-                        clicked => { root.tab-selected("friends"); }
-                    }
-
-                    Image {
-                        source: @image-url("../assets/svg/users.svg");
-                        width: 18px;
-                        height: 18px;
-                        image-fit: contain;
-                    }
-
-                    // Green online badge
-                    Rectangle {
-                        x: parent.width - 8px;
-                        y: 4px;
-                        width: 6px;
-                        height: 6px;
-                        background: #10b981;
-                        border-radius: 3px;
+                    if HudState.offline-input == "" : Text {
+                        x: 10px;
+                        width: parent.width - 20px;
+                        height: 38px;
+                        text: I18n.enter-nickname;
+                        color: #64748b;
+                        font-family: Theme.font-ui;
+                        font-size: 12px;
+                        vertical-alignment: center;
                     }
                 }
 
-                // 9. Sound Mute
                 Rectangle {
-                    width: 36px;
-                    height: 36px;
-                    background: #111622;
+                    width: 38px;
+                    height: 38px;
+                    border-radius: 8px;
+                    background: sub-touch.has-hover ? #3b82f6 : #2563eb;
                     border-width: 1px;
-                    border-color: #1e293b;
-                    border-radius: 9px;
-
-                    TouchArea {
-                        clicked => { root.toggle-sound(); }
-                    }
+                    border-color: #ffffff33;
 
                     Image {
-                        source: @image-url("../assets/svg/volume.svg");
-                        width: 18px;
-                        height: 18px;
-                        image-fit: contain;
-                        opacity: root.is-muted ? 0.35 : 1.0;
+                        width: 15px;
+                        height: 15px;
+                        x: 11.5px;
+                        y: 11.5px;
+                        source: @image-url("../assets/svg/plus.svg");
+                    }
+
+                    sub-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            HudActions.create-offline-account(HudState.offline-input);
+                        }
                     }
                 }
 
-                // 10. Settings (Gear)
                 Rectangle {
-                    width: 36px;
-                    height: 36px;
-                    background: root.active-tab == "settings" ? #1d5dc7 : #111622;
+                    width: 32px;
+                    height: 38px;
+                    border-radius: 8px;
+                    background: can-touch.has-hover ? #ffffff1a : #ffffff0d;
                     border-width: 1px;
-                    border-color: root.active-tab == "settings" ? #3b82f6 : #1e293b;
-                    border-radius: 9px;
-
-                    TouchArea {
-                        clicked => { root.tab-selected("settings"); }
-                    }
+                    border-color: #ffffff1a;
 
                     Image {
-                        source: @image-url("../assets/svg/settings.svg");
-                        width: 18px;
-                        height: 18px;
-                        image-fit: contain;
+                        width: 13px;
+                        height: 13px;
+                        x: 9.5px;
+                        y: 12.5px;
+                        source: @image-url("../assets/svg/close.svg");
+                        colorize: #94a3b8;
                     }
+
+                    can-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            HudState.offline-add-open = false;
+                            HudState.offline-error = "";
+                        }
+                    }
+                }
+            }
+
+            if HudState.offline-error != "" : Text {
+                text: HudState.offline-error;
+                color: #f87171;
+                font-family: Theme.font-ui;
+                font-size: 11px;
+                font-weight: 600;
+            }
+        }
+
+        // Omega network status / login link
+        Rectangle {
+            height: 34px;
+            border-radius: 8px;
+            background: HudState.omega-logged-in
+                ? (omg-touch.has-hover ? #252e40 : #1a2232)
+                : (omg-touch.has-hover ? #ffffff14 : #ffffff08);
+            border-width: 1px;
+            border-color: HudState.omega-logged-in ? #38bdf866 : #ffffff14;
+
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                alignment: space-between;
+
+                Text {
+                    text: HudState.omega-logged-in
+                        ? I18n.omega-network-account + ": " + HudState.omega-username
+                        : I18n.omega-sign-in;
+                    color: HudState.omega-logged-in ? #e6e8ec : #cbd5e1;
+                    font-family: Theme.font-ui;
+                    font-size: 11.5px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+
+                Image {
+                    width: 13px;
+                    height: 13px;
+                    y: 10.5px;
+                    source: @image-url("../assets/svg/chevron_right.svg");
+                    colorize: #94a3b8;
+                }
+            }
+
+            omg-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    HudState.account-dropdown-open = false;
+                    HudActions.open-omega-login();
                 }
             }
         }

@@ -1,172 +1,216 @@
-export component PlayDock inherits Rectangle {
-    in-out property <string> instance-name: "Minecraft Rust (Beta)";
-    in-out property <string> version-tag: "1.20.1";
-    in-out property <string> loader-tag: "Fabric";
-    in-out property <string> playtime-text: "0 мин";
-    in-out property <bool> is-running: false;
-    in-out property <image> instance-icon: @image-url("../assets/icons/diamond_sword.png");
+// Layer 3: Play Dock with dynamic alignment, instance selector hover tooltip, and Play/Stop button.
+import { Theme, I18n, HudState, HudActions } from "globals.slint";
+import { InstanceIconBadge, PixelSpinner } from "components.slint";
+import { HudTooltip } from "topbar.slint";
 
-    callback play-clicked();
-    callback version-clicked();
+component DockPlayButton inherits Rectangle {
+    width: 184px;
+    height: 64px;
+    border-radius: Math.max(Theme.button-radius, 8px);
 
-    height: 72px;
-    background: transparent;
+    background: HudState.game-running
+                ? (play-touch.pressed ? #9c3735 : (play-touch.has-hover ? #c44e4b : #b3423f))
+                : HudState.game-launching
+                ? #252e40
+                : (play-touch.pressed ? #b8bdc8 : (play-touch.has-hover ? #d6dae2 : #c9ced8));
+    border-width: 1px;
+    border-color: HudState.game-running ? #c44e4b
+                : (HudState.game-launching ? #ffffff47 : #c9ced8);
+
+    animate background { duration: 140ms; }
+    animate border-color { duration: 140ms; }
 
     HorizontalLayout {
         alignment: center;
+        spacing: 12px;
 
-        // Floating Dock Container
-        dock_container := Rectangle {
+        if HudState.game-launching : PixelSpinner {
+            size: 20px;
+            y: 22px;
+            block-color: #e6e8ec;
+        }
+        if !HudState.game-launching : Image {
+            width: 22px;
+            height: 22px;
+            y: 21px;
+            source: HudState.game-running ? @image-url("../assets/svg/stop.svg") : @image-url("../assets/svg/play.svg");
+            colorize: HudState.game-running ? #ffffff : #0e1118;
+        }
+
+        Text {
+            text: HudState.game-running ? I18n.stop-btn
+                : (HudState.game-launching ? I18n.launching-btn : I18n.play-btn);
+            color: HudState.game-running ? #ffffff : (HudState.game-launching ? #f5f3ff : #0e1118);
+            font-family: Theme.font-ui;
+            font-size: 18px;
+            font-weight: 800;
+            letter-spacing: 1.0px;
+            vertical-alignment: center;
+        }
+    }
+
+    play-touch := TouchArea {
+        enabled: !HudState.game-launching;
+        mouse-cursor: HudState.game-launching ? default : pointer;
+        clicked => {
+            if (HudState.game-running) {
+                HudActions.stop-game();
+            } else {
+                HudActions.toggle-play();
+            }
+        }
+    }
+}
+
+component DockInstanceButton inherits Rectangle {
+    horizontal-stretch: 1;
+    height: 64px;
+    border-radius: 10px;
+    background: inst-touch.has-hover ? #ffffff14 : transparent;
+    border-width: 1px;
+    border-color: inst-touch.has-hover ? #ffffff26 : transparent;
+
+    animate background { duration: 140ms; }
+    animate border-color { duration: 140ms; }
+
+    property <bool> show-icon: HudState.bottombar-layout[0] == "instance_icon"
+        || HudState.bottombar-layout[1] == "instance_icon"
+        || HudState.bottombar-layout[2] == "instance_icon"
+        || HudState.bottombar-layout[3] == "instance_icon";
+    property <bool> show-title: HudState.bottombar-layout[0] == "instance_title"
+        || HudState.bottombar-layout[1] == "instance_title"
+        || HudState.bottombar-layout[2] == "instance_title"
+        || HudState.bottombar-layout[3] == "instance_title";
+    property <bool> show-tags: HudState.bottombar-layout[0] == "instance_tags"
+        || HudState.bottombar-layout[1] == "instance_tags"
+        || HudState.bottombar-layout[2] == "instance_tags"
+        || HudState.bottombar-layout[3] == "instance_tags";
+
+    HorizontalLayout {
+        spacing: 14px;
+        padding-right: 8px;
+
+        if root.show-icon : InstanceIconBadge {
+            width: 64px;
             height: 64px;
-            width: 580px;
-            background: #0e121a;
-            border-width: 1px;
-            border-color: #262e40;
-            border-radius: 14px;
+            icon-id: HudState.active-instance-icon;
+            icon-size: 36px;
+            corner-radius: 12px;
+        }
 
-            HorizontalLayout {
-                padding-left: 10px;
-                padding-right: 10px;
-                alignment: space-between;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 7px;
 
-                // Left: Version / Instance Selector Block
-                inst_btn := Rectangle {
-                    height: 50px;
-                    width: 360px;
-                    y: (parent.height - self.height) / 2;
-                    background: inst_touch.has-hover ? #161c28 : transparent;
+            if root.show-title : Text {
+                text: HudState.active-instance-name;
+                color: #f2f4f8;
+                font-family: Theme.font-ui;
+                font-size: 20px;
+                font-weight: 700;
+                overflow: elide;
+            }
+
+            if root.show-tags : HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+
+                // Loader badge
+                Rectangle {
+                    height: 24px;
+                    width: loader-lbl.preferred-width + 20px;
                     border-radius: 10px;
+                    background: HudState.active-instance-loader == "Fabric" ? #dbb66824
+                              : HudState.active-instance-loader == "Forge" ? #f9731624
+                              : HudState.active-instance-loader == "NeoForge" ? #fb718524
+                              : #ffffff1f;
+                    border-width: 1px;
+                    border-color: HudState.active-instance-loader == "Fabric" ? #dbb66866
+                                : HudState.active-instance-loader == "Forge" ? #f9731666
+                                : HudState.active-instance-loader == "NeoForge" ? #fb718566
+                                : #ffffff38;
 
-                    inst_touch := TouchArea {
-                        clicked => { root.version-clicked(); }
-                    }
-
-                    HorizontalLayout {
-                        padding-left: 6px;
-                        spacing: 12px;
-                        alignment: start;
-
-                        // 16x16 Pixel Icon Container
-                        Rectangle {
-                            width: 44px;
-                            height: 44px;
-                            y: (parent.height - self.height) / 2;
-                            background: #111622;
-                            border-width: 1px;
-                            border-color: #262e40;
-                            border-radius: 8px;
-
-                            Image {
-                                source: root.instance-icon;
-                                width: 28px;
-                                height: 28px;
-                                image-fit: contain;
-                                image-rendering: pixelated;
-                            }
-                        }
-
-                        // Instance title and chips
-                        VerticalLayout {
-                            alignment: center;
-                            spacing: 3px;
-
-                            Text {
-                                text: root.instance-name;
-                                color: #f8fafc;
-                                font-size: 15px;
-                                font-weight: 700;
-                            }
-
-                            HorizontalLayout {
-                                spacing: 6px;
-                                alignment: start;
-
-                                // Loader Chip
-                                Rectangle {
-                                    height: 18px;
-                                    background: #1d5dc7;
-                                    border-radius: 4px;
-                                    HorizontalLayout {
-                                        padding-left: 6px;
-                                        padding-right: 6px;
-                                        Text {
-                                            text: root.loader-tag;
-                                            color: #ffffff;
-                                            font-size: 11px;
-                                            font-weight: 700;
-                                            vertical-alignment: center;
-                                        }
-                                    }
-                                }
-
-                                // Version Chip
-                                Rectangle {
-                                    height: 18px;
-                                    background: #1e293b;
-                                    border-radius: 4px;
-                                    HorizontalLayout {
-                                        padding-left: 6px;
-                                        padding-right: 6px;
-                                        Text {
-                                            text: root.version-tag;
-                                            color: #94a3b8;
-                                            font-size: 11px;
-                                            font-weight: 600;
-                                            vertical-alignment: center;
-                                        }
-                                    }
-                                }
-
-                                // Playtime
-                                Text {
-                                    text: "• " + root.playtime-text;
-                                    color: #64748b;
-                                    font-size: 11px;
-                                    vertical-alignment: center;
-                                }
-                            }
-                        }
+                    loader-lbl := Text {
+                        text: HudState.active-instance-loader;
+                        color: HudState.active-instance-loader == "Fabric" ? #facc15
+                             : HudState.active-instance-loader == "Forge" ? #fb923c
+                             : HudState.active-instance-loader == "NeoForge" ? #fda4af
+                             : #ffffff;
+                        font-family: Theme.font-ui;
+                        font-size: 12px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
                     }
                 }
 
-                // Right: Big Play / Stop Button
-                play_btn := Rectangle {
-                    height: 48px;
-                    width: 160px;
-                    y: (parent.height - self.height) / 2;
-                    background: root.is-running
-                        ? (play_touch.pressed ? #9c3735 : (play_touch.has-hover ? #c44e4b : #b3423f))
-                        : (play_touch.pressed ? #8c5ff8 : (play_touch.has-hover ? #b494ff : #9f75ff));
+                // Version badge
+                Rectangle {
+                    height: 24px;
+                    width: ver-lbl.preferred-width + 20px;
                     border-radius: 10px;
+                    background: #ffffff1a;
+                    border-width: 1px;
+                    border-color: #ffffff2e;
 
-                    play_touch := TouchArea {
-                        clicked => { root.play-clicked(); }
+                    ver-lbl := Text {
+                        text: HudState.active-instance-version;
+                        color: #ffffff;
+                        font-family: Theme.font-ui;
+                        font-size: 12px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
                     }
+                }
 
-                    HorizontalLayout {
-                        alignment: center;
-                        spacing: 8px;
-
-                        // Play/Stop Icon
-                        Text {
-                            text: root.is-running ? "■" : "▶";
-                            color: root.is-running ? #ffffff : #000000;
-                            font-size: 16px;
-                            font-weight: 900;
-                            vertical-alignment: center;
-                        }
-
-                        Text {
-                            text: root.is-running ? "СТОП" : "ИГРАТЬ";
-                            color: root.is-running ? #ffffff : #000000;
-                            font-size: 15px;
-                            font-weight: 800;
-                            letter-spacing: 0.5px;
-                            vertical-alignment: center;
-                        }
-                    }
+                // Playtime label
+                Text {
+                    text: HudState.active-instance-playtime + " " + I18n.minutes-short;
+                    color: #9aa3b2;
+                    font-family: Theme.font-ui;
+                    font-size: 12px;
+                    font-weight: 600;
+                    vertical-alignment: center;
                 }
             }
         }
+    }
+
+    inst-touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { HudActions.open-instance-picker(); }
+    }
+
+    HudTooltip {
+        text: I18n.change-version-tip;
+        shown: inst-touch.has-hover;
+        above: true;
+        x: (parent.width - self.width) / 2;
+        y: -36px;
+    }
+}
+
+export component PlayDock inherits Rectangle {
+    height: 88px;
+    border-radius: 14px;
+    background: #0e111aeb;
+    border-width: 1px;
+    border-color: #ffffff1a;
+
+    property <bool> play-first: HudState.bottombar-layout[0] == "play_button";
+    property <bool> show-play: HudState.bottombar-layout[0] == "play_button"
+        || HudState.bottombar-layout[1] == "play_button"
+        || HudState.bottombar-layout[2] == "play_button"
+        || HudState.bottombar-layout[3] == "play_button";
+
+    HorizontalLayout {
+        padding: 12px;
+        spacing: 16px;
+
+        if root.play-first && root.show-play : DockPlayButton {}
+        DockInstanceButton {}
+        if !root.play-first && root.show-play : DockPlayButton {}
     }
 }

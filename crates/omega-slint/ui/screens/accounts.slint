@@ -1,0 +1,301 @@
+// Accounts Screen: Dual-Tier Minecraft Profiles (Microsoft / Ely.by / Offline) + Omega Network Account.
+import { ScrollView } from "std-widgets.slint";
+import { Theme, I18n, HudState, HudActions } from "../globals.slint";
+import { ObsidianButton, ObsidianIconButton } from "../components.slint";
+
+export global AccountsActions {
+    callback copy-friend-code();
+    callback unlink-omega();
+}
+
+export component AccountsScreenView inherits Rectangle {
+    background: transparent;
+
+    property <string> new-offline-nick: "";
+    property <string> offline-err: "";
+
+    HorizontalLayout {
+        spacing: 16px;
+        padding: 4px;
+
+        // Tier 1: Minecraft Profiles Management Card
+        Rectangle {
+            horizontal-stretch: 2;
+            border-radius: 14px;
+            background: #0d1117ee;
+            border-width: 1px;
+            border-color: #ffffff1c;
+
+            VerticalLayout {
+                padding: 18px;
+                spacing: 14px;
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text {
+                        text: I18n.my-accounts;
+                        color: #ffffff;
+                        font-family: Theme.font-ui;
+                        font-size: 16px;
+                        font-weight: 800;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: HudState.accounts.length + " " + I18n.total-word;
+                        color: #94a3b8;
+                        font-family: Theme.font-ui;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+                }
+
+                // Auth Buttons Row
+                HorizontalLayout {
+                    spacing: 10px;
+                    ObsidianButton {
+                        horizontal-stretch: 1;
+                        height: 40px;
+                        primary: true;
+                        text: HudState.ms-auth-busy ? I18n.authorizing : I18n.login-microsoft;
+                        enabled: !HudState.ms-auth-busy;
+                        clicked => { HudActions.login-microsoft(); }
+                    }
+                    ObsidianButton {
+                        horizontal-stretch: 1;
+                        height: 40px;
+                        enabled: HudState.active-account-type != "microsoft";
+                        text: self.enabled ? I18n.login-ely : I18n.ely-offline-only;
+                        clicked => { HudActions.login-ely(); }
+                    }
+                }
+
+                // Add Offline Account Input Row
+                VerticalLayout {
+                    spacing: 4px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            height: 38px;
+                            border-radius: 9px;
+                            background: #090c11;
+                            border-width: 1px;
+                            border-color: off-input.has-focus ? #5796dc : #ffffff18;
+
+                            off-input := TextInput {
+                                x: 12px;
+                                width: parent.width - 24px;
+                                height: 38px;
+                                text <=> root.new-offline-nick;
+                                color: #f8fafc;
+                                font-family: Theme.font-ui;
+                                font-size: 13px;
+                                vertical-alignment: center;
+                                accepted => {
+                                    HudActions.create-offline-account(root.new-offline-nick);
+                                    root.new-offline-nick = "";
+                                }
+                            }
+                            if root.new-offline-nick == "" : Text {
+                                x: 12px;
+                                width: parent.width - 24px;
+                                height: 38px;
+                                text: I18n.enter-nickname;
+                                color: #64748b;
+                                font-family: Theme.font-ui;
+                                font-size: 12.5px;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        ObsidianButton {
+                            width: 150px;
+                            height: 38px;
+                            text: "+ " + I18n.add-offline;
+                            clicked => {
+                                HudActions.create-offline-account(root.new-offline-nick);
+                                root.new-offline-nick = "";
+                            }
+                        }
+                    }
+                    if HudState.offline-error != "" : Text {
+                        text: HudState.offline-error;
+                        color: #f87171;
+                        font-family: Theme.font-ui;
+                        font-size: 11px;
+                    }
+                }
+
+                // Saved Accounts Scroll List
+                ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        spacing: 8px;
+                        for acc[idx] in HudState.accounts : Rectangle {
+                            height: 54px;
+                            border-radius: 10px;
+                            background: acc.selected ? #252e40 : (at.has-hover ? #1a1d24 : #0d1117);
+                            border-width: 1px;
+                            border-color: acc.selected ? #ffffff47 : #ffffff14;
+
+                            at := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { HudActions.select-account(idx); }
+                            }
+
+                            HorizontalLayout {
+                                padding: 10px;
+                                spacing: 12px;
+
+                                Rectangle {
+                                    width: 34px;
+                                    height: 34px;
+                                    border-radius: 7px;
+                                    background: #080b11;
+                                    clip: true;
+                                    Image {
+                                        width: 100%;
+                                        height: 100%;
+                                        source: acc.avatar;
+                                        image-rendering: pixelated;
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    spacing: 2px;
+                                    Text {
+                                        text: acc.name;
+                                        color: #ffffff;
+                                        font-family: Theme.font-ui;
+                                        font-size: 14px;
+                                        font-weight: 700;
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 5px;
+                                        alignment: start;
+                                        if acc.acc-type == "microsoft" : Image {
+                                            width: 12px;
+                                            height: 12px;
+                                            y: 1px;
+                                            source: @image-url("../../assets/svg/microsoft.svg");
+                                        }
+                                        Text {
+                                            text: acc.acc-type == "microsoft" ? "Microsoft Mojang"
+                                                : (acc.acc-type == "ely" ? "Ely.by" : I18n.offline-account);
+                                            color: acc.acc-type == "microsoft" ? #93c5fd
+                                                 : (acc.acc-type == "ely" ? #6ee7b7 : #94a3b8);
+                                            font-family: Theme.font-ui;
+                                            font-size: 11px;
+                                        }
+                                    }
+                                }
+
+                                if acc.selected : Text {
+                                    text: I18n.active-check;
+                                    color: #e6e8ec;
+                                    font-family: Theme.font-ui;
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+
+                                if HudState.accounts.length > 1 : ObsidianIconButton {
+                                    width: 32px;
+                                    height: 32px;
+                                    corner-radius: 8px;
+                                    danger: true;
+                                    icon-source: @image-url("../../assets/svg/trash.svg");
+                                    clicked => { HudActions.delete-account(idx); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Tier 2: Omega Network Account Card (Friends, Presence, Invites, Chat)
+        Rectangle {
+            horizontal-stretch: 1;
+            border-radius: 14px;
+            background: #0d1117ee;
+            border-width: 1px;
+            border-color: HudState.omega-logged-in ? #38bdf866 : #ffffff14;
+
+            VerticalLayout {
+                padding: 18px;
+                spacing: 14px;
+                alignment: start;
+
+                Text {
+                    text: I18n.omega-network-account;
+                    color: #e6e8ec;
+                    font-family: Theme.font-ui;
+                    font-size: 16px;
+                    font-weight: 800;
+                }
+
+                Text {
+                    text: I18n.cloud-omega-desc;
+                    color: #8b919c;
+                    font-family: Theme.font-ui;
+                    font-size: 12.5px;
+                    wrap: word-wrap;
+                }
+
+                if HudState.omega-logged-in : VerticalLayout {
+                    spacing: 12px;
+
+                    Rectangle {
+                        height: 68px;
+                        border-radius: 10px;
+                        background: #141821;
+                        border-width: 1px;
+                        border-color: #38bdf855;
+
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 4px;
+                            Text {
+                                text: HudState.omega-username;
+                                color: #ffffff;
+                                font-family: Theme.font-ui;
+                                font-size: 15px;
+                                font-weight: 800;
+                            }
+                            Text {
+                                text: I18n.friend-code-label + " " + HudState.omega-friend-code;
+                                color: #38bdf8;
+                                font-family: Theme.font-ui;
+                                font-size: 12.5px;
+                                font-weight: 700;
+                            }
+                        }
+                    }
+
+                    ObsidianButton {
+                        height: 36px;
+                        text: I18n.copy-friend-code;
+                        clicked => { AccountsActions.copy-friend-code(); }
+                    }
+
+                    ObsidianButton {
+                        height: 36px;
+                        danger: true;
+                        text: I18n.unlink-omega;
+                        clicked => { AccountsActions.unlink-omega(); }
+                    }
+                }
+
+                if !HudState.omega-logged-in : ObsidianButton {
+                    height: 42px;
+                    primary: true;
+                    text: I18n.omega-sign-in;
+                    clicked => { HudActions.open-omega-login(); }
+                }
+            }
+        }
+    }
+}

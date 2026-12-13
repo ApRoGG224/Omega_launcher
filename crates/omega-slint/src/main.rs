@@ -1,408 +1,481 @@
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use slint::{ComponentHandle, ModelRc, VecModel};
-use tokio::sync::Mutex;
+// Omega Launcher Native Slint Entrypoint — modular 5-layer UI + ultra-low RAM engine.
+
+mod bridge_catalog;
+mod bridge_crash;
+mod bridge_instances;
+mod bridge_launch;
+mod bridge_settings;
+mod bridge_social;
+mod bridge_store;
+mod character_3d;
+mod state;
+mod wallpapers;
+
+use image::RgbaImage;
+use slint::ComponentHandle;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::Path;
+use std::sync::{Arc, Mutex as StdMutex};
 
 slint::include_modules!();
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let ui = MainWindow::new()?;
-    let ui_weak = ui.as_weak();
-
-    let data_dir = omega_core::util::app_data_dir();
-    println!("Omega Launcher Native Slint starting, data_dir: {}", data_dir.display());
-
-    // 1. Initialize SQLite Database and load instances
-    if let Ok(conn) = omega_core::db::init_db(&data_dir) {
-        if let Ok(db_instances) = omega_core::db::load_instances(&conn) {
-            if !db_instances.is_empty() {
-                let slint_models: Vec<InstanceItem> = db_instances
-                    .iter()
-                    .map(|inst| InstanceItem {
-                        id: inst.id.clone().into(),
-                        name: inst.name.clone().into(),
-                        mc_version: inst.mc_version.clone().into(),
-                        loader: inst.loader.clone().into(),
-                        play_time: format!("{} мин", (inst.play_time_ms.unwrap_or(0) / 60000)).into(),
-                        icon_name: inst.icon.clone().unwrap_or_else(|| "diamond_sword".to_string()).into(),
-                    })
-                    .collect();
-
-                let first = &db_instances[0];
-                ui.set_active_instance_id(first.id.clone().into());
-                ui.set_active_instance_name(first.name.clone().into());
-                ui.set_active_version(first.mc_version.clone().into());
-                ui.set_active_loader(first.loader.clone().into());
-                ui.set_active_playtime(format!("{} мин", (first.play_time_ms.unwrap_or(0) / 60000)).into());
-                ui.set_instances(ModelRc::new(VecModel::from(slint_models)));
+/// Parses optional `--launch <instance_id>` or `--launch=<instance_id>` CLI arguments cleanly.
+pub fn parse_launch_arg<I: Iterator<Item = String>>(mut args: I) -> Option<String> {
+    let _ = args.next();
+    while let Some(arg) = args.next() {
+        if arg == "--launch" {
+            if let Some(id) = args.next() {
+                let clean = id.trim().to_string();
+                if !clean.is_empty() {
+                    return Some(clean);
+                }
+            }
+        } else if let Some(val) = arg.strip_prefix("--launch=") {
+            let clean = val.trim().to_string();
+            if !clean.is_empty() {
+                return Some(clean);
             }
         }
+    }
+    None
+}
 
-        // Load active account if present
-        if let Ok(accounts) = omega_core::db::load_accounts(&conn) {
-            if let Some(acc) = accounts.first() {
-                ui.set_player_name(acc.name.clone().into());
+/// Forwards one command to the existing launcher window.
+fn try_forward_to_running_instance(sock_path: &Path, launch_id: Option<&str>, template: Option<&str>) -> bool {
+    match UnixStream::connect(sock_path) {
+        Ok(mut stream) => {
+            let payload = match (template, launch_id) {
+                (Some(link), _) => format!("IMPORT:{link}\n"),
+                (None, Some(id)) => format!("LAUNCH:{id}\n"),
+                (None, None) => "FOCUS\n".to_string(),
+            };
+            let _ = stream.write_all(payload.as_bytes());
+            let _ = stream.flush();
+            true
+        }
+        Err(_) => {
+            if sock_path.exists() {
+                let _ = std::fs::remove_file(sock_path);
+            }
+            false
+        }
+    }
+}
+
+/// Binds the single-instance Unix domain listener socket cleanly.
+fn bind_single_instance_listener(sock_path: &Path) -> Option<UnixListener> {
+    if let Some(parent) = sock_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if sock_path.exists() {
+        let _ = std::fs::remove_file(sock_path);
+    }
+    UnixListener::bind(sock_path).ok()
+}
+
+fn open_template_import(ui: &MainWindow, link: String) {
+    let st = ui.global::<InstancesState>();
+    if st.get_create_busy() || st.get_import_busy() { return; }
+    if st.get_create_modal_open() { ui.global::<InstancesActions>().invoke_close_create_modal(); }
+    let actions = ui.global::<InstancesActions>();
+    actions.invoke_open_import_modal();
+    st.set_import_path(link.clone().into());
+    actions.invoke_inspect_import_path(link.into());
+}
+
+fn seed_defaults_if_empty(data_dir: &std::path::Path) {
+    let Ok(conn) = omega_core::db::init_db(data_dir) else {
+        return;
+    };
+
+    if let Ok(mut insts) = omega_core::db::load_instances(&conn) {
+        if insts.is_empty() {
+            let def = omega_core::db::DbInstance {
+                id: "inst_1".to_string(),
+                name: "Vanilla 1.21.4".to_string(),
+                mc_version: "1.21.4".to_string(),
+                loader: "Fabric".to_string(),
+                x: 0.0,
+                y: 0.0,
+                icon: Some("diamond_sword".to_string()),
+                group_name: Some("folder_survival".to_string()),
+                play_time_ms: Some(0),
+                last_played_at: None,
+            };
+            let _ = omega_core::db::save_instance(&conn, &def);
+            insts.push(def);
+        }
+
+        let cur = state::load_or_init_settings(data_dir);
+        if !insts.iter().any(|i| i.id == cur.active_instance_id) {
+            if let Some(first) = insts.first() {
+                state::mutate_and_save_settings(data_dir, None, |cfg| {
+                    cfg.active_instance_id = first.id.clone();
+                });
             }
         }
     }
 
-    // Instance selection callback
-    let ui_handle = ui_weak.clone();
-    ui.on_select_instance(move |name, version| {
-        if let Some(ui) = ui_handle.upgrade() {
-            ui.set_active_instance_name(name.clone());
-            ui.set_active_version(version);
-            ui.set_active_screen("home".into());
+    if let Ok(mut accs) = omega_core::db::load_accounts(&conn) {
+        if accs.is_empty() {
+            let def = omega_core::db::DbAccount {
+                name: "ApRoGG".to_string(),
+                account_type: "offline".to_string(),
+            };
+            let _ = omega_core::db::add_account(&conn, &def);
+            accs.push(def);
         }
-    });
 
-    // RAM change callback
-    let ui_handle = ui_weak.clone();
-    ui.on_change_ram(move |ram| {
-        if let Some(ui) = ui_handle.upgrade() {
-            ui.set_ram_mb(ram);
-            let old = ui.get_log_content().to_string();
-            ui.set_log_content(format!("{old}\n[settings/INFO] RAM memory limit set to {ram} MB").into());
+        let cur = state::load_or_init_settings(data_dir);
+        if !accs.iter().any(|a| a.name.eq_ignore_ascii_case(&cur.active_account_name)) {
+            if let Some(first) = accs.first() {
+                state::mutate_and_save_settings(data_dir, None, |cfg| {
+                    cfg.active_account_name = first.name.clone();
+                });
+            }
         }
-    });
+    }
 
-    // GC change callback
-    let ui_handle = ui_weak.clone();
-    ui.on_change_gc(move |gc| {
-        if let Some(ui) = ui_handle.upgrade() {
-            ui.set_gc_type(gc.clone());
-            let old = ui.get_log_content().to_string();
-            ui.set_log_content(format!("{old}\n[settings/INFO] Selected Garbage Collector: {gc}").into());
+    if let Ok(servers) = omega_core::db::load_servers(&conn) {
+        if servers.is_empty() {
+            for (host, name) in [
+                ("mc.hypixel.net", "Hypixel Network"),
+                ("play.omegamc.net", "Omega Network Lobby"),
+                ("127.0.0.1", "Local Server"),
+            ] {
+                let _ = omega_core::db::save_server(
+                    &conn,
+                    &omega_core::db::DbServer {
+                        host: host.to_string(),
+                        port: 25565,
+                        name: name.to_string(),
+                        favicon: None,
+                    },
+                );
+            }
         }
-    });
+    }
+}
 
-    // Clear logs callback
-    let ui_handle = ui_weak.clone();
-    ui.on_clear_logs(move || {
-        if let Some(ui) = ui_handle.upgrade() {
-            ui.set_log_content("".into());
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Let winit select an accelerated renderer and fall back when unavailable.
+    if std::env::var_os("SLINT_BACKEND").is_none() {
+        std::env::set_var("SLINT_BACKEND", "winit");
+    }
+
+    let launch_target = parse_launch_arg(std::env::args());
+    let template_link = std::env::args().skip(1).find(|arg| {
+        arg.len() <= 2100 && arg.starts_with(omega_core::instance_creation::TEMPLATE_PREFIX)
+            && !arg.chars().any(char::is_control)
+    });
+    let data_dir = omega_core::util::app_data_dir();
+    let sock_path = data_dir.join("omega-slint.sock");
+
+    // Enforce single-instance window lock and forward `--launch <id>` or focus to existing process
+    if try_forward_to_running_instance(&sock_path, launch_target.as_deref(), template_link.as_deref()) {
+        return Ok(());
+    }
+    let single_listener = bind_single_instance_listener(&sock_path);
+
+    seed_defaults_if_empty(&data_dir);
+    if let Some(ref target_id) = launch_target {
+        if let Ok(conn) = omega_core::db::init_db(&data_dir) {
+            if omega_core::db::load_instances(&conn)
+                .unwrap_or_default()
+                .iter()
+                .any(|i| &i.id == target_id)
+            {
+                state::mutate_and_save_settings(&data_dir, None, |cfg| {
+                    cfg.active_instance_id = target_id.clone();
+                });
+            }
         }
-    });
+    }
 
-    // Modrinth Install callback
-    let ui_handle = ui_weak.clone();
-    let data_dir_clone = data_dir.clone();
-    ui.on_install_mod(move |mod_id| {
-        let Some(ui) = ui_handle.upgrade() else { return };
-        let mod_id_str = mod_id.to_string();
-        let inst_id = ui.get_active_instance_id().to_string();
-        let mc_ver = ui.get_active_version().to_string();
-        let loader = ui.get_active_loader().to_string();
+    let ui = MainWindow::new()?;
+    let _ = slint::set_xdg_app_id("omega-launcher");
+    let settings_init = state::load_or_init_settings(&data_dir);
 
-        let old = ui.get_log_content().to_string();
-        ui.set_log_content(format!("{old}\n[modrinth/INFO] Starting download for mod '{mod_id_str}'...").into());
+    let init_skin_bytes = state::resolve_skin_bytes(
+        if settings_init.active_skin_url.is_empty() {
+            &settings_init.active_skin_name
+        } else {
+            &settings_init.active_skin_url
+        },
+    );
+    let default_skin: RgbaImage = image::load_from_memory(&init_skin_bytes)
+        .map(|img| img.to_rgba8())
+        .unwrap_or_else(|_| RgbaImage::new(64, 64));
+    let init_cape = settings_init
+        .active_cape_url
+        .as_deref()
+        .and_then(state::resolve_cape_bytes)
+        .and_then(|b| image::load_from_memory(&b).ok().map(|i| i.to_rgba8()));
 
-        let ui_handle = ui_handle.clone();
-        let data_dir = data_dir_clone.clone();
+    let stage_char = Arc::new(StdMutex::new(character_3d::StageCharacter::new(
+        default_skin,
+        settings_init.active_skin_model == "slim",
+        init_cape,
+        settings_init.crown_equipped,
+    )));
 
-        tokio::spawn(async move {
-            let dest_dir = data_dir.join("instances").join(&inst_id).join("minecraft").join("mods");
-            let _ = std::fs::create_dir_all(&dest_dir);
+    let social_rt = bridge_social::SocialRuntime::new(data_dir.clone());
+    let console = bridge_launch::ConsoleStore::new();
 
-            let log_ui = ui_handle.clone();
-            let res = omega_core::modrinth::download_modrinth_version(
-                &mod_id_str,
-                &mc_ver,
-                &loader,
-                &dest_dir,
-                Some(&move |msg: &str| {
-                    let msg_str = msg.to_string();
-                    let log_ui = log_ui.clone();
+    state::wire_hud(&ui, data_dir.clone(), stage_char.clone());
+    state::wire_stage_3d(&ui, data_dir.clone(), stage_char.clone());
+    bridge_store::wire_store(&ui, data_dir.clone(), stage_char.clone());
+    bridge_instances::wire_instances(&ui, data_dir.clone());
+    bridge_catalog::wire_catalog(&ui, data_dir.clone());
+    bridge_social::wire_social(&ui, social_rt.clone(), stage_char);
+    bridge_settings::wire_settings(&ui, data_dir.clone());
+    bridge_launch::wire_launch_and_console(&ui, data_dir.clone(), social_rt, console);
+
+    // Handle external second-instance messages (shortcut launch or window focus)
+    if let Some(listener) = single_listener {
+        let ui_ipc = ui.as_weak();
+        let dir_ipc = data_dir.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut line = String::new();
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(1)));
+                let mut reader = BufReader::new(stream).take(4096);
+                if reader.read_line(&mut line).is_ok() && line.ends_with('\n') {
+                    let cmd = line.trim().to_string();
+                    let ui_w = ui_ipc.clone();
+                    let dir_u = dir_ipc.clone();
                     let _ = slint::invoke_from_event_loop(move || {
-                        if let Some(ui) = log_ui.upgrade() {
-                            let old = ui.get_log_content().to_string();
-                            ui.set_log_content(format!("{old}\n{msg_str}").into());
-                        }
-                    });
-                }),
-            )
-            .await;
-
-            let log_ui = ui_handle.clone();
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(ui) = log_ui.upgrade() {
-                    let old = ui.get_log_content().to_string();
-                    match res {
-                        Ok(filename) => {
-                            ui.set_log_content(format!("{old}\n[modrinth/INFO] Successfully installed '{filename}'!").into());
-                        }
-                        Err(e) => {
-                            ui.set_log_content(format!("{old}\n[modrinth/WARN] Installation failed: {e}").into());
-                        }
-                    }
-                }
-            });
-        });
-    });
-
-    // Microsoft OAuth Device Code Flow callback
-    let ui_handle = ui_weak.clone();
-    ui.on_login_microsoft(move || {
-        let Some(ui) = ui_handle.upgrade() else { return };
-        let old = ui.get_log_content().to_string();
-        ui.set_log_content(format!("{old}\n[auth/INFO] Initiating Microsoft OAuth Device Flow...").into());
-
-        let ui_handle = ui_handle.clone();
-        tokio::spawn(async move {
-            match omega_core::auth::initiate_device_code().await {
-                Ok(resp) => {
-                    let log_msg = format!(
-                        "[auth/INFO] Откройте {} в браузере и введите код: {}",
-                        resp.verification_uri, resp.user_code
-                    );
-                    let log_ui = ui_handle.clone();
-                    let _ = slint::invoke_from_event_loop(move || {
-                        if let Some(ui) = log_ui.upgrade() {
-                            let old = ui.get_log_content().to_string();
-                            ui.set_log_content(format!("{old}\n{log_msg}").into());
-                        }
-                    });
-
-                    // Poll in background
-                    let device_code = resp.device_code;
-                    let interval = std::time::Duration::from_secs(resp.interval.max(3));
-                    let timeout = std::time::Instant::now() + std::time::Duration::from_secs(resp.expires_in);
-
-                    while std::time::Instant::now() < timeout {
-                        tokio::time::sleep(interval).await;
-                        match omega_core::auth::poll_device_code(&device_code).await {
-                            Ok(Some((_access_token, _))) => {
-                                let log_ui = ui_handle.clone();
-                                let _ = slint::invoke_from_event_loop(move || {
-                                    if let Some(ui) = log_ui.upgrade() {
-                                        let old = ui.get_log_content().to_string();
-                                        ui.set_log_content(format!("{old}\n[auth/INFO] Успешная авторизация Microsoft! Токен получен.").into());
-                                        ui.set_player_name("MicrosoftPlayer".into());
-                                    }
-                                });
-                                break;
+                        if let Some(win) = ui_w.upgrade() {
+                            let _ = win.window().show();
+                            if let Some(link) = cmd.strip_prefix("IMPORT:") {
+                                open_template_import(&win, link.to_owned());
+                            } else if let Some(inst_id) = cmd.strip_prefix("LAUNCH:") {
+                                let clean_id = inst_id.trim();
+                                if !clean_id.is_empty() {
+                                    state::mutate_and_save_settings(&dir_u, None, |cfg| {
+                                        cfg.active_instance_id = clean_id.to_string();
+                                    });
+                                    bridge_instances::refresh_instances_list(&win, &dir_u);
+                                }
+                                if !win.get_is_game_running()
+                                    && !win.global::<HudState>().get_game_launching()
+                                {
+                                    win.global::<HudActions>().invoke_toggle_play();
+                                }
                             }
-                            Ok(None) => {} // still pending
-                            Err(e) => {
-                                let log_ui = ui_handle.clone();
-                                let _ = slint::invoke_from_event_loop(move || {
-                                    if let Some(ui) = log_ui.upgrade() {
-                                        let old = ui.get_log_content().to_string();
-                                        ui.set_log_content(format!("{old}\n[auth/ERROR] {e}").into());
-                                    }
-                                });
-                                break;
-                            }
-                        }
-                    }
-                }
-                Err(e) => {
-                    let log_ui = ui_handle.clone();
-                    let _ = slint::invoke_from_event_loop(move || {
-                        if let Some(ui) = log_ui.upgrade() {
-                            let old = ui.get_log_content().to_string();
-                            ui.set_log_content(format!("{old}\n[auth/ERROR] Failed to initiate login: {e}").into());
                         }
                     });
                 }
             }
         });
-    });
+    }
 
-    // 2. Play / Stop Button callback & Game Launch Execution
-    let active_child = Arc::new(Mutex::new(None::<std::process::Child>));
-    let is_running_flag = Arc::new(AtomicBool::new(false));
-
-    let ui_handle = ui_weak.clone();
-    let child_lock = active_child.clone();
-    let running_flag = is_running_flag.clone();
-    let data_dir_clone = data_dir.clone();
-
-    ui.on_play_clicked(move || {
-        let Some(ui) = ui_handle.upgrade() else { return };
-        let is_running = running_flag.load(Ordering::SeqCst);
-
-        if is_running {
-            // Stop / Kill the game
-            println!("[launcher/INFO] Stop requested, terminating Minecraft process...");
-            let child_lock = child_lock.clone();
-            let ui_handle = ui_handle.clone();
-            let running_flag = running_flag.clone();
-            tokio::spawn(async move {
-                let mut guard = child_lock.lock().await;
-                if let Some(mut child) = guard.take() {
-                    let _ = child.kill();
-                    let _ = child.wait();
+    ui.show()?;
+    if let Some(link) = template_link {
+        open_template_import(&ui, link);
+    } else if launch_target.is_some() {
+        let ui_start = ui.as_weak();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(win) = ui_start.upgrade() {
+                if !win.get_is_game_running() && !win.global::<HudState>().get_game_launching() {
+                    win.global::<HudActions>().invoke_toggle_play();
                 }
-                running_flag.store(false, Ordering::SeqCst);
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(ui) = ui_handle.upgrade() {
-                        ui.set_is_game_running(false);
+            }
+        });
+    }
+
+    // Keep the event loop alive while HideToHibernate hides the window; quit explicitly on user close.
+    ui.window().on_close_requested(|| {
+        let _ = slint::quit_event_loop();
+        slint::CloseRequestResponse::HideWindow
+    });
+    let run_res = slint::run_event_loop_until_quit();
+    let _ = std::fs::remove_file(&sock_path);
+    run_res?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_cli_launch_variants() {
+        let a1 = vec!["omega-slint".into(), "--launch".into(), "inst_42".into()];
+        assert_eq!(parse_launch_arg(a1.into_iter()), Some("inst_42".to_string()));
+
+        let a2 = vec!["omega-slint".into(), "--launch=pack_7".into()];
+        assert_eq!(parse_launch_arg(a2.into_iter()), Some("pack_7".to_string()));
+
+        let a3 = vec!["omega-slint".into()];
+        assert_eq!(parse_launch_arg(a3.into_iter()), None);
+    }
+
+    #[test]
+    fn single_instance_socket_forwards_command() {
+        let sock = std::env::temp_dir().join(format!("omega_lock_test_{}.sock", std::process::id()));
+        let listener = bind_single_instance_listener(&sock).expect("bind test socket");
+        assert!(try_forward_to_running_instance(&sock, Some("inst_99"), None));
+
+        let (stream, _) = listener.accept().expect("accept client");
+        let mut line = String::new();
+        BufReader::new(stream).read_line(&mut line).unwrap();
+        assert_eq!(line.trim(), "LAUNCH:inst_99");
+        drop(listener);
+        let _ = std::fs::remove_file(&sock);
+    }
+
+    #[test]
+    #[ignore]
+    fn visual_snapshot_verify_ui_states() {
+        std::env::set_var("SLINT_BACKEND", "winit-software");
+        let ui = MainWindow::new().expect("create MainWindow");
+        let out_dir = std::env::temp_dir().join("omega_slint_snapshots");
+        let _ = std::fs::create_dir_all(&out_dir);
+
+        // Populate mock catalog items so Modrinth view + Loader dropdown renders realistically
+        let mock_cards: Vec<CatalogCardEntry> = (0..6)
+            .map(|i| CatalogCardEntry {
+                id: format!("mod_{i}").into(),
+                slug: format!("mod-{i}").into(),
+                title: format!("Sodium Optimization #{i}").into(),
+                author: "jellysquid3".into(),
+                desc: "Modern rendering engine and client-side optimization mod for Minecraft.".into(),
+                downloads_formatted: "42.5M".into(),
+                source: "Modrinth".into(),
+                project_type: "mods".into(),
+                loader_1: "fabric".into(),
+                loader_2: "neoforge".into(),
+                loader_more: "".into(),
+                icon_image: Default::default(),
+                ambient_backdrop: Default::default(),
+                has_icon: false,
+                installed: false,
+                in_cart: false,
+            })
+            .collect();
+        ui.global::<CatalogState>()
+            .set_items(slint::ModelRc::new(slint::VecModel::from(mock_cards)));
+
+        ui.show().expect("show MainWindow");
+
+        let ui_w = ui.as_weak();
+        let dir_c = out_dir.clone();
+        slint::Timer::single_shot(std::time::Duration::from_millis(120), move || {
+            if let Some(w) = ui_w.upgrade() {
+                let save = |name: &str| {
+                    if let Ok(buf) = w.window().take_snapshot() {
+                        let img = image::RgbaImage::from_raw(
+                            buf.width(),
+                            buf.height(),
+                            buf.as_bytes().to_vec(),
+                        );
+                        if let Some(rgba) = img {
+                            let _ = rgba.save(dir_c.join(name));
+                        }
                     }
+                };
+
+                // 1) Modrinth screen + Loader dropdown open (checks opaque non-home backdrop + compact dropdown)
+                w.set_active_screen("modrinth".into());
+                w.global::<CatalogState>().set_loader_dropdown_open(true);
+                save("verify_modrinth_dropdown.png");
+                w.global::<CatalogState>().set_loader_dropdown_open(false);
+
+                // 2) Instances screen with the folder strip
+                w.set_active_screen("instances".into());
+                w.global::<InstancesState>()
+                    .set_folders(slint::ModelRc::new(slint::VecModel::from(vec![
+                        FolderEntry {
+                            id: "all".into(),
+                            name: "Все сборки".into(),
+                            icon: "diamond_sword".into(),
+                        },
+                        FolderEntry {
+                            id: "survival".into(),
+                            name: "Выживание".into(),
+                            icon: "diamond_pickaxe".into(),
+                        },
+                    ])));
+                save("verify_instances_folders.png");
+
+                // 3) Catalog installation queue with a fallback thumbnail
+                w.set_active_screen("modrinth".into());
+                let catalog = w.global::<CatalogState>();
+                catalog.set_cart(slint::ModelRc::new(slint::VecModel::from(vec![
+                    CartItemEntry {
+                        id: "mod_0".into(),
+                        title: "Sodium Optimization".into(),
+                        project_type: "mods".into(),
+                        checked: true,
+                        status: "pending".into(),
+                        ..Default::default()
+                    },
+                ])));
+                save("verify_modrinth_queue_button.png");
+                catalog.set_cart_open(true);
+                save("verify_modrinth_queue.png");
+                catalog.set_cart_open(false);
+
+                // 4) Store search bar below the tabs
+                w.set_active_screen("store".into());
+                save("verify_store_search.png");
+
+                // 3) Home screen + Account dropdown open
+                w.set_active_screen("home".into());
+                w.global::<HudState>().set_account_dropdown_open(true);
+                save("verify_account_dropdown.png");
+                w.global::<HudState>().set_account_dropdown_open(false);
+
+                // 4) Home screen + GitHub tooltip hover
+                w.window().dispatch_event(slint::platform::WindowEvent::PointerMoved {
+                    position: slint::LogicalPosition::new(37.0, 37.0),
                 });
-            });
-            return;
-        }
-
-        // Launch Game
-        let inst_name = ui.get_active_instance_name().to_string();
-        let inst_id = ui.get_active_instance_id().to_string();
-        let mc_ver = ui.get_active_version().to_string();
-        let user = ui.get_player_name().to_string();
-        let ram = ui.get_ram_mb() as u32;
-        let gc = ui.get_gc_type().to_string();
-
-        ui.set_is_game_running(true);
-
-        let current_log = ui.get_log_content().to_string();
-        let new_log = format!("{current_log}\n[launcher/INFO] Starting {inst_name} ({mc_ver}) for user {user} with {ram} MB RAM (GC: {gc})...");
-        ui.set_log_content(new_log.into());
-
-        running_flag.store(true, Ordering::SeqCst);
-
-        let ui_handle = ui_handle.clone();
-        let child_lock = child_lock.clone();
-        let running_flag = running_flag.clone();
-        let data_dir = data_dir_clone.clone();
-
-        tokio::spawn(async move {
-            let opts = omega_core::launch::LaunchOptions {
-                version: mc_ver.clone(),
-                instance_id: inst_id.clone(),
-                username: user.clone(),
-                ram_mb: ram,
-                custom_jvm_args: Some(format!("-XX:+Use{gc}")),
-            };
-
-            let log_ui = ui_handle.clone();
-            let result = omega_core::launch::launch_game(
-                &data_dir,
-                opts,
-                Some(&move |msg: &str| {
-                    let msg_str = msg.to_string();
-                    let log_ui = log_ui.clone();
-                    let _ = slint::invoke_from_event_loop(move || {
-                        if let Some(ui) = log_ui.upgrade() {
-                            let old = ui.get_log_content().to_string();
-                            ui.set_log_content(format!("{old}\n{msg_str}").into());
-                        }
-                    });
-                }),
-            )
-            .await;
-
-            match result {
-                Ok(mut active_game) => {
-                    let pid = active_game.pid;
-                    let log_ui = ui_handle.clone();
-                    let _ = slint::invoke_from_event_loop(move || {
-                        if let Some(ui) = log_ui.upgrade() {
-                            let old = ui.get_log_content().to_string();
-                            ui.set_log_content(format!("{old}\n[launcher/INFO] Minecraft process running (PID: {pid})").into());
-                        }
-                    });
-
-                    // Store child process handle
-                    let stdout = active_game.child.stdout.take();
-                    let stderr = active_game.child.stderr.take();
-
-                    {
-                        let mut guard = child_lock.lock().await;
-                        *guard = Some(active_game.child);
-                    }
-
-                    // Stream stdout in background
-                    if let Some(stdout) = stdout {
-                        let log_ui = ui_handle.clone();
-                        tokio::task::spawn_blocking(move || {
-                            use std::io::BufRead;
-                            let reader = std::io::BufReader::new(stdout);
-                            for line in reader.lines().flatten() {
-                                let line_str = line;
-                                let log_ui = log_ui.clone();
-                                let _ = slint::invoke_from_event_loop(move || {
-                                    if let Some(ui) = log_ui.upgrade() {
-                                        let old = ui.get_log_content().to_string();
-                                        ui.set_log_content(format!("{old}\n{line_str}").into());
-                                    }
-                                });
+                let w2 = w.as_weak();
+                let dir2 = dir_c.clone();
+                slint::Timer::single_shot(std::time::Duration::from_millis(160), move || {
+                    if let Some(w_inner) = w2.upgrade() {
+                        if let Ok(buf) = w_inner.window().take_snapshot() {
+                            if let Some(rgba) = image::RgbaImage::from_raw(
+                                buf.width(),
+                                buf.height(),
+                                buf.as_bytes().to_vec(),
+                            ) {
+                                let _ = rgba.save(dir2.join("verify_tooltip_github.png"));
                             }
-                        });
-                    }
-
-                    // Stream stderr in background
-                    if let Some(stderr) = stderr {
-                        let log_ui = ui_handle.clone();
-                        tokio::task::spawn_blocking(move || {
-                            use std::io::BufRead;
-                            let reader = std::io::BufReader::new(stderr);
-                            for line in reader.lines().flatten() {
-                                let line_str = line;
-                                let log_ui = log_ui.clone();
-                                let _ = slint::invoke_from_event_loop(move || {
-                                    if let Some(ui) = log_ui.upgrade() {
-                                        let old = ui.get_log_content().to_string();
-                                        ui.set_log_content(format!("{old}\n{line_str}").into());
-                                    }
-                                });
-                            }
-                        });
-                    }
-
-                    // Monitor game process until exit
-                    let child_lock = child_lock.clone();
-                    tokio::task::spawn_blocking(move || {
-                        loop {
-                            std::thread::sleep(std::time::Duration::from_millis(500));
-                            let mut guard = child_lock.blocking_lock();
-                            if let Some(ref mut child) = *guard {
-                                match child.try_wait() {
-                                    Ok(Some(status)) => {
-                                        println!("[launcher/INFO] Game process exited with status: {:?}", status);
-                                        *guard = None;
-                                        break;
-                                    }
-                                    Ok(None) => {}
-                                    Err(_) => {
-                                        *guard = None;
-                                        break;
+                        }
+                        // 5) Hover TopBar nav button ("Servers" around x=528, y=37)
+                        w_inner.window().dispatch_event(
+                            slint::platform::WindowEvent::PointerMoved {
+                                position: slint::LogicalPosition::new(528.0, 37.0),
+                            },
+                        );
+                        let w3 = w_inner.as_weak();
+                        let dir3 = dir2.clone();
+                        slint::Timer::single_shot(std::time::Duration::from_millis(160), move || {
+                            if let Some(w_last) = w3.upgrade() {
+                                if let Ok(buf) = w_last.window().take_snapshot() {
+                                    if let Some(rgba) = image::RgbaImage::from_raw(
+                                        buf.width(),
+                                        buf.height(),
+                                        buf.as_bytes().to_vec(),
+                                    ) {
+                                        let _ = rgba.save(dir3.join("verify_tooltip_topbar.png"));
                                     }
                                 }
-                            } else {
-                                break;
                             }
-                        }
-                    })
-                    .await
-                    .ok();
-
-                    running_flag.store(false, Ordering::SeqCst);
-                    let log_ui = ui_handle.clone();
-                    let _ = slint::invoke_from_event_loop(move || {
-                        if let Some(ui) = log_ui.upgrade() {
-                            ui.set_is_game_running(false);
-                            let old = ui.get_log_content().to_string();
-                            ui.set_log_content(format!("{old}\n[launcher/INFO] Minecraft process terminated.").into());
-                        }
-                    });
-                }
-                Err(err) => {
-                    running_flag.store(false, Ordering::SeqCst);
-                    let err_msg = format!("[launcher/ERROR] Launch failed: {err}");
-                    let log_ui = ui_handle.clone();
-                    let _ = slint::invoke_from_event_loop(move || {
-                        if let Some(ui) = log_ui.upgrade() {
-                            ui.set_is_game_running(false);
-                            let old = ui.get_log_content().to_string();
-                            ui.set_log_content(format!("{old}\n{err_msg}").into());
-                        }
-                    });
-                }
+                            let _ = slint::quit_event_loop();
+                        });
+                    } else {
+                        let _ = slint::quit_event_loop();
+                    }
+                });
+                return;
             }
+            let _ = slint::quit_event_loop();
         });
-    });
-
-    ui.run()?;
-    Ok(())
+        let _ = slint::run_event_loop_until_quit();
+    }
 }

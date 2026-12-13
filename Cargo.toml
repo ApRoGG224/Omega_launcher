@@ -5,3 +5,24 @@ members = [
     "src-tauri",
 ]
 resolver = "2"
+
+[profile.dev.package.omega-slint]
+opt-level = 3
+debug = "line-tables-only"
+codegen-units = 64
+
+[profile.dev.package.image]
+opt-level = 3
+
+[profile.dev.package.i-slint-renderer-software]
+opt-level = 3
+
+[profile.release]
+opt-level = 3
+lto = false
+codegen-units = 2
+strip = true
+panic = "abort"
+
+[profile.release.package.omega-slint]
+codegen-units = 64

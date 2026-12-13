@@ -1,0 +1,1202 @@
+// Settings Screen & Menu Customizer Modal: RAM, Java, GC, Launch Mode, Lang, Backgrounds, Bar Customizers, Cleanup.
+import { ScrollView } from "std-widgets.slint";
+import { Theme, I18n, HudState } from "../globals.slint";
+import { TopBarSlot } from "../topbar.slint";
+import { ObsidianButton, ObsidianIconButton, ModalShell } from "../components.slint";
+
+export struct JavaEntry {
+    path: string,
+    version: string,
+    vendor: string,
+}
+
+export struct BackgroundEntry {
+    id: string,
+    title: string,
+    preview: image,
+    has-preview: bool,
+}
+
+export struct LayoutItemRow {
+    id: string,
+    label: string,
+}
+
+export global SettingsState {
+    in-out property <string> active-tab: "memory"; // "memory"|"launch"|"appearance"|"language"|"optimization"
+    in-out property <string> appearance-subtab: "background"; // "background"|"topbar"|"bottombar"
+
+    // Memory, Java & JVM
+    in-out property <int> ram-mb: 4096;
+    in-out property <int> total-ram-mb: 16384;
+    in-out property <int> free-ram-mb: 8192;
+    in-out property <string> gc-type: "G1GC"; // "G1GC"|"ZGC"|"Shenandoah"
+    in-out property <string> jvm-args: "-XX:+UseG1GC -XX:+UnlockExperimentalVMOptions";
+    in-out property <string> java-path: "";
+    in-out property <[JavaEntry]> system-javas: [];
+
+    // Launch Behavior & Linux Options
+    in-out property <string> launch-window-mode: "hibernate"; // "keep_open"|"hibernate"|"close"
+    in-out property <bool> enable-gamemode: false;
+    in-out property <bool> fullscreen: false;
+    in-out property <string> resolution: "default";
+
+    // Backgrounds & Shape Preset
+    in-out property <bool> bg-autoplay: true;
+    in-out property <string> bg-current-title: "";
+    in-out property <string> selected-background-id: "";
+    in-out property <[BackgroundEntry]> backgrounds: [];
+
+    // Bar Layout Drafts
+    in-out property <[LayoutItemRow]> topbar-items: [];
+    in-out property <[LayoutItemRow]> hidden-topbar-items: [];
+    in-out property <int> selected-topbar-item: -1;
+    in-out property <[LayoutItemRow]> bottombar-items: [];
+
+    // Optimization & RSS Stats
+    in-out property <float> launcher-rss-mb: 28.0;
+    in-out property <string> cache-size-text: "0 MB";
+    in-out property <string> db-size-text: "0 KB";
+
+    // Menu Customizer Modal State (Zen Color Wheel + Grain Pattern)
+    in-out property <bool> customizer-open: false;
+    in-out property <string> customizer-zone: "topbar"; // "topbar"|"background"|"catalog"
+    in-out property <bool> customizer-enabled: false;
+    in-out property <string> customizer-color: "#2f3822";
+    in-out property <string> customizer-gradient: "";
+    in-out property <float> zen-dot-x: 80;
+    in-out property <float> zen-dot-y: 80;
+    in-out property <color> customizer-preview-color: #2f3822;
+    in-out property <int> customizer-intensity: 45;
+    in-out property <int> customizer-pattern: 25;
+    in-out property <string> customizer-mode: "dynamic"; // "dynamic"|"light"|"dark"
+    in-out property <image> zen-wheel-image;
+}
+
+export global SettingsActions {
+    callback switch-tab(string);
+    callback set-ram(int);
+    callback auto-tune-ram();
+    callback set-gc(string);
+    callback set-jvm-args(string);
+    callback scan-javas();
+    callback select-java(string);
+    callback browse-java();
+
+    callback set-launch-mode(string);
+    callback toggle-gamemode();
+    callback toggle-fullscreen();
+    callback set-resolution(string);
+    callback set-language(string);
+
+    callback select-bg(string);
+    callback add-background();
+    callback remove-background(string);
+    callback refresh-backgrounds();
+    callback toggle-bg-autoplay();
+
+    callback move-topbar-item(int, int);
+    callback remove-topbar-item(int);
+    callback add-topbar-item(string);
+    callback reset-topbar();
+    callback move-bottombar-item(int, int);
+    callback set-bottombar-alignment(string);
+    callback reset-bottombar();
+
+    callback open-customizer(string);
+    callback close-customizer();
+    callback switch-customizer-zone(string);
+    callback toggle-customizer-enabled();
+    callback pick-swatch(string);
+    callback zen-wheel-move(float, float);
+    callback apply-customizer-gradient(string);
+    callback set-customizer-intensity(int);
+    callback set-customizer-pattern(int);
+    callback set-customizer-mode(string);
+    callback reset-customizer-zone();
+
+    callback refresh-stats();
+    callback clear-cache();
+    callback clear-logs();
+    callback clear-temp();
+    callback vacuum-db();
+    callback optimize-all();
+}
+
+component AppearanceTabs inherits HorizontalLayout {
+    spacing: 8px;
+
+    for tab in [
+        { id: "background", label: I18n.subtab-backgrounds },
+        { id: "topbar", label: I18n.subtab-topbar },
+        { id: "bottombar", label: I18n.subtab-bottombar },
+    ] : ObsidianButton {
+        horizontal-stretch: 1;
+        text: tab.label;
+        active: SettingsState.appearance-subtab == tab.id;
+        clicked => {
+            if (SettingsState.appearance-subtab != tab.id) {
+                SettingsState.appearance-subtab = tab.id;
+                SettingsActions.refresh-backgrounds();
+            }
+        }
+    }
+}
+
+component BackgroundSettings inherits VerticalLayout {
+    property <int> page-size: 9;
+    property <int> page-index: 0;
+    property <int> page-count: max(1, Math.ceil(SettingsState.backgrounds.length / root.page-size));
+
+    padding: 20px;
+    spacing: 12px;
+
+    changed page-count => {
+        root.page-index = min(root.page-index, root.page-count - 1);
+    }
+
+    AppearanceTabs {}
+
+    HorizontalLayout {
+        spacing: 8px;
+        Text {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            text: I18n.current-bg-prefix + " " + SettingsState.bg-current-title;
+            color: #ffffff;
+            font-size: 14px;
+            font-weight: 700;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        ObsidianButton {
+            height: 34px;
+            text: I18n.autoplay-prefix + " " + (SettingsState.bg-autoplay ? I18n.on-word : I18n.off-word);
+            active: SettingsState.bg-autoplay;
+            clicked => { SettingsActions.toggle-bg-autoplay(); }
+        }
+        ObsidianButton {
+            height: 34px;
+            text: I18n.add-background;
+            has-icon: true;
+            icon-source: @image-url("../../assets/svg/plus.svg");
+            clicked => { SettingsActions.add-background(); }
+        }
+    }
+
+    VerticalLayout {
+        vertical-stretch: 1;
+        spacing: 10px;
+
+        for row in 3 : HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: 10px;
+
+            for column in 3 : Rectangle {
+                property <int> index: root.page-index * root.page-size + row * 3 + column;
+                horizontal-stretch: 1;
+                vertical-stretch: 1;
+
+                if index < SettingsState.backgrounds.length : Rectangle {
+                    property <BackgroundEntry> bg: SettingsState.backgrounds[index];
+                    border-radius: 10px;
+                    background: #121722;
+                    border-width: 1px;
+                    border-color: bg.id == SettingsState.selected-background-id ? Theme.accent-focus : #ffffff18;
+                    clip: true;
+
+                    if bg.has-preview : Image {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width;
+                        height: parent.height;
+                        source: bg.preview;
+                        image-fit: cover;
+                    }
+                    accessible-role: button;
+                    accessible-label: bg.title;
+                    accessible-action-default => { SettingsActions.select-bg(bg.id); }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { SettingsActions.select-bg(bg.id); }
+                    }
+                    if SettingsState.backgrounds.length > 1 : ObsidianIconButton {
+                        width: 30px;
+                        height: 30px;
+                        x: parent.width - self.width - 6px;
+                        y: 6px;
+                        danger: true;
+                        icon-source: @image-url("../../assets/svg/trash.svg");
+                        accessible-role: button;
+                        accessible-label: I18n.delete-btn + " " + bg.title;
+                        accessible-action-default => { self.clicked(); }
+                        clicked => { SettingsActions.remove-background(bg.id); }
+                    }
+                }
+            }
+        }
+    }
+
+    if root.page-count > 1 : HorizontalLayout {
+        alignment: center;
+        spacing: 10px;
+
+        ObsidianIconButton {
+            icon-source: @image-url("../../assets/svg/arrow_left.svg");
+            enabled: root.page-index > 0;
+            accessible-role: button;
+            accessible-label: I18n.previous-page;
+            accessible-action-default => { if (self.enabled) { self.clicked(); } }
+            clicked => { root.page-index -= 1; }
+        }
+        Text {
+            min-width: 52px;
+            text: (root.page-index + 1) + " / " + root.page-count;
+            color: #e6e8ec;
+            font-size: 13px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        ObsidianIconButton {
+            icon-source: @image-url("../../assets/svg/arrow_right.svg");
+            enabled: root.page-index + 1 < root.page-count;
+            accessible-role: button;
+            accessible-label: I18n.next-page;
+            accessible-action-default => { if (self.enabled) { self.clicked(); } }
+            clicked => { root.page-index += 1; }
+        }
+    }
+}
+
+export component SettingsScreenView inherits Rectangle {
+    property <bool> show-backgrounds: SettingsState.active-tab == "appearance"
+        && SettingsState.appearance-subtab == "background";
+
+    background: transparent;
+
+    HorizontalLayout {
+        spacing: 14px;
+        padding: 4px;
+
+        // Left Category Rail
+        Rectangle {
+            width: 210px;
+            border-radius: 14px;
+            background: #0d1117ee;
+            border-width: 1px;
+            border-color: #ffffff1a;
+
+            VerticalLayout {
+                padding: 12px;
+                spacing: 6px;
+                alignment: start;
+
+                Text {
+                    text: I18n.settings-tooltip;
+                    color: #94a3b8;
+                    font-family: Theme.font-ui;
+                    font-size: 11px;
+                    font-weight: 800;
+                    letter-spacing: 0.8px;
+                }
+
+                for item in [
+                    { id: "memory", label: I18n.settings-tab-memory },
+                    { id: "launch", label: I18n.settings-tab-launch },
+                    { id: "appearance", label: I18n.settings-tab-appearance },
+                    { id: "language", label: I18n.settings-tab-language },
+                    { id: "optimization", label: I18n.settings-tab-optimization }
+                ] : ObsidianButton {
+                    height: 38px;
+                    text: item.label;
+                    active: SettingsState.active-tab == item.id;
+                    clicked => { SettingsActions.switch-tab(item.id); }
+                }
+
+                Rectangle { vertical-stretch: 1; }
+
+                Rectangle {
+                    height: 54px;
+                    border-radius: 10px;
+                    background: #121826;
+                    border-width: 1px;
+                    border-color: #ffffff14;
+                    VerticalLayout {
+                        padding: 10px;
+                        spacing: 2px;
+                        Text {
+                            text: "RSS RAM (Native)";
+                            color: #94a3b8;
+                            font-size: 10.5px;
+                            font-weight: 700;
+                        }
+                        Text {
+                            text: Math.round(SettingsState.launcher-rss-mb) + " MB";
+                            color: #34d399;
+                            font-size: 14px;
+                            font-weight: 800;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Right Content Panel
+        Rectangle {
+            horizontal-stretch: 1;
+            border-radius: 14px;
+            background: #0d1117ee;
+            border-width: 1px;
+            border-color: #ffffff1a;
+
+            if root.show-backgrounds : BackgroundSettings {}
+
+            if !root.show-backgrounds : ScrollView {
+                VerticalLayout {
+                    padding: 20px;
+                    spacing: 16px;
+                    alignment: start;
+
+                    // TAB 1: RAM, Java & JVM
+                    if SettingsState.active-tab == "memory" : VerticalLayout {
+                        spacing: 14px;
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            VerticalLayout {
+                                Text {
+                                    text: I18n.ram-section-title;
+                                    color: #ffffff;
+                                    font-size: 15px;
+                                    font-weight: 800;
+                                }
+                                Text {
+                                    text: I18n.sys-avail-prefix + " " + Math.round(SettingsState.free-ram-mb / 1024) + " / " + Math.round(SettingsState.total-ram-mb / 1024) + " GB";
+                                    color: #94a3b8;
+                                    font-size: 11.5px;
+                                }
+                            }
+                            ObsidianButton {
+                                width: 150px;
+                                height: 34px;
+                                primary: true;
+                                text: I18n.auto-ram-btn;
+                                clicked => { SettingsActions.auto-tune-ram(); }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            for gb in [2, 3, 4, 6, 8, 12, 16] : ObsidianButton {
+                                horizontal-stretch: 1;
+                                height: 36px;
+                                text: gb + " GB";
+                                active: Math.round(SettingsState.ram-mb / 1024) == gb;
+                                clicked => { SettingsActions.set-ram(gb * 1024); }
+                            }
+                        }
+
+                        Text {
+                            text: I18n.gc-section-title;
+                            color: #ffffff;
+                            font-size: 14px;
+                            font-weight: 700;
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            for gc in ["G1GC", "ZGC", "Shenandoah"] : ObsidianButton {
+                                horizontal-stretch: 1;
+                                height: 36px;
+                                text: gc;
+                                active: SettingsState.gc-type == gc;
+                                clicked => { SettingsActions.set-gc(gc); }
+                            }
+                        }
+
+                        Text {
+                            text: I18n.jvm-args-label;
+                            color: #94a3b8;
+                            font-size: 12px;
+                            font-weight: 700;
+                        }
+                        Rectangle {
+                            height: 38px;
+                            border-radius: 9px;
+                            background: #070a0f;
+                            border-width: 1px;
+                            border-color: #ffffff20;
+                            TextInput {
+                                x: 10px;
+                                width: parent.width - 20px;
+                                height: 38px;
+                                text <=> SettingsState.jvm-args;
+                                color: #ffffff;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                                accepted => { SettingsActions.set-jvm-args(SettingsState.jvm-args); }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            Text {
+                                text: I18n.java-path-title;
+                                color: #ffffff;
+                                font-size: 14px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                ObsidianButton {
+                                    width: 130px;
+                                    height: 32px;
+                                    text: I18n.find-java-btn;
+                                    clicked => { SettingsActions.scan-javas(); }
+                                }
+                                ObsidianButton {
+                                    width: 120px;
+                                    height: 32px;
+                                    text: I18n.browse-btn;
+                                    clicked => { SettingsActions.browse-java(); }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            height: 38px;
+                            border-radius: 9px;
+                            background: #070a0f;
+                            border-width: 1px;
+                            border-color: #ffffff20;
+                            TextInput {
+                                x: 10px;
+                                width: parent.width - 20px;
+                                height: 38px;
+                                text <=> SettingsState.java-path;
+                                color: #e2e8f0;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                                accepted => { SettingsActions.select-java(SettingsState.java-path); }
+                            }
+                        }
+
+                        for j in SettingsState.system-javas : Rectangle {
+                            height: 40px;
+                            border-radius: 8px;
+                            background: SettingsState.java-path == j.path ? #252e40 : #121722;
+                            border-width: 1px;
+                            border-color: SettingsState.java-path == j.path ? #ffffff42 : #ffffff14;
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 12px;
+                                spacing: 10px;
+                                Text {
+                                    text: "Java " + j.version + " (" + j.vendor + ")";
+                                    color: #ffffff;
+                                    font-size: 12.5px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: j.path;
+                                    color: #94a3b8;
+                                    font-size: 11px;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                            }
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { SettingsActions.select-java(j.path); }
+                            }
+                        }
+                    }
+
+                    // TAB 2: Launch Window Modes + GameMode + Fullscreen
+                    if SettingsState.active-tab == "launch" : VerticalLayout {
+                        spacing: 14px;
+
+                        Text {
+                            text: I18n.launch-behavior-title;
+                            color: #ffffff;
+                            font-size: 15px;
+                            font-weight: 800;
+                        }
+
+                        for mode in [
+                            { id: "hibernate", title: I18n.mode-hibernate, desc: I18n.hib-desc },
+                            { id: "keep_open", title: I18n.mode-keep-open, desc: I18n.keep-desc },
+                            { id: "close", title: I18n.mode-close, desc: I18n.close-desc }
+                        ] : Rectangle {
+                            height: 62px;
+                            border-radius: 10px;
+                            background: SettingsState.launch-window-mode == mode.id ? #252e40 : #121722;
+                            border-width: 1px;
+                            border-color: SettingsState.launch-window-mode == mode.id ? #ffffff42 : #ffffff14;
+                            VerticalLayout {
+                                padding: 12px;
+                                spacing: 2px;
+                                Text { text: mode.title; color: #ffffff; font-size: 13.5px; font-weight: 700; }
+                                Text { text: mode.desc; color: #94a3b8; font-size: 11.5px; }
+                            }
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { SettingsActions.set-launch-mode(mode.id); }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 10px;
+                            ObsidianButton {
+                                horizontal-stretch: 1;
+                                height: 40px;
+                                text: "Linux GameMode: " + (SettingsState.enable-gamemode ? I18n.on-word : I18n.off-word);
+                                active: SettingsState.enable-gamemode;
+                                clicked => { SettingsActions.toggle-gamemode(); }
+                            }
+                            ObsidianButton {
+                                horizontal-stretch: 1;
+                                height: 40px;
+                                text: I18n.fullscreen-prefix + " " + (SettingsState.fullscreen ? I18n.on-word : I18n.off-word);
+                                active: SettingsState.fullscreen;
+                                clicked => { SettingsActions.toggle-fullscreen(); }
+                            }
+                        }
+
+                        Text {
+                            text: I18n.resolution-label;
+                            color: #94a3b8;
+                            font-size: 12px;
+                            font-weight: 700;
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            for res in ["default", "1280x720", "1600x900", "1920x1080"] : ObsidianButton {
+                                horizontal-stretch: 1;
+                                height: 34px;
+                                text: res == "default" ? I18n.res-default : res;
+                                active: SettingsState.resolution == res;
+                                clicked => { SettingsActions.set-resolution(res); }
+                            }
+                        }
+                    }
+
+                    // TAB 3: Top and bottom bar appearance
+                    if SettingsState.active-tab == "appearance" : VerticalLayout {
+                        spacing: 14px;
+
+                        AppearanceTabs {}
+
+                        if SettingsState.appearance-subtab == "topbar" : VerticalLayout {
+                            spacing: 10px;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    wrap: word-wrap;
+                                    text: I18n.topbar-order-label;
+                                    color: #ffffff;
+                                    font-size: 14px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    ObsidianButton {
+                                        width: 150px;
+                                        height: 34px;
+                                        primary: true;
+                                        text: I18n.color-pattern-btn;
+                                        clicked => { SettingsActions.open-customizer("topbar"); }
+                                    }
+                                    ObsidianButton {
+                                        width: 110px;
+                                        height: 34px;
+                                        danger: true;
+                                        text: I18n.reset-btn;
+                                        clicked => { SettingsActions.reset-topbar(); }
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                height: 66px;
+                                border-radius: 14px;
+                                background: Theme.topbar-custom-enabled ? Theme.topbar-bg-brush : #0d1117;
+                                border-width: 1px;
+                                border-color: #ffffff1a;
+                                ScrollView {
+                                    x: 8px;
+                                    y: 6px;
+                                    width: parent.width - 16px;
+                                    height: parent.height - 12px;
+                                    vertical-scrollbar-policy: always-off;
+                                    HorizontalLayout {
+                                        alignment: start;
+                                        spacing: 4px;
+                                        for row[idx] in SettingsState.topbar-items : Rectangle {
+                                            width: max(16px, preview.preferred-width + 6px);
+                                            height: 44px;
+                                            border-radius: 9px;
+                                            border-width: 1px;
+                                            border-color: SettingsState.selected-topbar-item == idx ? #5796dc : transparent;
+                                            background: preview-touch.has-hover ? #ffffff12 : transparent;
+                                            preview := TopBarSlot {
+                                                x: 3px;
+                                                y: 4px;
+                                                width: parent.width - 6px;
+                                                height: 36px;
+                                                item-id: row.id;
+                                            }
+                                            accessible-role: button;
+                                            accessible-label: row.label;
+                                            accessible-action-default => { SettingsState.selected-topbar-item = idx; }
+                                            preview-touch := TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => { SettingsState.selected-topbar-item = idx; }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if SettingsState.selected-topbar-item >= 0
+                                && SettingsState.selected-topbar-item < SettingsState.topbar-items.length : HorizontalLayout {
+                                spacing: 8px;
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: SettingsState.topbar-items[SettingsState.selected-topbar-item].label;
+                                    color: #e6e8ec;
+                                    font-size: 13px;
+                                    vertical-alignment: center;
+                                }
+                                ObsidianIconButton {
+                                    icon-source: @image-url("../../assets/svg/arrow_left.svg");
+                                    enabled: SettingsState.selected-topbar-item > 0;
+                                    clicked => {
+                                        SettingsActions.move-topbar-item(SettingsState.selected-topbar-item, -1);
+                                    }
+                                }
+                                ObsidianIconButton {
+                                    icon-source: @image-url("../../assets/svg/arrow_right.svg");
+                                    enabled: SettingsState.selected-topbar-item + 1 < SettingsState.topbar-items.length;
+                                    clicked => {
+                                        SettingsActions.move-topbar-item(SettingsState.selected-topbar-item, 1);
+                                    }
+                                }
+                                ObsidianIconButton {
+                                    icon-source: @image-url("../../assets/svg/trash.svg");
+                                    danger: true;
+                                    enabled: SettingsState.topbar-items.length > 1;
+                                    accessible-role: button;
+                                    accessible-label: I18n.delete-btn;
+                                    accessible-action-default => { if (self.enabled) { self.clicked(); } }
+                                    clicked => { SettingsActions.remove-topbar-item(SettingsState.selected-topbar-item); }
+                                }
+                            }
+
+                            for row in SettingsState.hidden-topbar-items : ObsidianButton {
+                                text: row.label;
+                                has-icon: true;
+                                icon-source: @image-url("../../assets/svg/plus.svg");
+                                clicked => { SettingsActions.add-topbar-item(row.id); }
+                            }
+                        }
+
+                        if SettingsState.appearance-subtab == "bottombar" : VerticalLayout {
+                            spacing: 12px;
+
+                            HorizontalLayout {
+                                alignment: space-between;
+                                Text {
+                                    text: I18n.bottombar-order-label;
+                                    color: #ffffff;
+                                    font-size: 14px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                                ObsidianButton {
+                                    width: 110px;
+                                    height: 34px;
+                                    danger: true;
+                                    text: I18n.reset-btn;
+                                    clicked => { SettingsActions.reset-bottombar(); }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                for al in [
+                                    { id: "center", label: I18n.align-center },
+                                    { id: "left", label: I18n.align-left },
+                                    { id: "right", label: I18n.align-right },
+                                    { id: "space-between", label: I18n.align-stretch }
+                                ] : ObsidianButton {
+                                    horizontal-stretch: 1;
+                                    height: 36px;
+                                    text: al.label;
+                                    active: HudState.bottombar-alignment == al.id;
+                                    clicked => { SettingsActions.set-bottombar-alignment(al.id); }
+                                }
+                            }
+
+                            for row[idx] in SettingsState.bottombar-items : Rectangle {
+                                height: 38px;
+                                border-radius: 8px;
+                                background: #121722;
+                                border-width: 1px;
+                                border-color: #ffffff14;
+                                HorizontalLayout {
+                                    padding-left: 12px;
+                                    padding-right: 8px;
+                                    spacing: 8px;
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        text: (idx + 1) + ". " + row.label;
+                                        color: #f8fafc;
+                                        font-size: 12.5px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                    }
+                                    ObsidianIconButton {
+                                        width: 34px;
+                                        height: 28px;
+                                        y: 5px;
+                                        icon-size: 14px;
+                                        icon-source: @image-url("../../assets/svg/arrow_up.svg");
+                                        enabled: idx > 0;
+                                        clicked => { SettingsActions.move-bottombar-item(idx, -1); }
+                                    }
+                                    ObsidianIconButton {
+                                        width: 34px;
+                                        height: 28px;
+                                        y: 5px;
+                                        icon-size: 14px;
+                                        icon-source: @image-url("../../assets/svg/arrow_down.svg");
+                                        enabled: idx + 1 < SettingsState.bottombar-items.length;
+                                        clicked => { SettingsActions.move-bottombar-item(idx, 1); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // TAB 4: Language Switcher
+                    if SettingsState.active-tab == "language" : VerticalLayout {
+                        spacing: 12px;
+                        Text {
+                            text: I18n.lang-heading;
+                            color: #ffffff;
+                            font-size: 15px;
+                            font-weight: 800;
+                        }
+                        for l in [
+                            { code: "uk", name: "Українська (Ukrainian)" },
+                            { code: "ru", name: "Русский (Russian)" },
+                            { code: "en", name: "English" }
+                        ] : ObsidianButton {
+                            height: 44px;
+                            text: l.name;
+                            active: I18n.lang-code == l.code;
+                            clicked => { SettingsActions.set-language(l.code); }
+                        }
+                    }
+
+                    // TAB 5: Optimization & Diagnostics
+                    if SettingsState.active-tab == "optimization" : VerticalLayout {
+                        spacing: 12px;
+
+                        HorizontalLayout {
+                            spacing: 12px;
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                height: 64px;
+                                border-radius: 10px;
+                                background: #121722;
+                                VerticalLayout {
+                                    padding: 12px;
+                                    Text { text: "Launcher RSS"; color: #94a3b8; font-size: 11px; }
+                                    Text { text: Math.round(SettingsState.launcher-rss-mb) + " MB"; color: #34d399; font-size: 16px; font-weight: 800; }
+                                }
+                            }
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                height: 64px;
+                                border-radius: 10px;
+                                background: #121722;
+                                VerticalLayout {
+                                    padding: 12px;
+                                    Text { text: I18n.cache-label; color: #94a3b8; font-size: 11px; }
+                                    Text { text: SettingsState.cache-size-text; color: #f8fafc; font-size: 16px; font-weight: 800; }
+                                }
+                            }
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                height: 64px;
+                                border-radius: 10px;
+                                background: #121722;
+                                VerticalLayout {
+                                    padding: 12px;
+                                    Text { text: I18n.sqlite-label; color: #94a3b8; font-size: 11px; }
+                                    Text { text: SettingsState.db-size-text; color: #38bdf8; font-size: 16px; font-weight: 800; }
+                                }
+                            }
+                        }
+
+                        ObsidianButton {
+                            height: 44px;
+                            primary: true;
+                            has-icon: true;
+                            icon-source: @image-url("../../assets/svg/zap.svg");
+                            text: I18n.opt-section-title;
+                            clicked => { SettingsActions.optimize-all(); }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            ObsidianButton {
+                                horizontal-stretch: 1;
+                                text: I18n.clear-cache-btn;
+                                clicked => { SettingsActions.clear-cache(); }
+                            }
+                            ObsidianButton {
+                                horizontal-stretch: 1;
+                                text: I18n.clear-logs-btn;
+                                clicked => { SettingsActions.clear-logs(); }
+                            }
+                            ObsidianButton {
+                                horizontal-stretch: 1;
+                                text: I18n.optimize-db-btn;
+                                clicked => { SettingsActions.vacuum-db(); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component IntensityKnob inherits Rectangle {
+    in-out property <int> value;
+    in property <int> minimum: 0;
+    in property <string> label;
+    callback committed(int);
+    property <angle> marker-angle: (135 + 270 * (value - minimum) / (100 - minimum)) * 1deg;
+    property <int> initial-value;
+    property <length> initial-y;
+
+    width: 38px;
+    height: 38px;
+    border-radius: 19px;
+    border-width: 1px;
+    border-color: knob-focus.has-focus ? Theme.accent-focus : #ffffff36;
+    background: knob-touch.has-hover ? #252e40 : #171d28;
+
+    Rectangle {
+        width: 5px;
+        height: 5px;
+        x: 16.5px + 12px * Math.cos(root.marker-angle);
+        y: 16.5px + 12px * Math.sin(root.marker-angle);
+        border-radius: 2.5px;
+        background: #e6e8ec;
+    }
+
+    accessible-role: slider;
+    accessible-label: label;
+
+    knob-focus := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.UpArrow || event.text == Key.RightArrow) {
+                root.value = min(100, root.value + 5);
+                root.committed(root.value);
+                return accept;
+            }
+            if (event.text == Key.DownArrow || event.text == Key.LeftArrow) {
+                root.value = max(root.minimum, root.value - 5);
+                root.committed(root.value);
+                return accept;
+            }
+            return reject;
+        }
+    }
+    knob-touch := TouchArea {
+        mouse-cursor: ns-resize;
+        pointer-event(event) => {
+            if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
+                knob-focus.focus();
+                root.initial-y = self.mouse-y;
+                root.initial-value = root.value;
+            }
+            if (event.button == PointerEventButton.left && event.kind == PointerEventKind.up) {
+                if (root.initial-value != root.value) { root.committed(root.value); }
+            }
+        }
+        moved => {
+            if (self.pressed) {
+                root.value = Math.clamp(root.initial-value + Math.round((root.initial-y - self.mouse-y) / 1px), root.minimum, 100);
+            }
+        }
+    }
+}
+
+export component MenuCustomizerModal inherits ModalShell {
+    dialog-width: 520px;
+    dialog-height: 500px;
+    backdrop-clicked => { SettingsActions.close-customizer(); }
+
+    VerticalLayout {
+        padding: 20px;
+        spacing: 14px;
+
+        HorizontalLayout {
+            alignment: space-between;
+            Text {
+                text: I18n.customizer-title;
+                color: #ffffff;
+                font-family: Theme.font-ui;
+                font-size: 16px;
+                font-weight: 800;
+            }
+            ObsidianIconButton {
+                width: 32px;
+                height: 32px;
+                icon-source: @image-url("../../assets/svg/close.svg");
+                clicked => { SettingsActions.close-customizer(); }
+            }
+        }
+
+            HorizontalLayout {
+                spacing: 8px;
+                for z in [
+                    { id: "topbar", label: I18n.subtab-topbar },
+                    { id: "background", label: I18n.cust-background },
+                    { id: "catalog", label: I18n.catalog-tooltip }
+                ] : ObsidianButton {
+                    horizontal-stretch: 1;
+                    height: 34px;
+                    text: z.label;
+                    active: SettingsState.customizer-zone == z.id;
+                    clicked => { SettingsActions.switch-customizer-zone(z.id); }
+                }
+            }
+
+            HorizontalLayout {
+                alignment: space-between;
+                ObsidianButton {
+                    width: 180px;
+                    height: 34px;
+                    text: I18n.effect-prefix + " " + (SettingsState.customizer-enabled ? I18n.enabled-word : I18n.disabled-word);
+                    active: SettingsState.customizer-enabled;
+                    clicked => { SettingsActions.toggle-customizer-enabled(); }
+                }
+                ObsidianButton {
+                    width: 130px;
+                    height: 34px;
+                    danger: true;
+                    text: I18n.reset-zone-btn;
+                    clicked => { SettingsActions.reset-customizer-zone(); }
+                }
+            }
+
+            // Interactive Zen Color Wheel + Swatches Side-by-Side
+            HorizontalLayout {
+                spacing: 16px;
+                Rectangle {
+                    width: 160px;
+                    height: 160px;
+                    border-radius: 80px;
+                    background: #101520;
+                    border-width: 2px;
+                    border-color: #ffffff24;
+                    clip: true;
+
+                    Image {
+                        width: 100%;
+                        height: 100%;
+                        source: SettingsState.zen-wheel-image;
+                    }
+                    Rectangle {
+                        x: SettingsState.zen-dot-x * 1px - 5px;
+                        y: SettingsState.zen-dot-y * 1px - 5px;
+                        width: 10px;
+                        height: 10px;
+                        border-radius: 5px;
+                        border-width: 2px;
+                        border-color: #ffffff;
+                        background: SettingsState.customizer-preview-color;
+                    }
+                    TouchArea {
+                        mouse-cursor: crosshair;
+                        moved => {
+                            if (self.pressed) {
+                                SettingsActions.zen-wheel-move(self.mouse-x / 1px, self.mouse-y / 1px);
+                            }
+                        }
+                        pointer-event(event) => {
+                            if (event.button == PointerEventButton.left && event.kind == PointerEventKind.up) {
+                                SettingsActions.zen-wheel-move(self.mouse-x / 1px, self.mouse-y / 1px);
+                                SettingsActions.pick-swatch(SettingsState.customizer-color);
+                            }
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 8px;
+                    alignment: center;
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        Rectangle {
+                            width: 34px;
+                            height: 34px;
+                            border-radius: 8px;
+                            background: SettingsState.customizer-preview-color;
+                            border-width: 1px;
+                            border-color: #ffffff44;
+                        }
+                        Rectangle {
+                            width: 104px;
+                            height: 34px;
+                            border-radius: 8px;
+                            border-width: 1px;
+                            border-color: hex-input.has-focus ? Theme.accent-focus : #ffffff26;
+                            background: #090c11;
+                            hex-input := TextInput {
+                                x: 10px;
+                                width: parent.width - 20px;
+                                text <=> SettingsState.customizer-color;
+                                color: #ffffff;
+                                font-size: 13px;
+                                vertical-alignment: center;
+                                accessible-label: I18n.color-label;
+                                accepted => { SettingsActions.pick-swatch(self.text); }
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        for m in ["dynamic", "light", "dark"] : ObsidianButton {
+                            horizontal-stretch: 1;
+                            height: 32px;
+                            font-size: 11px;
+                            text: m;
+                            active: SettingsState.customizer-mode == m;
+                            clicked => { SettingsActions.set-customizer-mode(m); }
+                        }
+                    }
+
+                    // Preset Color Swatches Row
+                    HorizontalLayout {
+                        spacing: 5px;
+                        for col in [
+                            { hex: "#2f3822", c: #2f3822 },
+                            { hex: "#1b3629", c: #1b3629 },
+                            { hex: "#1c2838", c: #1c2838 },
+                            { hex: "#31233e", c: #31233e },
+                            { hex: "#442219", c: #442219 },
+                            { hex: "#421b22", c: #421b22 }
+                        ] : Rectangle {
+                            width: 28px;
+                            height: 28px;
+                            border-radius: 7px;
+                            background: col.c;
+                            border-width: SettingsState.customizer-color == col.hex ? 2px : 1px;
+                            border-color: SettingsState.customizer-color == col.hex ? #ffffff : #ffffff26;
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { SettingsActions.pick-swatch(col.hex); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 34px;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: gradient-input.has-focus ? Theme.accent-focus : #ffffff26;
+                    background: #090c11;
+                    gradient-input := TextInput {
+                        x: 9px;
+                        width: parent.width - 18px;
+                        text <=> SettingsState.customizer-gradient;
+                        color: #ffffff;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                        accessible-label: I18n.gradient-label;
+                        accepted => { SettingsActions.apply-customizer-gradient(self.text); }
+                    }
+                    if gradient-input.text == "" : Text {
+                        x: 9px;
+                        text: "#2f3822, #1c2838";
+                        color: #8791a2;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+                }
+                Rectangle {
+                    width: 28px;
+                    height: 34px;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: #ffffff26;
+                    background: SettingsState.customizer-zone == "background" ? Theme.wallpaper-tint-brush
+                        : SettingsState.customizer-zone == "catalog" ? Theme.catalog-card-brush : Theme.topbar-bg-brush;
+                }
+                ObsidianButton {
+                    height: 34px;
+                    text: I18n.apply-btn;
+                    clicked => { SettingsActions.apply-customizer-gradient(gradient-input.text); }
+                }
+            }
+            HorizontalLayout {
+                spacing: 12px;
+                IntensityKnob {
+                    label: I18n.intensity-color-label;
+                    minimum: 10;
+                    value <=> SettingsState.customizer-intensity;
+                    committed(value) => { SettingsActions.set-customizer-intensity(value); }
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    text: I18n.intensity-color-label + " " + SettingsState.customizer-intensity + "%";
+                    color: #cbd5e1;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+                IntensityKnob {
+                    label: I18n.intensity-pattern-label;
+                    value <=> SettingsState.customizer-pattern;
+                    committed(value) => { SettingsActions.set-customizer-pattern(value); }
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    text: I18n.intensity-pattern-label + " " + SettingsState.customizer-pattern + "%";
+                    color: #cbd5e1;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+            }
+
+            HorizontalLayout {
+                alignment: end;
+                ObsidianButton {
+                    width: 140px;
+                    primary: true;
+                    text: I18n.done-btn;
+                    clicked => { SettingsActions.close-customizer(); }
+                }
+            }
+        }
+    }
