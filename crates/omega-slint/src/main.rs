@@ -400,11 +400,13 @@ mod tests {
                             id: "all".into(),
                             name: "Все сборки".into(),
                             icon: "diamond_sword".into(),
+                            ..Default::default()
                         },
                         FolderEntry {
                             id: "survival".into(),
                             name: "Выживание".into(),
                             icon: "diamond_pickaxe".into(),
+                            ..Default::default()
                         },
                     ])));
                 save("verify_instances_folders.png");
