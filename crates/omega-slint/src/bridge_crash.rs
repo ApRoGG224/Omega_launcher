@@ -164,6 +164,9 @@ fn recover_fabric_failure(data_dir: &Path, id: &str) -> Option<CrashRun> {
     let evidence = tail
         .lines()
         .find(|line| crash_diagnosis::missing_fabric_api(line))?;
+    if omega_core::download::has_enabled_crash_dependency(&root, "fabric-api") {
+        return None;
+    }
     let mut log = CrashLog::default();
     log.push(evidence);
     Some(CrashRun {
