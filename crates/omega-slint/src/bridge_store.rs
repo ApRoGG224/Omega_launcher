@@ -118,27 +118,42 @@ fn record_and_equip_skin(
     model: &str,
     png_bytes: Vec<u8>,
 ) {
-    // Cache skin bytes locally so Offline / Restart persists seamlessly
-    let cache_dir = data_dir.join("skins_cache");
-    let _ = std::fs::create_dir_all(&cache_dir);
-    let safe_name: String = skin_name
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
-        .collect();
-    let saved_path = cache_dir.join(format!("{safe_name}.png"));
-    let _ = std::fs::write(&saved_path, &png_bytes);
-    let local_str = saved_path.to_string_lossy().to_string();
+    use sha2::{Digest, Sha256};
 
-    if let Ok(dyn_img) = image::load_from_memory(&png_bytes) {
-        let mut g = stage.lock().unwrap();
-        g.skin = dyn_img.to_rgba8();
-        g.is_alex = model == "slim";
+    let Ok(image) = image::load_from_memory_with_format(&png_bytes, image::ImageFormat::Png) else {
+        show_toast(ui, "Could not read the skin PNG.", true);
+        return;
+    };
+    if !matches!((image.width(), image.height()), (64, 32) | (64, 64)) {
+        show_toast(ui, "The skin PNG must be 64×32 or 64×64.", true);
+        return;
+    }
+    let cache_dir = data_dir.join("skins_cache");
+    let hash = Sha256::digest(&png_bytes);
+    let saved_path = cache_dir.join(format!("equipped-{hash:x}.png"));
+    let save = || -> std::io::Result<()> {
+        std::fs::create_dir_all(&cache_dir)?;
+        let mut temporary = tempfile::NamedTempFile::new_in(&cache_dir)?;
+        std::io::Write::write_all(&mut temporary, &png_bytes)?;
+        temporary.persist(&saved_path)?;
+        Ok(())
+    };
+    if let Err(error) = save() {
+        show_toast(ui, format!("Could not save the skin: {error}"), true);
+        return;
+    }
+    let local_str = saved_path.to_string_lossy().to_string();
+    {
+        let mut character = stage.lock().unwrap();
+        character.skin = image.to_rgba8();
+        character.is_alex = model == "slim";
     }
 
     let s = mutate_and_save_settings(data_dir, None, |cfg| {
         cfg.active_skin_name = skin_name.to_string();
         cfg.active_skin_url = local_str.clone();
         cfg.active_skin_model = model.to_string();
+        cfg.remember_active_skin();
     });
 
     if let Ok(conn) = omega_core::db::init_db(data_dir) {
@@ -157,9 +172,6 @@ fn record_and_equip_skin(
         let _ = save_recent_skins(&conn, &recents);
     }
 
-    if let Some(head) = extract_skin_head_avatar(&png_bytes) {
-        ui.global::<HudState>().set_active_skin_head(head);
-    }
     sync_hud_accounts_and_shortcuts(ui, data_dir, &s.active_instance_id, &s.active_account_name);
     refresh_recent_ui(ui, data_dir);
 
@@ -623,6 +635,7 @@ pub fn wire_store(
         *cell.borrow_mut() = Some(timer);
     });
 
+    let skin_selection = Arc::new(AtomicU64::new(0));
     let actions = ui.global::<StoreActions>();
 
     {
@@ -706,6 +719,7 @@ pub fn wire_store(
                 st_c.lock().unwrap().is_alex = model == "slim";
                 mutate_and_save_settings(&dir_c, None, |cfg| {
                     cfg.active_skin_model = model.to_string();
+                    cfg.remember_active_skin();
                 });
             }
         });
@@ -715,8 +729,10 @@ pub fn wire_store(
         let ui_w = ui.as_weak();
         let dir_c = data_dir.clone();
         let st_c = stage.clone();
+        let skin_selection = skin_selection.clone();
         actions.on_equip_inside_skin(move |idx| {
             let Some(w) = ui_w.upgrade() else { return };
+            let account = w.global::<HudState>().get_active_account();
             let st = w.global::<StoreState>();
             let Some(entry) = st.get_inside_skins().row_data(idx as usize) else { return };
             let skin_url = entry.skin_url.to_string();
@@ -726,10 +742,17 @@ pub fn wire_store(
             let dir_u = dir_c.clone();
             let st_u = st_c.clone();
 
+            let selection = skin_selection.clone();
+            let revision = selection.fetch_add(1, Ordering::Relaxed) + 1;
             tokio::spawn(async move {
                 let bytes = omega_core::skins::fetch_skin_bytes(&skin_url).await;
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(win) = ui_inner.upgrade() {
+                        if selection.load(Ordering::Relaxed) != revision
+                            || win.global::<HudState>().get_active_account() != account
+                        {
+                            return;
+                        }
                         match bytes {
                             Ok(b) => {
                                 record_and_equip_skin(
@@ -754,12 +777,16 @@ pub fn wire_store(
         let ui_w = ui.as_weak();
         let dir_c = data_dir.clone();
         let st_c = stage.clone();
+        let skin_selection = skin_selection.clone();
         actions.on_upload_custom_skin(move || {
             let Some(w) = ui_w.upgrade() else { return };
+            let account = w.global::<HudState>().get_active_account();
             let model = w.global::<StoreState>().get_skin_model().to_string();
             let ui_inner = w.as_weak();
             let dir_u = dir_c.clone();
             let st_u = st_c.clone();
+            let selection = skin_selection.clone();
+            let revision = selection.fetch_add(1, Ordering::Relaxed) + 1;
             tokio::spawn(async move {
                 let lang = active_lang(&dir_u);
                 let dlg_title = tr(
@@ -782,6 +809,11 @@ pub fn wire_store(
                         let path_s = path.to_string_lossy().to_string();
                         let _ = slint::invoke_from_event_loop(move || {
                             if let Some(win) = ui_inner.upgrade() {
+                                if selection.load(Ordering::Relaxed) != revision
+                                    || win.global::<HudState>().get_active_account() != account
+                                {
+                                    return;
+                                }
                                 record_and_equip_skin(&win, &dir_u, &st_u, &name, &path_s, &model, bytes);
                             }
                         });
@@ -804,8 +836,10 @@ pub fn wire_store(
         let ui_w = ui.as_weak();
         let dir_c = data_dir.clone();
         let st_c = stage.clone();
+        let skin_selection = skin_selection.clone();
         actions.on_equip_recent_skin(move |idx| {
             let Some(w) = ui_w.upgrade() else { return };
+            skin_selection.fetch_add(1, Ordering::Relaxed);
             let st = w.global::<StoreState>();
             let Some(item) = st.get_recent_skins().row_data(idx as usize) else { return };
             let bytes = resolve_skin_bytes(&item.skin_url);

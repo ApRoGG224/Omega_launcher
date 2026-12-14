@@ -165,6 +165,13 @@ pub struct RecentSkinItem {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EquippedSkin {
+    pub name: String,
+    pub path: String,
+    pub model: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LauncherSettings {
     pub lang: String, // "uk" | "ru" | "en"
@@ -188,6 +195,8 @@ pub struct LauncherSettings {
     pub active_skin_name: String,
     pub active_skin_url: String,
     pub active_skin_model: String,
+    #[serde(default)]
+    pub equipped_skins: std::collections::BTreeMap<String, EquippedSkin>,
     pub active_cape_url: Option<String>,
     pub crown_equipped: bool,
     pub topbar_layout: Vec<String>,
@@ -243,6 +252,7 @@ impl Default for LauncherSettings {
             active_skin_name: "ApRoGG".to_string(),
             active_skin_url: String::new(),
             active_skin_model: "default".to_string(),
+            equipped_skins: Default::default(),
             active_cape_url: None,
             crown_equipped: true,
             topbar_layout: DEFAULT_TOPBAR_LAYOUT.iter().map(|s| (*s).to_string()).collect(),
@@ -250,6 +260,38 @@ impl Default for LauncherSettings {
             bottombar_alignment: BottomBarAlignment::Center,
             button_shape_preset: ButtonShapePreset::Tactical,
             menus_customization: MenusCustomizationState::default(),
+        }
+    }
+}
+
+impl LauncherSettings {
+    pub fn remember_active_skin(&mut self) {
+        if !self.active_skin_url.is_empty() {
+            self.equipped_skins.insert(
+                self.active_account_name.to_lowercase(),
+                EquippedSkin {
+                    name: self.active_skin_name.clone(),
+                    path: self.active_skin_url.clone(),
+                    model: self.active_skin_model.clone(),
+                },
+            );
+        }
+    }
+
+    pub fn select_skin_account(&mut self, name: &str) {
+        if self.active_account_name.eq_ignore_ascii_case(name) {
+            return;
+        }
+        self.remember_active_skin();
+        self.active_account_name = name.to_owned();
+        if let Some(skin) = self.equipped_skins.get(&name.to_lowercase()) {
+            self.active_skin_name.clone_from(&skin.name);
+            self.active_skin_url.clone_from(&skin.path);
+            self.active_skin_model.clone_from(&skin.model);
+        } else {
+            self.active_skin_name = name.to_owned();
+            self.active_skin_url.clear();
+            self.active_skin_model = "default".into();
         }
     }
 }

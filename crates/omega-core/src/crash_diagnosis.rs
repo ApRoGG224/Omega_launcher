@@ -14,6 +14,7 @@ const MAX_LINES: usize = 100;
 pub struct CrashLog {
     lines: VecDeque<String>,
     bytes: usize,
+    fabric_evidence: Option<String>,
 }
 
 impl CrashLog {
@@ -26,6 +27,9 @@ impl CrashLog {
             return;
         }
         let line = &line[..end];
+        if self.fabric_evidence.is_none() && missing_fabric_api(line) {
+            self.fabric_evidence = Some(line.to_owned());
+        }
         if self.lines.back().is_some_and(|last| last == line) {
             return;
         }
@@ -39,9 +43,24 @@ impl CrashLog {
     }
 
     pub fn snapshot(&self) -> String {
-        self.lines
-            .iter()
-            .map(String::as_str)
+        let retained = self
+            .fabric_evidence
+            .as_deref()
+            .filter(|evidence| !self.lines.iter().any(|line| line == *evidence));
+        let mut lines = Vec::new();
+        let mut remaining = MAX_EVIDENCE_BYTES - retained.map_or(0, |line| line.len() + 1);
+        let limit = MAX_LINES - usize::from(retained.is_some());
+        for line in self.lines.iter().rev().take(limit) {
+            if line.len() + 1 > remaining {
+                break;
+            }
+            remaining -= line.len() + 1;
+            lines.push(line.as_str());
+        }
+        lines.reverse();
+        retained
+            .into_iter()
+            .chain(lines)
             .collect::<Vec<_>>()
             .join("\n")
     }
@@ -61,6 +80,46 @@ pub enum Finding {
 pub struct Diagnosis {
     pub finding: Finding,
     pub evidence: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct MissingDependency<'a> {
+    pub mod_name: &'a str,
+    pub mod_version: &'a str,
+    pub dependency: &'a str,
+    pub requirement: &'a str,
+}
+
+pub fn fabric_dependency(line: &str) -> Option<MissingDependency<'_>> {
+    let (_, details) = line.split_once("Mod '")?;
+    let (source, requirement) = details.split_once(" requires ")?;
+    let (name, identity) = source.rsplit_once("' (")?;
+    let (id, version) = identity.split_once(") ")?;
+    let (requirement, _) = requirement.split_once(", which is missing")?;
+    let (range, dependency) = requirement.trim().rsplit_once(' ')?;
+    let dependency = dependency.trim_matches('\'');
+    if name.is_empty()
+        || name.chars().any(char::is_control)
+        || version.contains(char::is_whitespace)
+        || !mod_id(id)
+        || !mod_id(dependency)
+    {
+        return None;
+    }
+    Some(MissingDependency {
+        mod_name: name,
+        mod_version: version,
+        dependency,
+        requirement: range.strip_suffix(" of").unwrap_or(range),
+    })
+}
+
+fn mod_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
 }
 
 pub fn missing_fabric_api(line: &str) -> bool {
@@ -89,7 +148,12 @@ pub fn diagnose(log: &str, report: &str) -> Diagnosis {
         } else {
             continue;
         };
-        if result.finding == Finding::Undetermined || result.finding == Finding::Mixin {
+        if result.finding == Finding::Undetermined
+            || result.finding == Finding::Mixin
+            || (result.finding == Finding::MissingDependency
+                && fabric_dependency(&result.evidence).is_none()
+                && fabric_dependency(line).is_some())
+        {
             let mut excerpt = CrashLog::default();
             excerpt.push(line);
             result = Diagnosis {
@@ -296,7 +360,12 @@ mod tests {
     fn recognizes_exact_fabric_api_requirement() {
         let log = "Mod 'Clay Soldiers Remoulded' (claysoldiers) 1.6.3 requires any version of fabric-api, which is missing!";
         assert!(missing_fabric_api(log));
-        assert_eq!(diagnose(log, "").finding, Finding::MissingDependency);
+        let diagnosis = diagnose(log, "Missing or unsupported mandatory dependencies");
+        assert_eq!(diagnosis.finding, Finding::MissingDependency);
+        let dependency = fabric_dependency(&diagnosis.evidence).unwrap();
+        assert_eq!(dependency.mod_name, "Clay Soldiers Remoulded");
+        assert_eq!(dependency.mod_version, "1.6.3");
+        assert_eq!(dependency.dependency, "fabric-api");
         assert!(!missing_fabric_api(
             "Requires any version of fabric-api-extra, which is missing!"
         ));
@@ -349,11 +418,14 @@ mod tests {
         let started = SystemTime::now();
         assert!(recent_report(dir.path(), started).is_empty());
         let mut log = CrashLog::default();
+        let early = "Mod 'Clay Soldiers' (claysoldiers) 1.6.3 requires any version of fabric-api, which is missing!";
+        log.push(early);
         log.push(&"я".repeat(4096));
         for i in 0..250 {
             log.push(&format!("{i} {}", "м".repeat(1024)));
         }
         assert!(log.snapshot().len() <= MAX_EVIDENCE_BYTES);
         assert!(log.snapshot().contains("249 "));
+        assert!(log.snapshot().contains(early));
     }
 }

@@ -1,5 +1,5 @@
 // Console Screen: Channel/Level Filters, Log Search, Line Numbers, Copy, Export, Open Logs, Kill Process.
-import { LineEdit, ScrollView } from "std-widgets.slint";
+import { ListView, ScrollView } from "std-widgets.slint";
 import { Theme, I18n, HudState } from "../globals.slint";
 import { ObsidianButton } from "../components.slint";
 
@@ -8,6 +8,21 @@ export struct ConsoleLogLine {
     level: string,   // "INFO" | "WARN" | "ERROR" | "AUTH"
     channel: string, // "GAME" | "LAUNCHER"
     message: string,
+}
+
+export global GeminiState {
+    in-out property <string> email;
+    in-out property <string> error;
+    in-out property <bool> busy;
+    in-out property <bool> session-only;
+    in-out property <bool> auto-send;
+}
+
+export global GeminiActions {
+    callback sign-in();
+    callback sign-up();
+    callback sign-out();
+    callback set-auto-send(bool);
 }
 
 export global ConsoleState {
@@ -28,6 +43,9 @@ export global ConsoleState {
     in-out property <bool> crash-busy;
     in-out property <bool> crash-fix-busy;
     in-out property <string> cloud-signals;
+    in-out property <bool> cloud-review;
+    in-out property <bool> evidence-open;
+    in-out property <int> crash-revision;
     in-out property <string> cloud-advice;
     in-out property <string> cloud-error;
     in-out property <bool> cloud-busy;
@@ -41,22 +59,70 @@ export global ConsoleActions {
     callback open-logs-folder();
     callback clear-logs();
     callback kill-game();
-    callback analyze-crash();
+    callback analyze-crash(bool);
     callback recover-crash();
     callback hide-crash();
     callback apply-crash-repair(bool);
     callback undo-crash-repair();
-    callback analyze-crash-in-cloud(string);
+    callback analyze-crash-in-cloud();
     callback cancel-crash-cloud();
+}
+
+export component GeminiAccountControls inherits VerticalLayout {
+    alignment: start;
+    spacing: 6px;
+
+    Text {
+        text: GeminiState.email != "" ? GeminiState.email : GeminiState.busy
+            ? I18n.localize("Завершіть вхід у браузері", "Завершите вход в браузере", "Complete sign-in in your browser")
+            : I18n.localize("Підключіть Google для Gemini", "Подключите Google для Gemini", "Connect Google for Gemini");
+        color: Theme.text-primary;
+        wrap: word-wrap;
+    }
+    if GeminiState.session-only : Text {
+        text: I18n.localize("Вхід діє до закриття лаунчера", "Вход действует до закрытия лаунчера", "Signed in for this session only");
+        color: Theme.text-muted;
+        wrap: word-wrap;
+    }
+    HorizontalLayout {
+        alignment: start;
+        spacing: 6px;
+        if GeminiState.email == "" && !GeminiState.busy : ObsidianButton {
+            primary: true;
+            keyboard: true;
+            text: I18n.localize("Увійти через Google", "Войти через Google", "Sign in with Google");
+            clicked => { GeminiActions.sign-in(); }
+        }
+        if GeminiState.email == "" && !GeminiState.busy : ObsidianButton {
+            keyboard: true;
+            text: I18n.localize("Створити акаунт", "Создать аккаунт", "Create account");
+            clicked => { GeminiActions.sign-up(); }
+        }
+        if GeminiState.email != "" || GeminiState.busy : ObsidianButton {
+            keyboard: true;
+            danger: true;
+            text: GeminiState.busy ? I18n.cancel : I18n.localize("Вийти", "Выйти", "Sign out");
+            clicked => { GeminiActions.sign-out(); }
+        }
+    }
+    if GeminiState.auto-send : ObsidianButton {
+        keyboard: true;
+        text: I18n.localize("Вимкнути автонадсилання", "Отключить автоотправку", "Disable automatic sending");
+        clicked => { GeminiActions.set-auto-send(false); }
+    }
+    if GeminiState.error != "" : Text {
+        text: GeminiState.error;
+        color: Theme.danger-text;
+        font-size: 12px;
+        wrap: word-wrap;
+    }
 }
 
 export component ConsoleScreenView inherits Rectangle {
     background: transparent;
-    property <bool> evidence-open: false;
     property <bool> undo-confirm: false;
-    property <bool> cloud-review: false;
-    property <string> crash-title: ConsoleState.crash-title;
-    changed crash-title => { root.evidence-open = false; root.undo-confirm = false; root.cloud-review = false; }
+    property <int> crash-revision: ConsoleState.crash-revision;
+    changed crash-revision => { root.undo-confirm = false; }
 
     VerticalLayout {
         spacing: 10px;
@@ -113,13 +179,15 @@ export component ConsoleScreenView inherits Rectangle {
         }
 
         if ConsoleState.crash-title != "" : Rectangle {
+            vertical-stretch: 0;
             background: Theme.panel-bg;
             border-width: 1px;
             border-color: Theme.panel-border;
             border-radius: Theme.button-radius;
             VerticalLayout {
                 padding: 12px;
-                spacing: 8px;
+                spacing: 6px;
+                alignment: start;
                 HorizontalLayout {
                     spacing: 8px;
                     Text {
@@ -132,91 +200,111 @@ export component ConsoleScreenView inherits Rectangle {
                         vertical-alignment: center;
                     }
                     ObsidianButton {
+                        primary: true;
+                        solid: true;
+                        keyboard: true;
                         text: ConsoleState.crash-busy ? I18n.localize("Аналіз…", "Анализ…", "Analyzing…")
                             : I18n.localize("Розібрати збій", "Разобрать сбой", "Diagnose crash");
-                        enabled: !ConsoleState.crash-busy && !ConsoleState.crash-fix-busy;
+                        enabled: !ConsoleState.crash-busy && !ConsoleState.cloud-busy && !ConsoleState.crash-fix-busy;
                         height: 32px;
-                        clicked => { ConsoleActions.analyze-crash(); }
+                        clicked => { ConsoleActions.analyze-crash(true); }
                     }
                     ObsidianButton {
-                        text: ConsoleState.crash-busy ? I18n.cancel : I18n.localize("Сховати", "Скрыть", "Hide");
+                        danger: true;
+                        solid: true;
+                        keyboard: true;
+                        text: ConsoleState.crash-busy || ConsoleState.cloud-busy ? I18n.cancel : I18n.localize("Сховати", "Скрыть", "Hide");
                         enabled: !ConsoleState.crash-fix-busy;
                         height: 32px;
-                        clicked => { ConsoleActions.hide-crash(); }
+                        clicked => {
+                            if (ConsoleState.cloud-busy) { ConsoleActions.cancel-crash-cloud(); }
+                            else { ConsoleActions.hide-crash(); }
+                        }
                     }
                 }
                 if ConsoleState.crash-diagnosis != "" : Text {
                     text: I18n.localize("Локальний аналіз", "Локальный анализ", "Local diagnosis") + " · " + ConsoleState.crash-diagnosis;
-                    color: Theme.text-primary;
+                    color: Theme.danger-text;
                     font-family: Theme.font-ui;
                     font-size: 13px;
+                    font-weight: 700;
+                    vertical-stretch: 0;
                     wrap: word-wrap;
                 }
                 if ConsoleState.crash-evidence != "" : HorizontalLayout {
                     alignment: start;
                     ObsidianButton {
-                        text: root.evidence-open ? I18n.localize("Сховати фрагмент", "Скрыть фрагмент", "Hide log excerpt")
+                        text: ConsoleState.evidence-open ? I18n.localize("Сховати фрагмент", "Скрыть фрагмент", "Hide log excerpt")
                             : I18n.localize("Показати фрагмент", "Показать фрагмент", "Show log excerpt");
                         height: 28px;
-                        clicked => { root.evidence-open = !root.evidence-open; }
+                        clicked => { ConsoleState.evidence-open = !ConsoleState.evidence-open; }
                     }
                 }
-                if root.evidence-open && ConsoleState.crash-evidence != "" : ScrollView {
-                    height: 56px;
-                    Text {
-                        width: parent.width;
+                if ConsoleState.evidence-open && ConsoleState.crash-evidence != "" : ScrollView {
+                    height: min(120px, excerpt.preferred-height + 8px);
+                    vertical-stretch: 0;
+                    horizontal-scrollbar-policy: always-off;
+                    content-height: excerpt.preferred-height + 8px;
+                    excerpt := Text {
+                        x: 4px;
+                        y: 4px;
+                        height: self.preferred-height;
+                        width: parent.width - 22px;
                         text: ConsoleState.crash-evidence;
                         color: Theme.text-muted;
                         font-size: 11px;
                         wrap: char-wrap;
                     }
                 }
-                if ConsoleState.cloud-signals != "" && !root.cloud-review && ConsoleState.cloud-advice == "" : HorizontalLayout {
+                if ConsoleState.cloud-review : VerticalLayout {
                     alignment: start;
-                    ObsidianButton {
-                        height: 28px;
-                        text: I18n.localize("Запитати Gemini", "Спросить Gemini", "Ask Gemini");
-                        clicked => { root.cloud-review = true; }
-                    }
-                }
-                if root.cloud-review && ConsoleState.cloud-signals != "" && ConsoleState.cloud-advice == "" : VerticalLayout {
                     spacing: 6px;
                     Text {
-                        text: I18n.localize("Google Gemini отримає лише ці ознаки збою. Використайте ключ проєкту без білінгу.",
-                            "Google Gemini получит только эти признаки сбоя. Используйте ключ проекта без биллинга.",
-                            "Google Gemini will receive only these crash markers. Use a key from a project with billing disabled.");
+                        text: I18n.localize("Локальних правил недостатньо. Gemini отримає лише ці ознаки збою.",
+                            "Локальных правил недостаточно. Gemini получит только эти признаки сбоя.",
+                            "The local rules could not resolve this crash. Gemini will receive only these markers.");
                         wrap: word-wrap;
                         color: Theme.text-muted;
                         font-size: 12px;
                     }
-                    ScrollView {
-                        height: 68px;
-                        Text {
-                            width: parent.width;
-                            text: ConsoleState.cloud-signals;
-                            color: Theme.text-primary;
-                            font-size: 11px;
-                            wrap: word-wrap;
+                    Text {
+                        text: ConsoleState.cloud-signals;
+                        wrap: word-wrap;
+                        color: Theme.text-primary;
+                        font-size: 11px;
+                    }
+                    if GeminiState.email == "" : GeminiAccountControls {}
+                    if GeminiState.email != "" && !GeminiState.auto-send && !ConsoleState.cloud-busy : Text {
+                        text: I18n.localize("Запам’ятайте вибір, щоб Gemini продовжував наступний ручний аналіз за потреби.",
+                            "Запомните выбор, чтобы Gemini при необходимости продолжал следующий ручной разбор.",
+                            "Remember this choice to let Gemini continue future manual analyses when needed.");
+                        color: Theme.text-muted;
+                        font-size: 11px;
+                        wrap: word-wrap;
+                    }
+                    if GeminiState.email != "" && !GeminiState.auto-send && !ConsoleState.cloud-busy : ObsidianButton {
+                        height: 28px;
+                        keyboard: true;
+                        text: I18n.localize("Надіслати й запам’ятати вибір", "Отправить и запомнить выбор", "Send and remember choice");
+                        clicked => {
+                            GeminiActions.set-auto-send(true);
+                            ConsoleActions.analyze-crash-in-cloud();
                         }
                     }
-                    HorizontalLayout {
+                    if GeminiState.email != "" : HorizontalLayout {
+                        alignment: start;
                         spacing: 6px;
-                        cloud-key := LineEdit {
-                            input-type: password;
-                            placeholder-text: I18n.localize("Ключ Gemini на один запит", "Ключ Gemini на один запрос", "Gemini key for this request");
-                            enabled: !ConsoleState.cloud-busy;
-                        }
                         ObsidianButton {
                             text: I18n.cancel;
-                            clicked => { ConsoleActions.cancel-crash-cloud(); root.cloud-review = false; }
+                            keyboard: true;
+                            clicked => { ConsoleActions.cancel-crash-cloud(); }
                         }
                         ObsidianButton {
-                            text: ConsoleState.cloud-busy ? "Gemini…" : I18n.localize("Надіслати", "Отправить", "Send");
-                            enabled: !ConsoleState.cloud-busy && cloud-key.text != "";
-                            clicked => {
-                                ConsoleActions.analyze-crash-in-cloud(cloud-key.text);
-                                cloud-key.text = "";
-                            }
+                            primary: true;
+                            keyboard: true;
+                            text: ConsoleState.cloud-busy ? "Gemini…" : I18n.localize("Надіслати Gemini", "Отправить Gemini", "Send to Gemini");
+                            enabled: !ConsoleState.cloud-busy && !GeminiState.busy;
+                            clicked => { ConsoleActions.analyze-crash-in-cloud(); }
                         }
                     }
                 }
@@ -227,9 +315,12 @@ export component ConsoleScreenView inherits Rectangle {
                     wrap: word-wrap;
                 }
                 if ConsoleState.cloud-advice != "" : ScrollView {
-                    height: 85px;
-                    Text {
-                        width: parent.width;
+                    height: min(100px, advice.preferred-height + 6px);
+                    horizontal-scrollbar-policy: always-off;
+                    content-height: advice.preferred-height + 6px;
+                    advice := Text {
+                        width: parent.width - 16px;
+                        height: self.preferred-height;
                         text: "Gemini · " + ConsoleState.cloud-advice;
                         color: Theme.text-primary;
                         font-size: 12px;
@@ -348,39 +439,45 @@ export component ConsoleScreenView inherits Rectangle {
             border-color: #ffffff1a;
 
             if !HudState.game-running && !HudState.game-launching : HorizontalLayout {
-            alignment: end;
-            spacing: 8px;
-            if root.undo-confirm : Text {
-                text: ConsoleState.crash-title != ""
-                    ? I18n.localize("Відновити RAM збірки зі збою?", "Восстановить RAM упавшей сборки?", "Restore RAM for the crashed instance?")
-                    : I18n.localize("Відновити RAM вибраної збірки?", "Восстановить RAM выбранной сборки?", "Restore RAM for the selected instance?");
-                color: Theme.text-muted;
-                vertical-alignment: center;
-                font-size: 12px;
-            }
-            if root.undo-confirm : ObsidianButton {
-                height: 28px;
-                text: I18n.cancel;
-                clicked => { root.undo-confirm = false; }
-            }
-            ObsidianButton {
-                height: 28px;
-                enabled: !ConsoleState.crash-fix-busy;
-                text: root.undo-confirm ? I18n.localize("Відновити", "Восстановить", "Restore")
-                    : I18n.localize("Відкотити зміну RAM", "Откатить изменение RAM", "Undo RAM repair");
-                clicked => {
-                    if (root.undo-confirm) { ConsoleActions.undo-crash-repair(); root.undo-confirm = false; }
-                    else { root.undo-confirm = true; }
+                alignment: end;
+                spacing: 8px;
+                if root.undo-confirm : Text {
+                    text: ConsoleState.crash-title != ""
+                        ? I18n.localize("Скасувати останнє виправлення збірки зі збоєм?", "Отменить последнее исправление упавшей сборки?", "Undo the last repair for the crashed instance?")
+                        : I18n.localize("Скасувати виправлення вибраної збірки?", "Отменить исправление выбранной сборки?", "Undo repair for the selected instance?");
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
+                    font-size: 12px;
+                }
+                if root.undo-confirm : ObsidianButton {
+                    height: 28px;
+                    text: I18n.cancel;
+                    clicked => { root.undo-confirm = false; }
+                }
+                ObsidianButton {
+                    height: 28px;
+                    enabled: !ConsoleState.crash-fix-busy;
+                    text: root.undo-confirm ? I18n.localize("Відновити", "Восстановить", "Restore")
+                        : I18n.localize("Скасувати виправлення", "Отменить исправление", "Undo repair");
+                    clicked => {
+                        if (root.undo-confirm) { ConsoleActions.undo-crash-repair(); root.undo-confirm = false; }
+                        else { root.undo-confirm = true; }
+                    }
                 }
             }
-        }
 
-        ScrollView {
-                VerticalLayout {
-                    padding: 12px;
-                    spacing: 3px;
+            ListView {
+                x: 12px;
+                y: !HudState.game-running && !HudState.game-launching ? 34px : 8px;
+                width: parent.width - 24px;
+                height: max(1px, parent.height - self.y - 8px);
+                horizontal-scrollbar-policy: always-off;
 
-                    for row in ConsoleState.visible-lines : HorizontalLayout {
+                for row in ConsoleState.visible-lines : Rectangle {
+                    height: row-layout.preferred-height + 3px;
+                    row-layout := HorizontalLayout {
+                        width: parent.width - 14px;
+                        height: self.preferred-height;
                         spacing: 8px;
                         if ConsoleState.show-line-numbers : Text {
                             width: 36px;

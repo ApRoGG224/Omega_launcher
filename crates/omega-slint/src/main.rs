@@ -2,6 +2,7 @@
 
 mod bridge_catalog;
 mod bridge_crash;
+mod gemini_account;
 mod bridge_instances;
 mod bridge_launch;
 mod bridge_settings;
@@ -201,13 +202,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _ = slint::set_xdg_app_id("omega-launcher");
     let settings_init = state::load_or_init_settings(&data_dir);
 
-    let init_skin_bytes = state::resolve_skin_bytes(
-        if settings_init.active_skin_url.is_empty() {
-            &settings_init.active_skin_name
-        } else {
-            &settings_init.active_skin_url
-        },
-    );
+    let init_skin_bytes = state::active_skin_bytes(&data_dir, &settings_init);
     let default_skin: RgbaImage = image::load_from_memory(&init_skin_bytes)
         .map(|img| img.to_rgba8())
         .unwrap_or_else(|_| RgbaImage::new(64, 64));
@@ -251,7 +246,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let dir_u = dir_ipc.clone();
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(win) = ui_w.upgrade() {
-                            let _ = win.window().show();
+                            let _ = window_geometry::show_after_game(win.window());
                             if let Some(link) = cmd.strip_prefix("IMPORT:") {
                                 open_template_import(&win, link.to_owned());
                             } else if let Some(inst_id) = cmd.strip_prefix("LAUNCH:") {
@@ -278,7 +273,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let geometry = window_geometry::WindowGeometry::load(&data_dir);
     if let Some(geometry) = geometry { geometry.apply(ui.window()); }
     ui.show()?;
-    if let Some(geometry) = geometry { geometry.restore_in_niri(); }
+    if let Some(geometry) = geometry {
+        geometry.apply_mode(ui.window());
+        geometry.restore_in_niri();
+    }
     if let Some(link) = template_link {
         open_template_import(&ui, link);
     } else if launch_target.is_some() {
@@ -432,6 +430,52 @@ mod tests {
                 // 4) Store search bar below the tabs
                 w.set_active_screen("store".into());
                 save("verify_store_search.png");
+
+                w.set_active_screen("console".into());
+                let console = w.global::<ConsoleState>();
+                console.set_crash_title("Instance crashed · Minecraft 26.4 (Fabric)".into());
+                console.set_crash_diagnosis("Clay Soldiers Remoulded 1.6.3 requires Fabric API. The dependency is missing.".into());
+                console.set_crash_evidence("Mod 'Clay Soldiers Remoulded' (claysoldiers) 1.6.3 requires any version of fabric-api, which is missing!".into());
+                console.set_crash_repair("Install compatible Fabric API".into());
+                console.set_visible_lines(slint::ModelRc::new(slint::VecModel::from(
+                    (1..=1500).map(|line_num| ConsoleLogLine {
+                        line_num,
+                        level: "ERROR".into(),
+                        channel: "GAME".into(),
+                        message: format!("Log line {line_num}").into(),
+                    }).collect::<Vec<_>>(),
+                )));
+                save("verify_crash_collapsed.png");
+                console.set_evidence_open(true);
+                save("verify_crash_expanded.png");
+                #[cfg(target_os = "linux")]
+                let memory_sample = |phase: &str| {
+                    if let Ok(stats) = std::fs::read_to_string("/proc/self/smaps_rollup") {
+                        for line in stats.lines().filter(|line| line.starts_with("Rss:") || line.starts_with("Pss:")) {
+                            println!("console {phase} {line}");
+                        }
+                    }
+                };
+                #[cfg(target_os = "linux")]
+                memory_sample("before_scroll");
+                for cycle in 1..=10 {
+                    for delta_y in [-900.0, 900.0] {
+                        w.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+                            position: slint::LogicalPosition::new(380.0, 455.0),
+                            delta_x: 0.0,
+                            delta_y,
+                        });
+                        let image = w.window().take_snapshot().expect("render scrolled journal");
+                        assert!(image.width() > 0);
+                    }
+                    #[cfg(target_os = "linux")]
+                    if cycle == 3 || cycle == 10 {
+                        memory_sample(cycle.to_string().as_str());
+                    }
+                    #[cfg(not(target_os = "linux"))]
+                    let _ = cycle;
+                }
+
 
                 // 3) Home screen + Account dropdown open
                 w.set_active_screen("home".into());

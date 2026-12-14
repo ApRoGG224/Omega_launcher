@@ -3,7 +3,9 @@
 use omega_core::customization::LaunchWindowMode;
 use omega_core::i18n::{tr, Lang};
 use omega_core::launch::{launch_game, run_post_exit_command, LaunchOptions};
-use slint::{ComponentHandle, ModelRc, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, VecModel};
+use std::collections::VecDeque;
+use std::io::BufRead;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::rc::Rc;
@@ -19,23 +21,56 @@ use crate::state::{
 };
 use crate::{ConsoleActions, ConsoleLogLine, ConsoleState, HudActions, HudState, MainWindow};
 
+const MAX_LOG_LINE_BYTES: usize = 16 * 1024;
+const MAX_LOG_BYTES: usize = 2 * 1024 * 1024;
+const MAX_LOG_ROWS: usize = 1500;
+
+#[derive(Default)]
+struct LogHistory {
+    rows: VecDeque<ConsoleLogLine>,
+    bytes: usize,
+    next_number: i32,
+}
+
 pub struct ConsoleStore {
-    pub lines: StdMutex<Vec<ConsoleLogLine>>,
+    history: StdMutex<LogHistory>,
+    refresh_pending: AtomicBool,
 }
 
 impl ConsoleStore {
     pub fn new() -> Arc<Self> {
-        Arc::new(Self {
-            lines: StdMutex::new(vec![ConsoleLogLine {
-                line_num: 1,
-                level: "INFO".into(),
-                channel: "LAUNCHER".into(),
-                message: "[launcher/INFO] Omega Launcher Native Slint Engine ready.".into(),
-            }]),
-        })
+        let store = Arc::new(Self {
+            history: StdMutex::new(LogHistory::default()),
+            refresh_pending: AtomicBool::new(false),
+        });
+        store.append("[launcher/INFO] Omega Launcher Native Slint Engine ready.");
+        store
     }
 
     pub fn push(&self, ui: &MainWindow, raw: &str) {
+        self.append(raw);
+        self.apply_filter_to_ui(ui);
+    }
+
+    fn enqueue(self: &Arc<Self>, ui: &slint::Weak<MainWindow>, raw: &str) {
+        self.append(raw);
+        if self.refresh_pending.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let store = self.clone();
+        let ui = ui.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            let _ = slint::invoke_from_event_loop(move || {
+                store.refresh_pending.store(false, Ordering::Release);
+                if let Some(win) = ui.upgrade() {
+                    store.apply_filter_to_ui(&win);
+                }
+            });
+        });
+    }
+
+    fn append(&self, raw: &str) {
         let level = if raw.contains("ERROR") || raw.contains("FATAL") || raw.contains("Exception") {
             "ERROR"
         } else if raw.contains("WARN") {
@@ -55,31 +90,56 @@ impl ConsoleStore {
             "GAME"
         };
 
-        let mut guard = self.lines.lock().unwrap();
-        let num = guard.len() as i32 + 1;
-        guard.push(ConsoleLogLine {
-            line_num: num,
+        let mut end = raw.len().min(MAX_LOG_LINE_BYTES);
+        while !raw.is_char_boundary(end) {
+            end -= 1;
+        }
+        let message = if end < raw.len() {
+            format!("{} …", &raw[..end]).into()
+        } else {
+            raw.into()
+        };
+        let mut history = self.history.lock().unwrap();
+        history.next_number += 1;
+        let line_num = history.next_number;
+        let row = ConsoleLogLine {
+            line_num,
             level: level.into(),
             channel: channel.into(),
-            message: raw.into(),
-        });
-        if guard.len() > 1500 {
-            let excess = guard.len() - 1200;
-            guard.drain(0..excess);
+            message,
+        };
+        history.bytes += row.message.len();
+        history.rows.push_back(row);
+        while history.rows.len() > MAX_LOG_ROWS || history.bytes > MAX_LOG_BYTES {
+            if let Some(row) = history.rows.pop_front() {
+                history.bytes -= row.message.len();
+            }
         }
-        drop(guard);
-        self.apply_filter_to_ui(ui);
+    }
+
+    fn clear(&self) {
+        let mut history = self.history.lock().unwrap();
+        history.rows.clear();
+        history.bytes = 0;
+    }
+
+    fn text(&self) -> String {
+        let rows = self.history.lock().unwrap().rows.clone();
+        rows.iter()
+            .map(|row| row.message.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     pub fn apply_filter_to_ui(&self, ui: &MainWindow) {
         let cs = ui.global::<ConsoleState>();
         let filter = cs.get_active_filter().to_string();
         let search = cs.get_search_query().trim().to_lowercase();
-        let guard = self.lines.lock().unwrap();
+        let rows = self.history.lock().unwrap().rows.clone();
 
         let mut warn_c = 0i32;
         let mut err_c = 0i32;
-        let filtered: Vec<ConsoleLogLine> = guard
+        let filtered: Vec<ConsoleLogLine> = rows
             .iter()
             .filter(|row| {
                 if row.level == "WARN" {
@@ -101,11 +161,64 @@ impl ConsoleStore {
             .cloned()
             .collect();
 
-        cs.set_total_count(guard.len() as i32);
+        cs.set_total_count(rows.len() as i32);
         cs.set_warn_count(warn_c);
         cs.set_error_count(err_c);
+        let current = cs.get_visible_lines();
+        if let Some(model) = current.as_any().downcast_ref::<VecModel<ConsoleLogLine>>() {
+            let first = filtered.first().map(|row| row.line_num);
+            while model
+                .row_data(0)
+                .is_some_and(|row| Some(row.line_num) < first)
+            {
+                model.remove(0);
+            }
+            let overlap = model.row_count().min(filtered.len());
+            if overlap == model.row_count()
+                && (0..overlap).all(|index| {
+                    model
+                        .row_data(index)
+                        .is_some_and(|row| row.line_num == filtered[index].line_num)
+                })
+            {
+                for row in filtered.into_iter().skip(overlap) {
+                    model.push(row);
+                }
+                return;
+            }
+        }
         cs.set_visible_lines(ModelRc::new(VecModel::from(filtered)));
     }
+}
+
+fn read_log_line(reader: &mut impl BufRead) -> std::io::Result<Option<String>> {
+    let mut bytes = Vec::new();
+    let mut truncated = false;
+    loop {
+        let buffer = reader.fill_buf()?;
+        if buffer.is_empty() {
+            if bytes.is_empty() {
+                return Ok(None);
+            }
+            break;
+        }
+        let newline = buffer.iter().position(|&byte| byte == b'\n');
+        let length = newline.unwrap_or(buffer.len());
+        let copy = length.min(MAX_LOG_LINE_BYTES - bytes.len());
+        bytes.extend_from_slice(&buffer[..copy]);
+        truncated |= copy < length;
+        reader.consume(length + usize::from(newline.is_some()));
+        if newline.is_some() {
+            break;
+        }
+    }
+    let mut line = String::from_utf8_lossy(&bytes)
+        .trim_end_matches('\r')
+        .to_owned();
+    if truncated {
+        line.push_str(" …");
+    }
+    Ok(Some(line))
 }
 
 fn wait_for_game(
@@ -148,10 +261,10 @@ fn capture_game_line(
     let _ = slint::invoke_from_event_loop(move || {
         let Some(win) = ui.upgrade() else { return };
         // Fabric may keep the JVM alive until its error dialog is dismissed.
-        let _ = win.window().show();
+        let _ = crate::window_geometry::show_after_game(win.window());
         win.global::<HudActions>().invoke_navigate("console".into());
         panel.show(&win, run, "Fabric", lang);
-        win.global::<ConsoleActions>().invoke_analyze_crash();
+        win.global::<ConsoleActions>().invoke_analyze_crash(false);
     });
 }
 
@@ -183,10 +296,15 @@ pub fn wire_launch_and_console(
     {
         let ui_w = ui.as_weak();
         let con_c = console.clone();
+        let debounce = slint::Timer::default();
         c_acts.on_set_search(move |_| {
-            if let Some(w) = ui_w.upgrade() {
-                con_c.apply_filter_to_ui(&w);
-            }
+            let ui = ui_w.clone();
+            let console = con_c.clone();
+            debounce.start(slint::TimerMode::SingleShot, Duration::from_millis(150), move || {
+                if let Some(win) = ui.upgrade() {
+                    console.apply_filter_to_ui(&win);
+                }
+            });
         });
     }
     {
@@ -194,7 +312,7 @@ pub fn wire_launch_and_console(
         let con_c = console.clone();
         c_acts.on_clear_logs(move || {
             if let Some(w) = ui_w.upgrade() {
-                con_c.lines.lock().unwrap().clear();
+                con_c.clear();
                 con_c.apply_filter_to_ui(&w);
             }
         });
@@ -204,14 +322,7 @@ pub fn wire_launch_and_console(
         let con_c = console.clone();
         let dir_c = data_dir.clone();
         c_acts.on_copy_logs(move || {
-            let text: String = con_c
-                .lines
-                .lock()
-                .unwrap()
-                .iter()
-                .map(|r| r.message.as_str())
-                .collect::<Vec<_>>()
-                .join("\n");
+            let text: String = con_c.text();
             if let Some(w) = ui_w.upgrade() {
                 if copy_to_clipboard(&text) {
                     let lang = active_lang(&dir_c);
@@ -229,14 +340,7 @@ pub fn wire_launch_and_console(
         let con_c = console.clone();
         let dir_c = data_dir.clone();
         c_acts.on_export_logs(move || {
-            let text: String = con_c
-                .lines
-                .lock()
-                .unwrap()
-                .iter()
-                .map(|r| r.message.as_str())
-                .collect::<Vec<_>>()
-                .join("\n");
+            let text: String = con_c.text();
             let ui_inner = ui_w.clone();
             let dir_u = dir_c.clone();
             tokio::spawn(async move {
@@ -356,14 +460,7 @@ pub fn wire_launch_and_console(
             let ui_log = ui_async.clone();
             let con_log = con_u.clone();
             let log_cb = move |line: &str| {
-                let line = line.to_string();
-                let ui_i = ui_log.clone();
-                let con_i = con_log.clone();
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(win) = ui_i.upgrade() {
-                        con_i.push(&win, &line);
-                    }
-                });
+                con_log.enqueue(&ui_log, line);
             };
 
             // Refresh Microsoft token silently if active account is Microsoft
@@ -459,10 +556,10 @@ pub fn wire_launch_and_console(
                                 let hud = win.global::<HudState>();
                                 hud.set_bg_image(slint::Image::default());
                                 hud.set_stage_char_image(slint::Image::default());
-                                if close_after_play {
-                                    crate::window_geometry::WindowGeometry::save(win.window(), &dir_run);
-                                }
-                                let _ = win.window().hide();
+                                let _ = crate::window_geometry::hide_for_game(
+                                    win.window(),
+                                    close_after_play.then_some(dir_run.as_path()),
+                                );
                             }
                         }
                     });
@@ -499,18 +596,13 @@ pub fn wire_launch_and_console(
                         let captured = crash_run.clone();
                         let done = pipe_done.clone();
                         let panel = crash.clone();
+                        let runtime = tokio::runtime::Handle::current();
                         std::thread::spawn(move || {
-                            use std::io::BufRead;
-                            let reader = std::io::BufReader::new(stdout);
-                            for line in reader.lines().map_while(Result::ok) {
+                            let _runtime = runtime.enter();
+                            let mut reader = std::io::BufReader::new(stdout);
+                            while let Ok(Some(line)) = read_log_line(&mut reader) {
                                 capture_game_line(&captured, &panel, &ui_o, lang, &line);
-                                let ui_l = ui_o.clone();
-                                let con_l = con_o.clone();
-                                let _ = slint::invoke_from_event_loop(move || {
-                                    if let Some(win) = ui_l.upgrade() {
-                                        con_l.push(&win, &line);
-                                    }
-                                });
+                                con_o.enqueue(&ui_o, &line);
                             }
                             let _ = done.send(());
                         });
@@ -521,19 +613,14 @@ pub fn wire_launch_and_console(
                         let captured = crash_run.clone();
                         let done = pipe_done.clone();
                         let panel = crash.clone();
+                        let runtime = tokio::runtime::Handle::current();
                         std::thread::spawn(move || {
-                            use std::io::BufRead;
-                            let reader = std::io::BufReader::new(stderr);
-                            for line in reader.lines().map_while(Result::ok) {
+                            let _runtime = runtime.enter();
+                            let mut reader = std::io::BufReader::new(stderr);
+                            while let Ok(Some(line)) = read_log_line(&mut reader) {
                                 capture_game_line(&captured, &panel, &ui_e, lang, &line);
                                 let tagged = format!("[stderr/WARN] {line}");
-                                let ui_l = ui_e.clone();
-                                let con_l = con_e.clone();
-                                let _ = slint::invoke_from_event_loop(move || {
-                                    if let Some(win) = ui_l.upgrade() {
-                                        con_l.push(&win, &tagged);
-                                    }
-                                });
+                                con_e.enqueue(&ui_e, &tagged);
                             }
                             let _ = done.send(());
                         });
@@ -597,13 +684,13 @@ pub fn wire_launch_and_console(
                                 crash.show(&win, crash_run, &status, lang);
                                 if open_console {
                                     win.global::<HudActions>().invoke_navigate("console".into());
-                                    win.global::<ConsoleActions>().invoke_analyze_crash();
+                                    win.global::<ConsoleActions>().invoke_analyze_crash(false);
                                 } else {
                                     show_toast(&win, tr(lang, "Збій гри. Відкрийте консоль.", "Сбой игры. Откройте консоль.", "Game crashed. Open Console."), true);
                                 }
                             }
                             if hide_win {
-                                let _ = win.window().show();
+                                let _ = crate::window_geometry::show_after_game(win.window());
                                 let ui_bg = win.as_weak();
                                 let bg_dir = dir_u.clone();
                                 let request = crate::wallpapers::next_request();
@@ -659,6 +746,18 @@ pub fn wire_launch_and_console(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oversized_jvm_line_keeps_the_following_error() {
+        let mut bytes = vec![b'x'; MAX_LOG_LINE_BYTES * 4];
+        bytes.extend_from_slice(b"\nnext error\n");
+        let mut input = std::io::Cursor::new(bytes);
+        let first = read_log_line(&mut input).unwrap().unwrap();
+        assert!(first.ends_with(" …"));
+        assert!(first.len() <= MAX_LOG_LINE_BYTES + " …".len());
+        assert_eq!(read_log_line(&mut input).unwrap().as_deref(), Some("next error"));
+        assert!(read_log_line(&mut input).unwrap().is_none());
+    }
 
     #[test]
     fn nonzero_exit_is_distinct_from_manual_stop() {

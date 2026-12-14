@@ -21,6 +21,8 @@ struct ModrinthFile {
     url: String,
     filename: String,
     primary: Option<bool>,
+    #[serde(default)]
+    hashes: std::collections::HashMap<String, String>,
 }
 
 #[derive(serde::Deserialize, Clone)]
@@ -60,6 +62,250 @@ fn pick_file(version: &ModrinthVersion) -> Option<ModrinthFile> {
 
 async fn fetch_versions(client: &reqwest::Client, project_id: &str) -> Result<Vec<ModrinthVersion>, String> {
     get_json(client, &format!("https://api.modrinth.com/v2/project/{project_id}/version")).await
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub struct CrashDependency {
+    mod_id: String,
+    version_id: String,
+    pub filename: String,
+    sha512: String,
+    #[serde(skip)]
+    url: String,
+}
+
+pub async fn resolve_crash_dependency(
+    id: &str,
+    mc_version: &str,
+) -> Result<CrashDependency, String> {
+    let slug = match id {
+        "fabric-api" | "architectury" | "modmenu" => id,
+        "cloth-config" => "cloth-config",
+        _ => return Err("The dependency has no verified catalog mapping.".into()),
+    };
+    let client = repair_client()?;
+    let versions = fetch_versions(&client, slug).await?;
+    let version = versions
+        .iter()
+        .find(|version| {
+            version
+                .game_versions
+                .iter()
+                .any(|entry| entry == mc_version)
+                && version.loaders.iter().any(|loader| loader == "fabric")
+                && !version
+                    .dependencies
+                    .iter()
+                    .any(|dep| dep.dependency_type.as_deref() == Some("required"))
+        })
+        .ok_or("No compatible standalone release was found.")?;
+    let file = pick_file(version).ok_or("The release has no JAR.")?;
+    let sha512 = file
+        .hashes
+        .get("sha512")
+        .filter(|hash| hash.len() == 128 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .ok_or("The release has no SHA-512 checksum.")?;
+    checked_jar_name(&file.filename)?;
+    Ok(CrashDependency {
+        mod_id: id.into(),
+        version_id: version.id.clone(),
+        filename: file.filename,
+        sha512: sha512.to_ascii_lowercase(),
+        url: file.url,
+    })
+}
+
+fn repair_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .user_agent("OmegaLauncher/crash-repair")
+        .timeout(std::time::Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|error| error.to_string())
+}
+
+fn checked_jar_name(name: &str) -> Result<(), String> {
+    crate::validate::validate_instance_id(name)?;
+    if !name.ends_with(".jar") || name.contains(':') {
+        return Err("Invalid repair JAR filename.".into());
+    }
+    Ok(())
+}
+
+fn repair_paths(root: &Path) -> Result<(std::path::PathBuf, std::path::PathBuf), String> {
+    let game = root.join("minecraft");
+    let mods = game.join("mods");
+    let backup = root.join(".omega_backups");
+    if !game
+        .symlink_metadata()
+        .is_ok_and(|metadata| metadata.is_dir())
+    {
+        return Err("Invalid Minecraft directory.".into());
+    }
+    for directory in [&mods, &backup] {
+        match std::fs::create_dir(directory) {
+            Ok(()) => {}
+            Err(error)
+                if error.kind() == std::io::ErrorKind::AlreadyExists
+                    && directory
+                        .symlink_metadata()
+                        .is_ok_and(|metadata| metadata.is_dir()) => {}
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Ok((mods, backup.join("crash-dependency.json")))
+}
+
+const MAX_REPAIR_JAR_BYTES: usize = 32 * 1024 * 1024;
+
+pub async fn download_repair_jar(plan: &CrashDependency) -> Result<Vec<u8>, String> {
+    let url = reqwest::Url::parse(&plan.url).map_err(|_| "Invalid Modrinth file URL.")?;
+    if url.scheme() != "https" || url.host_str() != Some("cdn.modrinth.com") {
+        return Err("The release file is outside the Modrinth CDN.".into());
+    }
+    let mut response = repair_client()?
+        .get(url)
+        .send()
+        .await
+        .and_then(|response| response.error_for_status())
+        .map_err(|error| error.to_string())?;
+    if !response.status().is_success() {
+        return Err("The Modrinth file could not be downloaded directly.".into());
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
+        if bytes.len().saturating_add(chunk.len()) > MAX_REPAIR_JAR_BYTES {
+            return Err("The dependency JAR exceeds the repair size limit.".into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+fn jar_declares_mod(file: impl std::io::Read + std::io::Seek, id: &str) -> bool {
+    use std::io::Read;
+    let Ok(mut archive) = zip::ZipArchive::new(file) else { return false };
+    let Ok(manifest) = archive.by_name("fabric.mod.json") else { return false };
+    let Ok(value) = serde_json::from_reader::<_, serde_json::Value>(manifest.take(64 * 1024)) else {
+        return false;
+    };
+    value.get("id").and_then(serde_json::Value::as_str) == Some(id)
+        || value.get("provides").and_then(serde_json::Value::as_array).is_some_and(|provided| {
+            provided.iter().any(|entry| entry.as_str() == Some(id))
+        })
+}
+
+pub fn apply_crash_dependency(
+    conn: &Connection,
+    root: &Path,
+    instance_id: &str,
+    plan: &CrashDependency,
+    bytes: &[u8],
+) -> Result<(), String> {
+    use sha2::{Digest, Sha512};
+    use std::io::Write;
+
+    checked_jar_name(&plan.filename)?;
+    if bytes.len() > MAX_REPAIR_JAR_BYTES || format!("{:x}", Sha512::digest(bytes)) != plan.sha512 {
+        return Err("Modrinth file checksum mismatch.".into());
+    }
+    if !jar_declares_mod(std::io::Cursor::new(bytes), &plan.mod_id) {
+        return Err("The release does not declare the required Fabric mod ID.".into());
+    }
+    let (mods, backup) = repair_paths(root)?;
+    let dest = mods.join(&plan.filename);
+    if dest.exists()
+        || backup.exists()
+        || crate::db::list_installed_mods(conn, instance_id)?
+            .iter()
+            .any(|record| record.mod_id == plan.mod_id)
+    {
+        return Err("An installation or a repair backup already exists.".into());
+    }
+    for entry in std::fs::read_dir(&mods).map_err(|error| error.to_string())? {
+        let entry = entry.map_err(|error| error.to_string())?;
+        if entry.path().extension().is_some_and(|extension| extension == "jar")
+            && entry.file_type().is_ok_and(|kind| kind.is_file())
+            && std::fs::File::open(entry.path()).is_ok_and(|file| jar_declares_mod(file, &plan.mod_id))
+        {
+            return Err("A JAR providing this dependency is already installed.".into());
+        }
+    }
+    let mut file = tempfile::NamedTempFile::new_in(&mods).map_err(|error| error.to_string())?;
+    file.write_all(bytes).map_err(|error| error.to_string())?;
+    let mut receipt = tempfile::NamedTempFile::new_in(backup.parent().unwrap())
+        .map_err(|error| error.to_string())?;
+    serde_json::to_writer(receipt.as_file_mut(), plan).map_err(|error| error.to_string())?;
+    receipt
+        .persist_noclobber(&backup)
+        .map_err(|error| error.to_string())?;
+    if let Err(error) = file.persist_noclobber(&dest) {
+        let _ = std::fs::remove_file(backup);
+        return Err(error.to_string());
+    }
+    if let Err(error) = crate::db::record_installed_mod(
+        conn,
+        &crate::db::DbModRecord {
+            instance_id: instance_id.to_owned(),
+            mod_id: plan.mod_id.clone(),
+            version: Some(plan.version_id.clone()),
+            filename: plan.filename.clone(),
+        },
+    ) {
+        if std::fs::remove_file(dest).is_ok() {
+            let _ = std::fs::remove_file(backup);
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
+pub fn undo_crash_dependency(
+    conn: &Connection,
+    root: &Path,
+    instance_id: &str,
+) -> Result<bool, String> {
+    use sha2::{Digest, Sha512};
+    use std::io::Read;
+
+    let backup = root.join(".omega_backups/crash-dependency.json");
+    let metadata = match backup.symlink_metadata() {
+        Ok(metadata) if metadata.is_file() && metadata.len() < 4096 => metadata,
+        Ok(_) => return Err("Invalid dependency repair backup.".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.to_string()),
+    };
+    let file = std::fs::File::open(&backup).map_err(|error| error.to_string())?;
+    let plan: CrashDependency = serde_json::from_reader(file.take(metadata.len()))
+        .map_err(|_| "Invalid dependency repair backup.")?;
+    checked_jar_name(&plan.filename)?;
+    let (mods, _) = repair_paths(root)?;
+    let file = mods.join(&plan.filename);
+    if !file
+        .symlink_metadata()
+        .is_ok_and(|metadata| metadata.is_file() && metadata.len() <= MAX_REPAIR_JAR_BYTES as u64)
+    {
+        return Err("The installed dependency is missing or has changed.".into());
+    }
+    let bytes = std::fs::read(&file).map_err(|error| error.to_string())?;
+    if format!("{:x}", Sha512::digest(&bytes)) != plan.sha512 {
+        return Err("The installed dependency has changed since the repair.".into());
+    }
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|error| error.to_string())?;
+    tx.execute(
+        "DELETE FROM installed_mods WHERE instance_id = ?1 AND mod_id = ?2 AND version = ?3 AND filename = ?4",
+        rusqlite::params![instance_id, plan.mod_id, plan.version_id, plan.filename],
+    ).map_err(|error| error.to_string())?;
+    std::fs::remove_file(&file).map_err(|error| error.to_string())?;
+    if let Err(error) = tx.commit() {
+        std::fs::write(&file, bytes)
+            .map_err(|restore| format!("{error}. Could not restore JAR: {restore}"))?;
+        return Err(error.to_string());
+    }
+    std::fs::remove_file(backup).map_err(|error| error.to_string())?;
+    Ok(true)
 }
 
 async fn fetch_curseforge_files(client: &reqwest::Client, mod_id: &str) -> Result<Vec<CfFile>, String> {
@@ -408,4 +654,47 @@ pub async fn download_mod_version(
     }
 
     Err(format!("No compatible files found for {mod_id} ({mc_version} {loader})"))
+}
+
+#[cfg(test)]
+mod crash_repair_tests {
+    use super::*;
+    use sha2::{Digest, Sha512};
+    use std::io::{Cursor, Write};
+
+    #[test]
+    fn crash_dependency_undo_preserves_a_replaced_jar() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        std::fs::create_dir(root.join("minecraft")).unwrap();
+        let conn = crate::db::init_db(root).unwrap();
+
+        let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        archive
+            .start_file("fabric.mod.json", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        archive.write_all(br#"{"id":"fabric-api"}"#).unwrap();
+        let bytes = archive.finish().unwrap().into_inner();
+        let plan = CrashDependency {
+            mod_id: "fabric-api".into(),
+            version_id: "test".into(),
+            filename: "fabric-api.jar".into(),
+            sha512: format!("{:x}", Sha512::digest(&bytes)),
+            url: String::new(),
+        };
+
+        apply_crash_dependency(&conn, root, "test", &plan, &bytes).unwrap();
+        let installed = root.join("minecraft/mods").join(&plan.filename);
+        assert_eq!(std::fs::read(&installed).unwrap(), bytes);
+        std::fs::write(&installed, b"replacement").unwrap();
+        assert!(undo_crash_dependency(&conn, root, "test").is_err());
+        assert_eq!(std::fs::read(&installed).unwrap(), b"replacement");
+
+        std::fs::write(&installed, bytes).unwrap();
+        assert!(undo_crash_dependency(&conn, root, "test").unwrap());
+        assert!(!installed.exists());
+        assert!(crate::db::list_installed_mods(&conn, "test")
+            .unwrap()
+            .is_empty());
+    }
 }

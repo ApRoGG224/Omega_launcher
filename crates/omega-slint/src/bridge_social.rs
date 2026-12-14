@@ -19,7 +19,7 @@ use crate::character_3d::StageCharacter;
 use crate::state::{
     active_lang, copy_to_clipboard, decode_base64_or_data_url_image, extract_skin_head_avatar,
     is_valid_mc_nickname, load_or_init_settings, mutate_and_save_settings, resolve_skin_bytes,
-    show_toast, sync_hud_accounts_and_shortcuts,
+    show_toast, sync_hud_accounts_and_shortcuts, sync_stage_skin,
 };
 use crate::{
     AccountsActions, ChatMessageRow, FriendRequestRow, FriendRow, FriendsActions, FriendsState,
@@ -262,7 +262,7 @@ fn start_supabase_session(
     });
 }
 
-pub fn trigger_microsoft_device_flow(ui: &MainWindow, rt: Arc<SocialRuntime>) {
+fn trigger_microsoft_device_flow(ui: &MainWindow, rt: Arc<SocialRuntime>, stage: Arc<StdMutex<StageCharacter>>) {
     let lang = active_lang(&rt.data_dir);
     rt.ms_cancel.store(false, Ordering::SeqCst);
     ui.global::<HudState>().set_ms_auth_busy(true);
@@ -351,7 +351,7 @@ pub fn trigger_microsoft_device_flow(ui: &MainWindow, rt: Arc<SocialRuntime>) {
                                         );
                                     }
                                     let s = mutate_and_save_settings(&rt_c.data_dir, None, |cfg| {
-                                        cfg.active_account_name = prof.name.clone();
+                                        cfg.select_skin_account(&prof.name);
                                     });
                                     let ui_ok = ui_weak.clone();
                                     let dir_ok = rt_c.data_dir.clone();
@@ -359,6 +359,7 @@ pub fn trigger_microsoft_device_flow(ui: &MainWindow, rt: Arc<SocialRuntime>) {
                                         if let Some(w) = ui_ok.upgrade() {
                                             w.global::<HudState>().set_ms_auth_busy(false);
                                             w.global::<ModalState>().set_device_modal_open(false);
+                                            sync_stage_skin(&stage, &dir_ok, &s);
                                             sync_hud_accounts_and_shortcuts(
                                                 &w,
                                                 &dir_ok,
@@ -607,10 +608,11 @@ pub fn wire_social(
     {
         let ui_w = ui.as_weak();
         let rt_c = rt.clone();
+        let stage_for_ms = stage.clone();
         hud_acts.on_login_microsoft(move || {
             if let Some(w) = ui_w.upgrade() {
                 w.global::<HudState>().set_account_dropdown_open(false);
-                trigger_microsoft_device_flow(&w, rt_c.clone());
+                trigger_microsoft_device_flow(&w, rt_c.clone(), stage_for_ms.clone());
             }
         });
     }
@@ -828,25 +830,10 @@ pub fn wire_social(
                             }
                         }
 
-                        let bytes = if has_skin_file {
-                            std::fs::read(&cache_path).unwrap_or_else(|_| resolve_skin_bytes(&nick))
-                        } else {
-                            resolve_skin_bytes(&nick)
-                        };
-                        if let Ok(img) = image::load_from_memory(&bytes) {
-                            st_u.lock().unwrap().skin = img.to_rgba8();
-                        }
-                        if let Some(head) = extract_skin_head_avatar(&bytes) {
-                            win.global::<HudState>().set_active_skin_head(head);
-                        }
-
                         let s = mutate_and_save_settings(&dir_u, None, |cfg| {
-                            cfg.active_account_name = nick.clone();
-                            cfg.active_skin_name = nick.clone();
-                            if has_skin_file {
-                                cfg.active_skin_url = cache_path.to_string_lossy().to_string();
-                            }
+                            cfg.select_skin_account(&nick);
                         });
+                        sync_stage_skin(&st_u, &dir_u, &s);
                         sync_hud_accounts_and_shortcuts(
                             &win,
                             &dir_u,
