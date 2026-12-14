@@ -1,4 +1,5 @@
 // Settings Screen & Menu Customizer Modal: RAM, Java, GC, Launch Mode, Lang, Backgrounds, Bar Customizers, Cleanup.
+import { GeminiAccountControls } from "console.slint";
 import { ScrollView } from "std-widgets.slint";
 import { Theme, I18n, HudState } from "../globals.slint";
 import { TopBarSlot } from "../topbar.slint";
@@ -305,7 +306,8 @@ export component SettingsScreenView inherits Rectangle {
                     { id: "launch", label: I18n.settings-tab-launch },
                     { id: "appearance", label: I18n.settings-tab-appearance },
                     { id: "language", label: I18n.settings-tab-language },
-                    { id: "optimization", label: I18n.settings-tab-optimization }
+                    { id: "optimization", label: I18n.settings-tab-optimization },
+                    { id: "gemini", label: "Gemini" }
                 ] : ObsidianButton {
                     height: 38px;
                     text: item.label;
@@ -806,6 +808,7 @@ export component SettingsScreenView inherits Rectangle {
                     }
 
                     // TAB 5: Optimization & Diagnostics
+                    if SettingsState.active-tab == "gemini" : GeminiAccountControls {}
                     if SettingsState.active-tab == "optimization" : VerticalLayout {
                         spacing: 12px;
 

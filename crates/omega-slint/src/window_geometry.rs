@@ -1,9 +1,41 @@
+use std::cell::Cell;
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
 use omega_core::db;
 use serde::{Deserialize, Serialize};
+
+thread_local! {
+    static HIDDEN_WINDOW: Cell<Option<WindowGeometry>> = const { Cell::new(None) };
+}
+
+pub fn hide_for_game(
+    window: &slint::Window,
+    data_dir: Option<&Path>,
+) -> Result<(), slint::PlatformError> {
+    let geometry = WindowGeometry::capture(window);
+    window.hide()?;
+    HIDDEN_WINDOW.set(geometry);
+    if let (Some(geometry), Some(data_dir)) = (geometry, data_dir) {
+        let data_dir = data_dir.to_owned();
+        std::thread::spawn(move || geometry.persist(&data_dir));
+    }
+    Ok(())
+}
+
+pub fn show_after_game(window: &slint::Window) -> Result<(), slint::PlatformError> {
+    let geometry = HIDDEN_WINDOW.get();
+    if let Some(geometry) = geometry {
+        geometry.apply(window);
+    }
+    window.show()?;
+    if let Some(geometry) = HIDDEN_WINDOW.take() {
+        geometry.apply_mode(window);
+        geometry.restore_in_niri();
+    }
+    Ok(())
+}
 
 const SETTINGS_KEY: &str = "slint_window_geometry_v1";
 
@@ -13,6 +45,10 @@ pub struct WindowGeometry {
     height: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     niri_frame: Option<[u32; 2]>,
+    #[serde(default)]
+    maximized: bool,
+    #[serde(default)]
+    fullscreen: bool,
 }
 
 #[derive(Deserialize)]
@@ -60,21 +96,30 @@ impl WindowGeometry {
     }
 
     pub fn save(window: &slint::Window, data_dir: &Path) {
+        if let Some(geometry) = Self::capture(window) {
+            geometry.persist(data_dir);
+        }
+    }
+
+    fn capture(window: &slint::Window) -> Option<Self> {
         let size = window.size().to_logical(window.scale_factor());
         let geometry = Self {
             width: size.width.round() as u32,
             height: size.height.round() as u32,
+            maximized: window.is_maximized(),
+            fullscreen: window.is_fullscreen(),
             // Slint measures the drawable area. Niri's resize commands measure the window frame.
             niri_frame: niri_window()
                 .and_then(|window| window.layout)
                 .map(|layout| layout.window_size)
                 .filter(|size| valid_size(*size)),
         };
-        if !valid_size([geometry.width, geometry.height]) {
-            return;
-        }
+        valid_size([geometry.width, geometry.height]).then_some(geometry)
+    }
+
+    fn persist(self, data_dir: &Path) {
         if let Ok(conn) = db::init_db(data_dir) {
-            if let Ok(raw) = serde_json::to_string(&geometry) {
+            if let Ok(raw) = serde_json::to_string(&self) {
                 let _ = db::kv_set(&conn, SETTINGS_KEY, &raw);
             }
         }
@@ -87,8 +132,13 @@ impl WindowGeometry {
         ));
     }
 
+    pub fn apply_mode(self, window: &slint::Window) {
+        window.set_maximized(self.maximized);
+        window.set_fullscreen(self.fullscreen);
+    }
+
     pub fn restore_in_niri(self) {
-        if std::env::var_os("NIRI_SOCKET").is_none() {
+        if self.maximized || self.fullscreen || std::env::var_os("NIRI_SOCKET").is_none() {
             return;
         }
         std::thread::spawn(move || {

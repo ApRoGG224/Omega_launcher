@@ -29,6 +29,7 @@ export component ObsidianButton inherits Rectangle {
     in property <bool> has-icon: false;
     in property <bool> primary: false;
     in property <bool> danger: false;
+    in property <bool> solid: false;
     in property <bool> active: false;
     in property <bool> enabled: true;
     in property <bool> keyboard: false;
@@ -39,6 +40,8 @@ export component ObsidianButton inherits Rectangle {
     height: 36px;
     border-radius: corner-radius;
     background: !enabled ? #161b2488 :
+        danger && solid ? (touch.pressed ? Theme.danger-fill-pressed : touch.has-hover ? Theme.danger-fill-hover : Theme.danger-fill) :
+        primary && solid ? (touch.pressed ? #dbe2ea : touch.has-hover ? #f1f5f9 : #ffffff) :
         danger ? (touch.pressed ? #9c3735 : touch.has-hover ? #ef44443d : #ef44441f) :
         primary ? (touch.pressed ? #cfd4dc : touch.has-hover ? #ffffff : #e6e8ec) :
         active ? #252e40 :
@@ -67,7 +70,7 @@ export component ObsidianButton inherits Rectangle {
             source: root.icon-source;
             colorize: !root.enabled ? #6e7787 :
                 root.primary ? #0d1117 :
-                root.danger ? (touch.has-hover ? #ffffff : #f87171) :
+                root.danger ? (root.solid || touch.has-hover ? #ffffff : #f87171) :
                 root.active ? #ffffff : #e6e8ec;
         }
 
@@ -75,7 +78,7 @@ export component ObsidianButton inherits Rectangle {
             text: root.text;
             color: !root.enabled ? #6e7787 :
                 root.primary ? #0d1117 :
-                root.danger ? (touch.has-hover ? #ffffff : #f87171) :
+                root.danger ? (root.solid || touch.has-hover ? #ffffff : #f87171) :
                 root.active ? #ffffff : #e6e8ec;
             font-family: Theme.font-ui;
             font-size: root.font-size;

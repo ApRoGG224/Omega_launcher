@@ -78,6 +78,39 @@ pub fn resolve_skin_bytes(name_or_path: &str) -> Vec<u8> {
     DEFAULT_SKIN_APROGG.to_vec()
 }
 
+pub fn active_skin_bytes(data_dir: &std::path::Path, settings: &LauncherSettings) -> Vec<u8> {
+    if !settings.active_skin_url.is_empty() {
+        if let Ok(bytes) = std::fs::read(&settings.active_skin_url) {
+            if extract_skin_head_avatar(&bytes).is_some() {
+                return bytes;
+            }
+        }
+    }
+    let account = settings.active_account_name.to_lowercase();
+    if is_valid_mc_nickname(&account) {
+        if let Ok(bytes) =
+            std::fs::read(data_dir.join("skins_cache").join(format!("{account}.png")))
+        {
+            if extract_skin_head_avatar(&bytes).is_some() {
+                return bytes;
+            }
+        }
+    }
+    resolve_skin_bytes(&settings.active_skin_name)
+}
+
+pub fn sync_stage_skin(
+    stage: &StdMutex<StageCharacter>,
+    data_dir: &std::path::Path,
+    settings: &LauncherSettings,
+) {
+    if let Ok(image) = image::load_from_memory(&active_skin_bytes(data_dir, settings)) {
+        let mut stage = stage.lock().unwrap();
+        stage.skin = image.to_rgba8();
+        stage.is_alex = settings.active_skin_model == "slim";
+    }
+}
+
 /// Converts a raw RGBA image buffer cleanly to Slint's Image type.
 pub fn rgba_to_slint_image(rgba: &RgbaImage) -> SlintImage {
     let (w, h) = rgba.dimensions();
@@ -654,17 +687,19 @@ pub fn sync_hud_accounts_and_shortcuts(
     let hud = ui.global::<HudState>();
     let mut entries = Vec::with_capacity(accounts.len());
     let mut active_type = "offline".to_string();
-    let mut active_head: Option<SlintImage> = None;
+    let active_head = extract_skin_head_avatar(&active_skin_bytes(data_dir, &load_settings(&conn)))
+        .unwrap_or_default();
 
     for acc in &accounts {
         let selected = acc.name.eq_ignore_ascii_case(active_account_name);
         if selected {
             active_type = acc.account_type.clone();
         }
-        let head = extract_skin_head_avatar(&resolve_skin_bytes(&acc.name)).unwrap_or_default();
-        if selected {
-            active_head = Some(head.clone());
-        }
+        let head = if selected {
+            active_head.clone()
+        } else {
+            extract_skin_head_avatar(&resolve_skin_bytes(&acc.name)).unwrap_or_default()
+        };
         entries.push(AccountEntry {
             id: acc.name.clone().into(),
             name: acc.name.clone().into(),
@@ -676,11 +711,7 @@ pub fn sync_hud_accounts_and_shortcuts(
 
     hud.set_active_account(active_account_name.into());
     hud.set_active_account_type(active_type.into());
-    hud.set_active_skin_head(
-        active_head
-            .or_else(|| extract_skin_head_avatar(&resolve_skin_bytes(active_account_name)))
-            .unwrap_or_default(),
-    );
+    hud.set_active_skin_head(active_head);
     hud.set_accounts(ModelRc::new(VecModel::from(entries)));
 
     let shortcuts: Vec<DockShortcutEntry> = db::load_recent_instance_ids(&conn, 4)
@@ -1084,14 +1115,10 @@ pub fn wire_hud(ui: &MainWindow, data_dir: PathBuf, stage: Arc<StdMutex<StageCha
                 if let Some(entry) = accounts.row_data(idx as usize) {
                     let name = entry.name.to_string();
                     let acc_type = entry.acc_type.to_string();
-                    let bytes = resolve_skin_bytes(&name);
-                    if let Ok(img) = image::load_from_memory(&bytes) {
-                        st_c.lock().unwrap().skin = img.to_rgba8();
-                    }
                     let s = mutate_and_save_settings(&dir_c, None, |cfg| {
-                        cfg.active_account_name = name.clone();
-                        cfg.active_skin_name = name.clone();
+                        cfg.select_skin_account(&name);
                     });
+                    sync_stage_skin(&st_c, &dir_c, &s);
                     sync_hud_accounts_and_shortcuts(
                         &w,
                         &dir_c,
@@ -1120,13 +1147,15 @@ pub fn wire_hud(ui: &MainWindow, data_dir: PathBuf, stage: Arc<StdMutex<StageCha
                                 if let Ok(fresh) = std::fs::read(&cache_path) {
                                     let _ = slint::invoke_from_event_loop(move || {
                                         if let Some(win) = ui_u.upgrade() {
+                                            let cur = load_or_init_settings(&dir_u);
+                                            if !cur.active_account_name.eq_ignore_ascii_case(&nick)
+                                                || !cur.active_skin_url.is_empty()
+                                            {
+                                                return;
+                                            }
                                             if let Ok(img) = image::load_from_memory(&fresh) {
                                                 st_u.lock().unwrap().skin = img.to_rgba8();
                                             }
-                                            if let Some(head) = extract_skin_head_avatar(&fresh) {
-                                                win.global::<HudState>().set_active_skin_head(head);
-                                            }
-                                            let cur = load_or_init_settings(&dir_u);
                                             sync_hud_accounts_and_shortcuts(
                                                 &win,
                                                 &dir_u,
@@ -1149,6 +1178,7 @@ pub fn wire_hud(ui: &MainWindow, data_dir: PathBuf, stage: Arc<StdMutex<StageCha
     {
         let ui_w = ui.as_weak();
         let dir_c = data_dir.clone();
+        let st_c = stage.clone();
         actions.on_delete_account(move |idx| {
             if let Some(w) = ui_w.upgrade() {
                 let hud = w.global::<HudState>();
@@ -1172,8 +1202,10 @@ pub fn wire_hud(ui: &MainWindow, data_dir: PathBuf, stage: Arc<StdMutex<StageCha
                         }
                     }
                     let s = mutate_and_save_settings(&dir_c, None, |cfg| {
-                        cfg.active_account_name = next_name;
+                        cfg.select_skin_account(&next_name);
+                        cfg.equipped_skins.remove(&del_name.to_lowercase());
                     });
+                    sync_stage_skin(&st_c, &dir_c, &s);
                     sync_hud_accounts_and_shortcuts(
                         &w,
                         &dir_c,
@@ -1207,14 +1239,10 @@ pub fn wire_hud(ui: &MainWindow, data_dir: PathBuf, stage: Arc<StdMutex<StageCha
                         },
                     );
                 }
-                let bytes = resolve_skin_bytes(&clean);
-                if let Ok(img) = image::load_from_memory(&bytes) {
-                    st_c.lock().unwrap().skin = img.to_rgba8();
-                }
                 let s = mutate_and_save_settings(&dir_c, None, |cfg| {
-                    cfg.active_account_name = clean.clone();
-                    cfg.active_skin_name = clean.clone();
+                    cfg.select_skin_account(&clean);
                 });
+                sync_stage_skin(&st_c, &dir_c, &s);
                 sync_hud_accounts_and_shortcuts(
                     &w,
                     &dir_c,
