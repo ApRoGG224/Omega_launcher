@@ -195,6 +195,60 @@ fn jar_declares_mod(file: impl std::io::Read + std::io::Seek, id: &str) -> bool 
         })
 }
 
+pub fn has_enabled_crash_dependency(root: &Path, id: &str) -> bool {
+    let game = root.join("minecraft");
+    let mods = game.join("mods");
+    if [&game, &mods].iter().any(|dir| {
+        !dir.symlink_metadata()
+            .is_ok_and(|metadata| metadata.is_dir())
+    }) {
+        return false;
+    }
+    has_dependency_jar(&mods, id, false).unwrap_or(false)
+}
+
+fn has_dependency_jar(mods: &Path, id: &str, include_disabled: bool) -> std::io::Result<bool> {
+    for entry in std::fs::read_dir(mods)? {
+        let entry = entry?;
+        if entry.file_name().to_str().is_some_and(|name| {
+            name.ends_with(".jar") || (include_disabled && name.ends_with(".jar.disabled"))
+        }) && entry.file_type()?.is_file()
+            && std::fs::File::open(entry.path()).is_ok_and(|file| jar_declares_mod(file, id))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn dependency_file_exists(mods: &Path, filename: &str) -> Result<bool, String> {
+    checked_jar_name(filename)?;
+    let disabled = format!("{filename}.disabled");
+    for name in [filename, &disabled] {
+        match mods.join(name).symlink_metadata() {
+            Ok(_) => return Ok(true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Ok(false)
+}
+
+fn read_crash_dependency_backup(backup: &Path) -> Result<Option<CrashDependency>, String> {
+    use std::io::Read;
+
+    let metadata = match backup.symlink_metadata() {
+        Ok(metadata) if metadata.is_file() && metadata.len() < 4096 => metadata,
+        Ok(_) => return Err("Invalid dependency repair backup.".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    };
+    let file = std::fs::File::open(backup).map_err(|error| error.to_string())?;
+    let plan = serde_json::from_reader(file.take(metadata.len()))
+        .map_err(|_| "Invalid dependency repair backup.")?;
+    Ok(Some(plan))
+}
+
 pub fn apply_crash_dependency(
     conn: &Connection,
     root: &Path,
@@ -214,31 +268,34 @@ pub fn apply_crash_dependency(
     }
     let (mods, backup) = repair_paths(root)?;
     let dest = mods.join(&plan.filename);
-    if dest.exists()
-        || backup.exists()
-        || crate::db::list_installed_mods(conn, instance_id)?
-            .iter()
-            .any(|record| record.mod_id == plan.mod_id)
-    {
-        return Err("An installation or a repair backup already exists.".into());
-    }
-    for entry in std::fs::read_dir(&mods).map_err(|error| error.to_string())? {
-        let entry = entry.map_err(|error| error.to_string())?;
-        if entry.path().extension().is_some_and(|extension| extension == "jar")
-            && entry.file_type().is_ok_and(|kind| kind.is_file())
-            && std::fs::File::open(entry.path()).is_ok_and(|file| jar_declares_mod(file, &plan.mod_id))
-        {
-            return Err("A JAR providing this dependency is already installed.".into());
+    let previous = read_crash_dependency_backup(&backup)?;
+    if let Some(previous) = &previous {
+        if previous.mod_id != plan.mod_id || dependency_file_exists(&mods, &previous.filename)? {
+            return Err("A dependency repair backup already exists. Undo that repair first.".into());
         }
+    }
+    if dependency_file_exists(&mods, &plan.filename)? {
+        return Err("The dependency JAR already exists in the mods folder.".into());
+    }
+    for record in crate::db::list_installed_mods(conn, instance_id)? {
+        if record.mod_id == plan.mod_id && dependency_file_exists(&mods, &record.filename)? {
+            return Err("The registered dependency JAR already exists.".into());
+        }
+    }
+    if has_dependency_jar(&mods, &plan.mod_id, true).map_err(|error| error.to_string())? {
+        return Err("A JAR providing this dependency is already installed.".into());
     }
     let mut file = tempfile::NamedTempFile::new_in(&mods).map_err(|error| error.to_string())?;
     file.write_all(bytes).map_err(|error| error.to_string())?;
     let mut receipt = tempfile::NamedTempFile::new_in(backup.parent().unwrap())
         .map_err(|error| error.to_string())?;
     serde_json::to_writer(receipt.as_file_mut(), plan).map_err(|error| error.to_string())?;
-    receipt
-        .persist_noclobber(&backup)
-        .map_err(|error| error.to_string())?;
+    if previous.is_some() {
+        receipt.persist(&backup)
+    } else {
+        receipt.persist_noclobber(&backup)
+    }
+    .map_err(|error| error.to_string())?;
     if let Err(error) = file.persist_noclobber(&dest) {
         let _ = std::fs::remove_file(backup);
         return Err(error.to_string());
@@ -266,18 +323,11 @@ pub fn undo_crash_dependency(
     instance_id: &str,
 ) -> Result<bool, String> {
     use sha2::{Digest, Sha512};
-    use std::io::Read;
 
     let backup = root.join(".omega_backups/crash-dependency.json");
-    let metadata = match backup.symlink_metadata() {
-        Ok(metadata) if metadata.is_file() && metadata.len() < 4096 => metadata,
-        Ok(_) => return Err("Invalid dependency repair backup.".into()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(error.to_string()),
+    let Some(plan) = read_crash_dependency_backup(&backup)? else {
+        return Ok(false);
     };
-    let file = std::fs::File::open(&backup).map_err(|error| error.to_string())?;
-    let plan: CrashDependency = serde_json::from_reader(file.take(metadata.len()))
-        .map_err(|_| "Invalid dependency repair backup.")?;
     checked_jar_name(&plan.filename)?;
     let (mods, _) = repair_paths(root)?;
     let file = mods.join(&plan.filename);
@@ -663,7 +713,7 @@ mod crash_repair_tests {
     use std::io::{Cursor, Write};
 
     #[test]
-    fn crash_dependency_undo_preserves_a_replaced_jar() {
+    fn crash_dependency_repairs_missing_registered_jar_and_preserves_replacement() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path();
         std::fs::create_dir(root.join("minecraft")).unwrap();
@@ -683,9 +733,34 @@ mod crash_repair_tests {
             url: String::new(),
         };
 
+        let mods = root.join("minecraft/mods");
+        std::fs::create_dir(&mods).unwrap();
+        let old = crate::db::DbModRecord {
+            instance_id: "test".into(),
+            mod_id: "fabric-api".into(),
+            version: Some("old".into()),
+            filename: "fabric-api-old.jar".into(),
+        };
+        crate::db::record_installed_mod(&conn, &old).unwrap();
+        let disabled = mods.join("fabric-api-old.jar.disabled");
+        std::fs::write(&disabled, &bytes).unwrap();
+        assert!(!has_enabled_crash_dependency(root, "fabric-api"));
+        assert!(apply_crash_dependency(&conn, root, "test", &plan, &bytes).is_err());
+        assert_eq!(std::fs::read(&disabled).unwrap(), bytes);
+        std::fs::remove_file(disabled).unwrap();
+
         apply_crash_dependency(&conn, root, "test", &plan, &bytes).unwrap();
-        let installed = root.join("minecraft/mods").join(&plan.filename);
+        let installed = mods.join(&plan.filename);
         assert_eq!(std::fs::read(&installed).unwrap(), bytes);
+        assert!(has_enabled_crash_dependency(root, "fabric-api"));
+        let records = crate::db::list_installed_mods(&conn, "test").unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].filename, plan.filename);
+        // Deleting the repaired file also leaves a receipt behind.
+        std::fs::remove_file(&installed).unwrap();
+        apply_crash_dependency(&conn, root, "test", &plan, &bytes).unwrap();
+        assert_eq!(std::fs::read(&installed).unwrap(), bytes);
+
         std::fs::write(&installed, b"replacement").unwrap();
         assert!(undo_crash_dependency(&conn, root, "test").is_err());
         assert_eq!(std::fs::read(&installed).unwrap(), b"replacement");
