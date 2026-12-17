@@ -36,3 +36,36 @@
   color: var(--text-secondary);
   font-size: 12px;
 }
+.theme-workshop,
+.theme-workshop form,
+.theme-package:not(details) {
+  display: grid;
+  gap: 10px;
+}
+.theme-workshop {
+  border-top: 1px solid var(--border-medium);
+  padding-top: 14px;
+  font-size: 13px;
+}
+.theme-workshop summary {
+  cursor: pointer;
+  padding: 6px 0;
+}
+.theme-workshop .set-input {
+  min-width: 0;
+  max-width: 100%;
+  margin: 4px 0;
+}
+.theme-workshop form label {
+  display: grid;
+}
+.theme-package {
+  border: 1px solid var(--border-medium);
+  padding: 10px;
+  border-radius: 10px;
+}
+.theme-package span {
+  width: 32px;
+  height: 32px;
+  border-radius: 6px;
+}
