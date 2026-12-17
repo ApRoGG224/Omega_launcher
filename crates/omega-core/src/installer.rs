@@ -175,7 +175,7 @@ fn ensure_launcher_profiles_stub(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn neoforge_version_prefix(mc_version: &str) -> String {
+pub(crate) fn neoforge_version_prefix(mc_version: &str) -> String {
     let rest = mc_version.strip_prefix("1.").unwrap_or(mc_version);
     if rest.contains('.') {
         format!("{rest}.")
@@ -184,7 +184,7 @@ fn neoforge_version_prefix(mc_version: &str) -> String {
     }
 }
 
-fn pick_forge_promo_version(promos: &Value, mc_version: &str) -> Option<String> {
+pub(crate) fn pick_forge_promo_version(promos: &Value, mc_version: &str) -> Option<String> {
     let rec_key = format!("{mc_version}-recommended");
     let latest_key = format!("{mc_version}-latest");
     promos

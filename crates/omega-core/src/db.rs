@@ -287,6 +287,7 @@ pub fn save_instance(conn: &Connection, inst: &DbInstance) -> Result<(), String>
 }
 
 pub fn delete_instance(conn: &Connection, id: &str) -> Result<(), String> {
+    kv_delete(conn, &format!("instance_transfer_v1/{id}"))?;
     conn.execute("DELETE FROM instances WHERE id = ?1", [id])
         .map_err(|e| e.to_string())?;
     conn.execute("DELETE FROM installed_mods WHERE instance_id = ?1", [id])

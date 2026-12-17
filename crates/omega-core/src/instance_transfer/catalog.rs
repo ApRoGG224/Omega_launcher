@@ -1,0 +1,542 @@
+use super::*;
+use reqwest::{Client, RequestBuilder};
+use serde_json::{json, Value};
+use std::time::Duration;
+
+type Lookup<T> = std::result::Result<T, Reason>;
+const MR: &str = "https://api.modrinth.com/v2";
+const CF: &str = "https://api.curseforge.com/v1";
+
+pub(super) fn client() -> Result<Client> {
+    Client::builder()
+        .user_agent("OmegaLauncher/instance-transfer")
+        .timeout(Duration::from_secs(60))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(err)
+}
+
+async fn json(request: RequestBuilder) -> Lookup<Value> {
+    let mut response = request.send().await.map_err(|_| Reason::Network)?;
+    match response.status().as_u16() {
+        200 => (),
+        404 => return Err(Reason::Unknown),
+        429 => return Err(Reason::RateLimited),
+        401 | 403 => return Err(Reason::Restricted),
+        _ => return Err(Reason::Network),
+    }
+    let mut bytes = vec![];
+    while let Some(chunk) = response.chunk().await.map_err(|_| Reason::Network)? {
+        if bytes.len() + chunk.len() > 32 * 1024 * 1024 {
+            return Err(Reason::Network);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&bytes).map_err(|_| Reason::Network)
+}
+
+pub(super) async fn platform(c: &Client, t: &InstanceTemplate) -> Result<String> {
+    use crate::installer::{neoforge_version_prefix, pick_forge_promo_version};
+    let v = &t.version;
+    let get = |url: String| async move {
+        json(c.get(url))
+            .await
+            .map_err(|e| format!("Minecraft {v} · {e:?}"))
+    };
+    let manifest =
+        get("https://launchermeta.mojang.com/mc/game/version_manifest_v2.json".into()).await?;
+    let url = manifest["versions"]
+        .as_array()
+        .and_then(|list| list.iter().find(|i| i["id"] == *v))
+        .and_then(|i| i["url"].as_str())
+        .ok_or("Unknown Minecraft version")?;
+    let game = get(url.into()).await?;
+    if game["downloads"]["client"]["url"].as_str().is_none() {
+        return Err(format!("Minecraft {v} · No client"));
+    }
+    let java = game["javaVersion"]["majorVersion"].as_u64().unwrap_or(8);
+    let loader = match t.loader.as_str() {
+        "Vanilla" => Some(String::new()),
+        "Fabric" | "Quilt" => {
+            let host = if t.loader == "Fabric" {
+                "meta.fabricmc.net/v2"
+            } else {
+                "meta.quiltmc.org/v3"
+            };
+            let list = get(format!(
+                "https://{host}/versions/loader/{}",
+                urlencoding::encode(v)
+            ))
+            .await?;
+            list[0]["loader"]["version"].as_str().map(String::from)
+        }
+        "Forge" => {
+            let data = get(
+                "https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json"
+                    .into(),
+            )
+            .await?;
+            pick_forge_promo_version(&data["promos"], v)
+        }
+        "NeoForge" => {
+            let data = get(
+                "https://maven.neoforged.net/api/maven/versions/releases/net/neoforged/neoforge"
+                    .into(),
+            )
+            .await?;
+            let prefix = neoforge_version_prefix(v);
+            data["versions"]
+                .as_array()
+                .and_then(|list| {
+                    list.iter()
+                        .rev()
+                        .filter_map(Value::as_str)
+                        .find(|s| s.starts_with(&prefix))
+                })
+                .map(String::from)
+        }
+        _ => None,
+    }
+    .ok_or_else(|| format!("{} · Minecraft {v} · No loader", t.loader))?;
+    Ok(format!("{} {loader} · Java {java}", t.loader))
+}
+
+fn valid_id(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+fn array(value: &Value) -> &[Value] {
+    value.as_array().map_or(&[], |v| v)
+}
+fn has(items: &Value, value: &str) -> bool {
+    array(items)
+        .iter()
+        .filter_map(Value::as_str)
+        .any(|s| s.eq_ignore_ascii_case(value))
+}
+
+fn checked_release(r: Release, kind: &str) -> Lookup<Release> {
+    let name = r.filename.to_lowercase();
+    let cf = r.project.starts_with("cf:");
+    let trusted = reqwest::Url::parse(&r.url).ok().is_some_and(|u| {
+        u.scheme() == "https"
+            && match u.host_str() {
+                Some("cdn.modrinth.com") => !cf,
+                Some("edge.forgecdn.net" | "mediafilez.forgecdn.net" | "media.forgecdn.net") => cf,
+                _ => false,
+            }
+    });
+    if !trusted
+        || r.hash.len() != if cf { 40 } else { 128 }
+        || !r.hash.bytes().all(|b| b.is_ascii_hexdigit())
+        || r.size == 0
+        || r.size > 2 * 1024 * 1024 * 1024
+        || !valid_id(&r.id)
+        || validate::validate_world_name(&name).is_err()
+        || name.trim() != name
+        || name.contains(':')
+        || name.chars().any(char::is_control)
+        || !name.ends_with(if kind == "mods" { ".jar" } else { ".zip" })
+        || ["-sources.", "-dev.", "-server.", "-javadoc."]
+            .iter()
+            .any(|s| name.contains(s))
+    {
+        return Err(Reason::Restricted);
+    }
+    Ok(r)
+}
+
+fn modrinth(v: &Value, project: &str, kind: &str, t: &InstanceTemplate) -> Lookup<Release> {
+    if v["project_id"] != project
+        || v["version_type"] != "release"
+        || v["status"] != "listed"
+        || !array(&v["game_versions"]).iter().any(|g| g == &t.version)
+    {
+        return Err(Reason::NoVersion);
+    }
+    if v["environment"] == "server_only"
+        || (kind == "mods" && (t.loader == "Vanilla" || !has(&v["loaders"], &t.loader)))
+        || (kind == "resourcepacks" && !has(&v["loaders"], "minecraft"))
+        || (kind == "shaderpacks" && !has(&v["loaders"], "iris") && !has(&v["loaders"], "optifine"))
+    {
+        return Err(Reason::Loader);
+    }
+    let files = array(&v["files"]);
+    let file = files
+        .iter()
+        .find(|f| f["primary"] == true)
+        .or_else(|| (files.len() == 1).then(|| &files[0]))
+        .ok_or(Reason::Restricted)?;
+    let mut r = Release {
+        project: format!("mr:{project}"),
+        id: v["id"].as_str().unwrap_or_default().into(),
+        filename: file["filename"].as_str().unwrap_or_default().into(),
+        size: file["size"].as_u64().unwrap_or_default(),
+        hash: file["hashes"]["sha512"]
+            .as_str()
+            .unwrap_or_default()
+            .to_ascii_lowercase(),
+        url: file["url"].as_str().unwrap_or_default().into(),
+        required: BTreeMap::new(),
+        conflicts: BTreeSet::new(),
+    };
+    for dep in array(&v["dependencies"]) {
+        let ty = dep["dependency_type"].as_str().unwrap_or_default();
+        if !matches!(ty, "required" | "incompatible") {
+            continue;
+        }
+        let id = dep["project_id"]
+            .as_str()
+            .filter(|s| valid_id(s))
+            .ok_or(Reason::Dependency)?;
+        if ty == "required" {
+            r.required.insert(
+                format!("mr:{id}"),
+                dep["version_id"].as_str().map(String::from),
+            );
+        } else {
+            r.conflicts.insert(format!("mr:{id}"));
+        }
+    }
+    checked_release(r, kind)
+}
+
+fn cf_hash(f: &Value) -> &str {
+    array(&f["hashes"])
+        .iter()
+        .find(|h| h["algo"] == 1)
+        .and_then(|h| h["value"].as_str())
+        .unwrap_or_default()
+}
+
+fn curseforge(f: &Value, project: &str, kind: &str, t: &InstanceTemplate) -> Lookup<Release> {
+    if f["modId"].as_u64().map(|id| id.to_string()).as_deref() != Some(project)
+        || f["releaseType"] != 1
+        || !array(&f["gameVersions"]).iter().any(|g| g == &t.version)
+    {
+        return Err(Reason::NoVersion);
+    }
+    if kind == "mods" && (t.loader == "Vanilla" || !has(&f["gameVersions"], &t.loader)) {
+        return Err(Reason::Loader);
+    }
+    if f["isAvailable"] != true || f["isServerPack"] == true {
+        return Err(Reason::Restricted);
+    }
+    let mut r = Release {
+        project: format!("cf:{project}"),
+        id: f["id"].as_u64().ok_or(Reason::Restricted)?.to_string(),
+        filename: f["fileName"].as_str().unwrap_or_default().into(),
+        size: f["fileLength"].as_u64().unwrap_or_default(),
+        hash: cf_hash(f).to_ascii_lowercase(),
+        url: f["downloadUrl"].as_str().unwrap_or_default().into(),
+        required: BTreeMap::new(),
+        conflicts: BTreeSet::new(),
+    };
+    for dep in array(&f["dependencies"]) {
+        let id = format!("cf:{}", dep["modId"].as_u64().ok_or(Reason::Dependency)?);
+        match dep["relationType"].as_u64() {
+            Some(3) => {
+                r.required.insert(id, None);
+            }
+            Some(5) => {
+                r.conflicts.insert(id);
+            }
+            _ => (),
+        }
+    }
+    checked_release(r, kind)
+}
+
+async fn candidates(
+    c: &Client,
+    key: &str,
+    kind: &str,
+    t: &InstanceTemplate,
+    source: Option<&Source>,
+    stop: &AtomicBool,
+) -> Lookup<Release> {
+    let (provider, id) = key.split_once(':').ok_or(Reason::Unknown)?;
+    if !valid_id(id) {
+        return Err(Reason::Unknown);
+    }
+    let mut best = None;
+    let mut reason = Reason::NoVersion;
+    let mut offset = 0;
+    loop {
+        if stop.load(Ordering::Acquire) {
+            return Err(Reason::Network);
+        }
+        let doc = if provider == "mr" {
+            let games = json!([t.version]).to_string();
+            json(c.get(format!(
+                "{MR}/project/{id}/version?game_versions={}",
+                urlencoding::encode(&games)
+            )))
+            .await?
+        } else {
+            json(
+                c.get(format!(
+                    "{CF}/mods/{id}/files?gameVersion={}&index={offset}&pageSize=50",
+                    urlencoding::encode(&t.version)
+                ))
+                .header("x-api-key", crate::download::CURSEFORGE_KEY),
+            )
+            .await?
+        };
+        let list = if provider == "mr" { &doc } else { &doc["data"] }
+            .as_array()
+            .ok_or(Reason::Network)?;
+        for f in list {
+            let (candidate, date) = if provider == "mr" {
+                (modrinth(f, id, kind, t), &f["date_published"])
+            } else {
+                (curseforge(f, id, kind, t), &f["fileDate"])
+            };
+            match candidate {
+                Ok(r) => {
+                    let rank = (
+                        source.is_some_and(|s| s.matches(&r)),
+                        date.as_str()
+                            .and_then(|d| chrono::DateTime::parse_from_rfc3339(d).ok()),
+                        r.id.clone(),
+                    );
+                    if best.as_ref().is_none_or(|(k, _)| &rank > k) {
+                        best = Some((rank, r));
+                    }
+                }
+                Err(e) if e != Reason::NoVersion => reason = e,
+                _ => (),
+            }
+        }
+        if provider == "mr" {
+            break;
+        }
+        let total = doc["pagination"]["totalCount"]
+            .as_u64()
+            .ok_or(Reason::Network)?;
+        offset += list.len() as u64;
+        if offset >= total {
+            break;
+        }
+        if list.is_empty() || offset > 100000 {
+            return Err(Reason::Network);
+        }
+    }
+    best.map(|(_, r)| r).ok_or(reason)
+}
+
+async fn identify(c: &Client, s: &Source) -> Lookup<String> {
+    if let Some(id) = s
+        .recorded
+        .as_deref()
+        .filter(|v| valid_id(v) && v.bytes().all(|b| b.is_ascii_digit()))
+    {
+        // The project id alone is insufficient when a file was replaced by hand.
+        let mut offset = 0;
+        loop {
+            let page = json(
+                c.get(format!("{CF}/mods/{id}/files?index={offset}&pageSize=50"))
+                    .header("x-api-key", crate::download::CURSEFORGE_KEY),
+            )
+            .await?;
+            let files = page["data"].as_array().ok_or(Reason::Network)?;
+            if files
+                .iter()
+                .any(|f| cf_hash(f).eq_ignore_ascii_case(&s.sha1) && f["fileLength"] == s.size)
+            {
+                return Ok(format!("cf:{id}"));
+            }
+            offset += files.len() as u64;
+            if offset
+                >= page["pagination"]["totalCount"]
+                    .as_u64()
+                    .ok_or(Reason::Network)?
+            {
+                break;
+            }
+            if files.is_empty() || offset > 100000 {
+                return Err(Reason::Network);
+            }
+        }
+    }
+    let doc = json(c.get(format!("{MR}/version_file/{}?algorithm=sha512", s.sha512))).await?;
+    if !array(&doc["files"])
+        .iter()
+        .any(|f| f["hashes"]["sha512"] == s.sha512 && f["size"] == s.size)
+    {
+        return Err(Reason::Unknown);
+    }
+    let id = doc["project_id"]
+        .as_str()
+        .filter(|s| valid_id(s))
+        .ok_or(Reason::Unknown)?;
+    Ok(format!("mr:{id}"))
+}
+
+pub(super) async fn search(
+    c: &Client,
+    sources: &[Source],
+    t: &InstanceTemplate,
+    stop: &AtomicBool,
+    previous: &[Row],
+) -> Result<(Vec<Lookup<String>>, Projects)> {
+    let mut ids = vec![];
+    let mut todo = BTreeMap::new();
+    let mut hashes = BTreeMap::<String, Lookup<String>>::new();
+    let mut projects = Projects::new();
+    for row in previous {
+        if let Some(r) = &row.release {
+            projects.insert(r.project.clone(), Ok(r.clone()));
+        }
+    }
+    for (i, src) in sources.iter().enumerate() {
+        check(stop)?;
+        let prior = previous.get(i);
+        let id = if let Some(file) = prior.and_then(|r| r.release.as_ref()) {
+            Ok(file.project.clone())
+        } else if prior.is_some_and(|r| r.reason == Some(Reason::Excluded)) {
+            Err(Reason::Excluded)
+        } else if src.missing {
+            Err(Reason::Missing)
+        } else if src.sha512.is_empty() || src.kind() == "texturepacks" {
+            Err(Reason::Unsupported)
+        } else if src.kind() == "mods" && t.loader == "Vanilla" {
+            Err(Reason::Loader)
+        } else if let Some(id) = hashes.get(&src.sha512) {
+            id.clone()
+        } else {
+            let found = identify(c, src).await;
+            hashes.insert(src.sha512.clone(), found.clone());
+            found
+        };
+        if let Ok(key) = &id {
+            todo.insert(key.clone(), Some(src));
+        }
+        ids.push(id);
+    }
+    while let Some((key, src)) = todo.pop_first() {
+        check(stop)?;
+        if projects.contains_key(&key) {
+            continue;
+        }
+        if projects.len() > sources.len() + 512 {
+            return Err("Dependency limit exceeded".into());
+        }
+        let kind = src.map_or("mods", Source::kind);
+        let release = candidates(c, &key, kind, t, src, stop).await;
+        if let Ok(r) = &release {
+            if !src.is_some_and(Source::disabled) {
+                for dep in r.required.keys() {
+                    todo.entry(dep.clone()).or_insert(None);
+                }
+            }
+        }
+        projects.insert(key, release);
+    }
+    Ok((ids, projects))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn target(version: &str) -> InstanceTemplate {
+        InstanceTemplate {
+            schema: 1,
+            name: "Test".into(),
+            icon: "diamond_sword".into(),
+            ram_mb: 1024,
+            loader: "Fabric".into(),
+            version: version.into(),
+        }
+    }
+
+    #[test]
+    fn exact_ids_loader_and_trusted_file_required() {
+        let mut mr = json!({"project_id":"a","version_type":"release","id":"v","status":"listed",
+            "game_versions":["1.20"],"loaders":["fabric"],"dependencies":[],
+            "files":[{"primary":true,"filename":"local.jar","size":512,"hashes":{"sha512":"a".repeat(128)},
+            "url":"https://cdn.modrinth.com/local.jar"}]});
+        assert_eq!(
+            modrinth(&mr, "a", "mods", &target("1.2")).unwrap_err(),
+            Reason::NoVersion
+        );
+        assert!(modrinth(&mr, "a", "mods", &target("1.20")).is_ok());
+        mr["files"][0]["filename"] = json!("../outside.jar");
+        assert!(modrinth(&mr, "a", "mods", &target("1.20")).is_err());
+        let mut cf = json!({"id":2,"modId":1,"releaseType":1,"gameVersions":["1.20","NeoForge"],
+            "fileName":"alt.jar","fileLength":22,"isAvailable":true,
+            "hashes":[{"algo":1,"value":"b".repeat(40)}],
+            "downloadUrl":"https://edge.forgecdn.net/alt.jar","dependencies":[{"relationType":3,"modId":42}]});
+        assert_eq!(
+            curseforge(&cf, "1", "mods", &target("1.20")).unwrap_err(),
+            Reason::Loader
+        );
+        cf["gameVersions"][1] = json!("Fabric");
+        assert!(curseforge(&cf, "1", "mods", &target("1.20"))
+            .unwrap()
+            .required
+            .contains_key("cf:42"));
+        cf["downloadUrl"] = json!("https://example.org/untrusted.jar");
+        assert_eq!(
+            curseforge(&cf, "1", "mods", &target("1.20")).unwrap_err(),
+            Reason::Restricted
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "Uses live Mojang, Fabric and Modrinth APIs in a temporary directory"]
+    async fn live_sodium_downgrade() {
+        let c = client().unwrap();
+        let stop = AtomicBool::new(false);
+        let dir = tempfile::tempdir().unwrap();
+        let conn = db::init_db(dir.path()).unwrap();
+        db::create_instance(
+            &conn,
+            &db::DbInstance {
+                id: "test".into(),
+                name: "Test".into(),
+                loader: "Fabric".into(),
+                mc_version: "1.21.4".into(),
+                icon: None,
+                group_name: None,
+                x: 0.,
+                y: 0.,
+                play_time_ms: None,
+                last_played_at: None,
+            },
+        )
+        .unwrap();
+        let mods = dir.path().join("instances/test/minecraft/mods");
+        fs::create_dir_all(&mods).unwrap();
+        let source = candidates(&c, "mr:AANobbMI", "mods", &target("1.21.4"), None, &stop)
+            .await
+            .unwrap();
+        let bytes = c
+            .get(source.url)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap();
+        assert_eq!(hex::encode(Sha512::digest(&bytes)), source.hash);
+        fs::write(mods.join("renamed.jar.disabled"), bytes).unwrap();
+        let p = Plan::analyze(dir.path(), "test".into(), target("1.20.1"), None, &stop)
+            .await
+            .unwrap();
+        assert_eq!(p.rows[0].reason, None, "{}", p.summary());
+        assert!(!p.rows[0].reuse);
+        let dest = p.install(dir.path(), &stop).await.unwrap();
+        let path = validate::instance_minecraft_dir(dir.path(), &dest.id)
+            .unwrap()
+            .join(p.rows[0].destination().unwrap());
+        assert!(path.is_file());
+        assert!(path.to_str().unwrap().ends_with(".jar.disabled"));
+        assert_eq!(scan(dir.path(), "test", &stop).unwrap(), p.snapshot);
+    }
+}

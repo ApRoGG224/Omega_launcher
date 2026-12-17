@@ -4,6 +4,7 @@ mod bridge_catalog;
 mod bridge_crash;
 mod gemini_account;
 mod bridge_instances;
+mod bridge_transfer;
 mod bridge_launch;
 mod bridge_settings;
 mod bridge_social;
@@ -80,7 +81,7 @@ fn bind_single_instance_listener(sock_path: &Path) -> Option<UnixListener> {
 
 fn open_template_import(ui: &MainWindow, link: String) {
     let st = ui.global::<InstancesState>();
-    if st.get_create_busy() || st.get_import_busy() { return; }
+    if st.get_create_busy() || st.get_import_busy() || st.get_transfer_review() { return; }
     if st.get_create_modal_open() { ui.global::<InstancesActions>().invoke_close_create_modal(); }
     let actions = ui.global::<InstancesActions>();
     actions.invoke_open_import_modal();
@@ -237,6 +238,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     state::wire_stage_3d(&ui, data_dir.clone(), stage_char.clone());
     bridge_store::wire_store(&ui, data_dir.clone(), stage_char.clone());
     bridge_instances::wire_instances(&ui, data_dir.clone());
+    bridge_transfer::wire(&ui, data_dir.clone());
     bridge_catalog::wire_catalog(&ui, data_dir.clone());
     bridge_social::wire_social(&ui, social_rt.clone(), stage_char);
     bridge_settings::wire_settings(&ui, data_dir.clone());
@@ -420,7 +422,39 @@ mod tests {
                             ..Default::default()
                         },
                     ])));
+                let instances = w.global::<InstancesState>();
+                instances.set_instances(slint::ModelRc::new(slint::VecModel::from(vec![
+                    InstanceEntry { id: "source".into(), name: "Выживание".into(),
+                        mc_version: "1.21.4".into(), loader: "Fabric".into(),
+                        icon: "diamond_sword".into(), ..Default::default() }
+                ])));
                 save("verify_instances_folders.png");
+                instances.set_folder_labels(slint::ModelRc::new(slint::VecModel::from(vec!["Без папки".into(), "Выживание".into()])));
+                instances.set_create_modal_open(true);
+                instances.set_transfer_source("source".into());
+                instances.set_transfer_name("Выживание".into());
+                instances.set_transfer_from("1.21.4".into());
+                instances.set_create_version("1.20.1".into());
+                instances.set_version_loading(false);
+                instances.set_version_fallback(false);
+                instances.set_visible_versions(slint::ModelRc::new(slint::VecModel::from(vec![
+                    VersionCatalogEntry {id:"1.20.1".into(),vtype:"release".into(),..Default::default()}
+                ])));
+                instances.set_total_filtered_versions(1);
+                save("verify_transfer_form.png");
+                instances.set_transfer_ready(true);
+                instances.set_transfer_count(1);
+                instances.set_transfer_total(2);
+                instances.set_transfer_platform("Fabric 0.16.14 · Java 17".into());
+                instances.set_transfer_size("Скачать 1 MB · На диске 1 MB".into());
+                instances.set_transfer_rows(slint::ModelRc::new(slint::VecModel::from(vec![
+                    TransferRow { path: "mods/sodium.jar.disabled".into(), description: "Скачать · sodium-fabric.jar · 1 MB".into(), ..Default::default() },
+                    TransferRow { path: "resourcepacks/Мои текстуры".into(), description: "Нужна ручная проверка".into(), skipped: true, ..Default::default() }
+                ])));
+                instances.set_transfer_review(true);
+                save("verify_transfer_review.png");
+                instances.set_transfer_review(false);
+                instances.set_create_modal_open(false);
 
                 // 3) Catalog installation queue with a fallback thumbnail
                 w.set_active_screen("modrinth".into());

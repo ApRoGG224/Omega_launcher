@@ -31,7 +31,7 @@ struct ModrinthDependency {
     project_id: Option<String>,
 }
 
-const CURSEFORGE_KEY: &str = "$2a$10$bL4bIL5pUWqfcO7KQtnMReakwtfHbNKh6v1uTpKlzhwoueEJQnPnm";
+pub(crate) const CURSEFORGE_KEY: &str = "$2a$10$bL4bIL5pUWqfcO7KQtnMReakwtfHbNKh6v1uTpKlzhwoueEJQnPnm";
 
 #[derive(serde::Deserialize)]
 struct CfFile {

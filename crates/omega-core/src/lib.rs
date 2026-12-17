@@ -11,6 +11,7 @@ pub mod i18n;
 pub mod imports;
 pub mod installer;
 pub mod instance_creation;
+pub mod instance_transfer;
 pub mod instances_edit;
 pub mod java;
 pub mod launch;

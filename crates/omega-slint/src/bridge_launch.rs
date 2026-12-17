@@ -397,6 +397,7 @@ pub fn wire_launch_and_console(
     let on_play = Rc::new(move |target: Option<String>| {
         let Some(w) = ui_w.upgrade() else { return };
         if w.global::<ConsoleState>().get_crash_fix_busy() { return; }
+        if w.global::<crate::InstancesState>().get_transfer_review() { return; }
         if w.get_is_game_running() {
             if target.is_none() {
                 if let Some(sender) = game_stop.lock().unwrap().as_ref() {
@@ -746,6 +747,27 @@ pub fn wire_launch_and_console(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn console_history_is_bounded_and_clear_keeps_sequence_numbers() {
+        let store = ConsoleStore::new();
+        let long = "Ж".repeat(MAX_LOG_LINE_BYTES);
+        for n in 0..20_000 {
+            store.append(if n % 50 == 0 { &long } else { "обычная строка" });
+        }
+        store.append("[ERROR] final exception");
+        let before = {
+            let history = store.history.lock().unwrap();
+            assert!(history.rows.len() <= MAX_LOG_ROWS);
+            assert!(history.bytes <= MAX_LOG_BYTES);
+            assert_eq!(history.rows.back().unwrap().level, "ERROR");
+            history.rows.back().unwrap().line_num
+        };
+        store.clear();
+        store.append("new");
+        assert_eq!(store.text(), "new");
+        assert!(store.history.lock().unwrap().rows[0].line_num > before);
+    }
 
     #[test]
     fn oversized_jvm_line_keeps_the_following_error() {

@@ -1,0 +1,187 @@
+import { ListView } from "std-widgets.slint";
+import { Theme, I18n } from "../globals.slint";
+import { ModalShell, ObsidianButton } from "../components.slint";
+import { InstancesState, InstancesActions } from "instances.slint";
+
+export component TransferReview inherits ModalShell {
+    dialog-width: 760px;
+    dialog-height: 546px;
+    backdrop-clicked => { if (!InstancesState.create-busy) { InstancesActions.transfer-back(); } }
+    VerticalLayout {
+        padding: 22px;
+        spacing: 10px;
+        Text {
+            text: InstancesState.transfer-history ? InstancesState.transfer-name + " · " + InstancesState.transfer-from
+                : InstancesState.transfer-name + "   " + InstancesState.transfer-from + " → " + InstancesState.create-version;
+            font-family: Theme.font-ui;
+            font-size: 19px;
+            font-weight: 700;
+            color: Theme.text-primary;
+            overflow: elide;
+        }
+        Text {
+            text: InstancesState.transfer-history ? I18n.localize("Історія переносу", "История переноса", "Transfer history")
+                : InstancesState.archive-worlds ? I18n.localize("Світи з датапаками збережуться у world-backups поза грою.",
+                    "Миры с датапаками сохранятся в world-backups. Игра не откроет их автоматически.",
+                    "Worlds and their data packs stay in world-backups outside the game.")
+                : I18n.localize("Нова копія без світів та скриптів. Оригінал не зміниться.",
+                "Новая копия без миров и скриптов. Оригинал останется без изменений.",
+                "New copy without worlds or scripts. The original stays unchanged.");
+            color: Theme.text-muted;
+            font-size: 13px;
+            wrap: word-wrap;
+        }
+        if InstancesState.transfer-ready : HorizontalLayout {
+            spacing: 12px;
+            Text {
+                text: InstancesState.transfer-platform;
+                color: Theme.accent-sky;
+                font-size: 13px;
+                overflow: elide;
+            }
+            Text {
+                text: InstancesState.transfer-size;
+                color: Theme.text-primary;
+                horizontal-alignment: right;
+                font-size: 13px;
+            }
+        }
+        if InstancesState.transfer-ready : HorizontalLayout {
+            spacing: 6px;
+            height: 32px;
+            for title[i] in [
+                I18n.localize("Усі", "Все", "All") + " " + InstancesState.transfer-total,
+                I18n.localize("До копії", "В копию", "To copy") + " " + InstancesState.transfer-count,
+                I18n.localize("Пропущено", "Пропущено", "Skipped") + " " + (InstancesState.transfer-total - InstancesState.transfer-count),
+                I18n.localize("Залежності", "Зависимости", "Dependencies") + " " + InstancesState.transfer-deps
+            ] : ObsidianButton {
+                keyboard: true;
+                text: title;
+                font-size: 12px;
+                active: InstancesState.transfer-filter == i;
+                clicked => { InstancesState.transfer-filter = i; InstancesActions.transfer-refresh(); }
+            }
+            Rectangle {
+                horizontal-stretch: 1;
+                min-width: 130px;
+                background: Theme.bg-deep;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: search.has-focus ? Theme.accent-focus : Theme.panel-border;
+                search := TextInput {
+                    x: 10px;
+                    width: parent.width - 20px;
+                    height: parent.height;
+                    vertical-alignment: center;
+                    single-line: true;
+                    color: Theme.text-primary;
+                    text <=> InstancesState.transfer-query;
+                    accessible-label: I18n.localize("Пошук", "Поиск", "Search");
+                    edited => { InstancesActions.transfer-refresh(); }
+                }
+                if search.text == "" : Text {
+                    x: 10px;
+                    height: parent.height;
+                    vertical-alignment: center;
+                    text: search.accessible-label;
+                    color: Theme.text-muted;
+                    font-size: 12px;
+                }
+            }
+        }
+        if InstancesState.create-busy : Text {
+            text: InstancesState.transfer-installing
+                ? I18n.localize("Перевіряємо файли копії…", "Проверяем файлы копии…", "Verifying files…")
+                : I18n.localize("Перевіряємо версії та залежності…", "Проверяем версии и зависимости…", "Checking versions and dependencies…");
+            color: Theme.accent-sky;
+            vertical-stretch: 1;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        if !InstancesState.create-busy && InstancesState.transfer-rows.length > 0 : ListView {
+            vertical-stretch: 1;
+            for row in InstancesState.transfer-rows : Rectangle {
+                height: 56px;
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    spacing: 10px;
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 4px;
+                        horizontal-stretch: 1;
+                        Text {
+                            text: row.path;
+                            font-size: 13px;
+                            font-weight: 600;
+                            color: Theme.text-primary;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: row.description;
+                            font-size: 12px;
+                            color: row.excluded ? Theme.text-muted : row.skipped ? Theme.danger-text : Theme.accent-sky;
+                            overflow: elide;
+                        }
+                    }
+                    if !row.dependency && !InstancesState.transfer-history : ObsidianButton {
+                        width: 104px;
+                        height: 30px;
+                        keyboard: true;
+                        font-size: 12px;
+                        text: row.excluded ? I18n.localize("Повернути", "Вернуть", "Restore") : I18n.localize("Виключити", "Исключить", "Exclude");
+                        clicked => { InstancesActions.transfer-toggle(row.index); }
+                    }
+                }
+                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.panel-border; }
+            }
+        }
+        if !InstancesState.create-busy && InstancesState.transfer-rows.length == 0 : Text {
+            vertical-stretch: 1;
+            color: Theme.text-muted;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            text: InstancesState.transfer-ready ? I18n.localize("Немає файлів", "Нет файлов", "No files") : "";
+        }
+        if InstancesState.create-error != "" : Text {
+            text: InstancesState.create-error;
+            wrap: word-wrap;
+            font-size: 13px;
+            color: Theme.danger-text;
+        }
+        HorizontalLayout {
+            height: 36px;
+            spacing: 8px;
+            if !InstancesState.create-busy : ObsidianButton {
+                keyboard: true;
+                text: InstancesState.transfer-history ? I18n.localize("Закрити", "Закрыть", "Close") : I18n.localize("До версій", "К версиям", "Back to versions");
+                clicked => { InstancesActions.transfer-back(); }
+            }
+            if InstancesState.transfer-ready && !InstancesState.create-busy : ObsidianButton {
+                keyboard: true;
+                text: I18n.localize("Звіт", "Отчёт", "Report") + " TXT / JSON";
+                clicked => { InstancesActions.transfer-export(); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            if InstancesState.create-busy : ObsidianButton {
+                keyboard: true;
+                text: I18n.cancel;
+                clicked => { InstancesActions.transfer-cancel(); }
+            }
+            if InstancesState.transfer-ready && !InstancesState.create-busy : ObsidianButton {
+                keyboard: true;
+                primary: true;
+                width: 226px;
+                enabled: !InstancesState.transfer-rechecked || InstancesState.transfer-new > 0;
+                text: InstancesState.transfer-rechecked ? (InstancesState.transfer-new > 0
+                    ? I18n.localize("Встановити", "Установить", "Install") + " · " + InstancesState.transfer-new
+                    : I18n.localize("Нових файлів немає", "Новых файлов нет", "No new files"))
+                    : InstancesState.transfer-history ? I18n.localize("Перевірити пропущені", "Проверить пропущенные", "Recheck skipped files")
+                    : InstancesState.transfer-count == 0
+                    ? I18n.localize("Створити порожню копію", "Создать пустую копию", "Create empty copy")
+                    : I18n.localize("Створити копію", "Создать копию", "Create copy");
+                clicked => { InstancesActions.transfer-confirm(); }
+            }
+        }
+    }
+}

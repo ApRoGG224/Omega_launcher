@@ -42,6 +42,10 @@ export component CreateInstanceModal inherits ModalShell {
     dialog-width: 936px;
     dialog-height: 620px;
     property <bool> compact-preview: false;
+    property <bool> transferring: InstancesState.transfer-source != "";
+    property <string> display-name: InstancesState.preview-name != "" ? InstancesState.preview-name
+        : root.transferring ? InstancesState.transfer-name + " · " + InstancesState.create-version
+        : "Minecraft " + InstancesState.create-version;
     backdrop-clicked => { InstancesActions.close-create-modal(); }
 
     body := HorizontalLayout {
@@ -55,7 +59,9 @@ export component CreateInstanceModal inherits ModalShell {
             HorizontalLayout {
                 alignment: space-between;
                 Text {
-                    text: I18n.create-modal-title;
+                    text: root.transferring ? I18n.localize("Перенести збірку", "Перенести сборку", "Transfer instance")
+                        + " · " + InstancesState.transfer-from : I18n.create-modal-title;
+                    overflow: elide;
                     color: #ffffff;
                     font-family: Theme.font-ui;
                     font-size: 17px;
@@ -90,6 +96,17 @@ export component CreateInstanceModal inherits ModalShell {
                         background: #070a0f;
                         border-width: 1px;
                         border-color: instance-name.has-focus ? Theme.accent-focus : Theme.panel-border;
+                        if InstancesState.create-name == "" : Text {
+                            x: 10px;
+                            width: parent.width - 20px;
+                            height: parent.height;
+                            text: root.display-name;
+                            color: Theme.text-muted;
+                            font-family: Theme.font-ui;
+                            font-size: 13px;
+                            overflow: elide;
+                            vertical-alignment: center;
+                        }
                         instance-name := TextInput {
                             x: 10px;
                             width: parent.width - 20px;
@@ -247,6 +264,21 @@ export component CreateInstanceModal inherits ModalShell {
                     model: InstancesState.folder-labels;
                     current-index: InstancesState.create-folder-index;
                     selected(_) => { InstancesActions.select-create-folder(self.current-index); }
+                }
+                if root.transferring : Text {
+                    text: I18n.localize("Перевірка хешів", "Проверка хешей", "Hash lookup") + " · Modrinth, CurseForge";
+                    font-size: 11px;
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                if root.transferring : ObsidianButton {
+                    height: 30px;
+                    keyboard: true;
+                    active: InstancesState.archive-worlds;
+                    font-size: 12px;
+                    text: (self.active ? "✓ " : "") + I18n.localize("Архіви світів", "Архивы миров", "World archives");
+                    clicked => { InstancesState.archive-worlds = !InstancesState.archive-worlds; }
                 }
             }
 
@@ -434,7 +466,7 @@ export component CreateInstanceModal inherits ModalShell {
                 }
                 if root.compact-preview : Text {
                     horizontal-stretch: 1;
-                    text: (InstancesState.create-name == "" ? "Minecraft " + InstancesState.create-version : InstancesState.create-name)
+                    text: (root.display-name)
                         + " · " + InstancesState.create-ram-mb + " MB";
                     color: Theme.text-primary;
                     overflow: elide;
@@ -455,7 +487,7 @@ export component CreateInstanceModal inherits ModalShell {
                 }
                 HorizontalLayout {
                     spacing: 8px;
-                    if !body.wide : ObsidianButton {
+                    if !body.wide && !root.transferring : ObsidianButton {
                         keyboard: true;
                         text: I18n.localize("Поділитися", "Поделиться", "Share");
                         enabled: !InstancesState.create-busy && !InstancesState.create-ram-invalid;
@@ -470,10 +502,11 @@ export component CreateInstanceModal inherits ModalShell {
                     }
                     ObsidianButton {
                         keyboard: true;
-                        width: 132px;
+                        width: root.transferring ? 188px : 132px;
                         primary: true;
                         enabled: !InstancesState.create-busy && !InstancesState.create-ram-invalid;
-                        text: InstancesState.create-busy ? I18n.localize("Збереження…", "Сохранение…", "Saving…") : I18n.create-submit;
+                        text: InstancesState.create-busy ? I18n.localize("Збереження…", "Сохранение…", "Saving…") : root.transferring
+                            ? I18n.localize("Перевірити сумісність", "Проверить совместимость", "Check compatibility") : I18n.create-submit;
                         clicked => { InstancesActions.submit-create-instance(); }
                     }
                 }
@@ -501,7 +534,7 @@ export component CreateInstanceModal inherits ModalShell {
                     corner-radius: 12px;
                 }
                 Text {
-                    text: InstancesState.create-name == "" ? "Minecraft " + InstancesState.create-version : InstancesState.create-name;
+                    text: root.display-name;
                     color: Theme.text-primary;
                     font-size: 16px;
                     font-weight: 700;
@@ -518,7 +551,15 @@ export component CreateInstanceModal inherits ModalShell {
                     font-size: 12px;
                 }
                 Rectangle { vertical-stretch: 1; }
-                ObsidianButton {
+                if root.transferring : Text {
+                    text: I18n.localize("Перевіримо моди, ресурспаки та шейдери. Архіви світів можна додати окремо.",
+                        "Проверим моды, ресурспаки и шейдеры. Архивы миров можно добавить отдельно.",
+                        "Checks mods, resource packs and shaders. World archives are optional.");
+                    color: Theme.text-muted;
+                    wrap: word-wrap;
+                    font-size: 12px;
+                }
+                if !root.transferring : ObsidianButton {
                     keyboard: true;
                     text: I18n.localize("Поділитися", "Поделиться", "Share");
                     enabled: !InstancesState.create-busy && !InstancesState.create-ram-invalid;
@@ -744,6 +785,22 @@ export component InstanceEditorModal inherits ModalShell {
             }
             HorizontalLayout {
                 spacing: 6px;
+                if InstancesState.editor-has-history : ObsidianButton {
+                    height: 32px;
+                    width: 84px;
+                    keyboard: true;
+                    font-size: 11.5px;
+                    text: I18n.localize("Звіт", "Отчёт", "Report");
+                    clicked => { InstancesActions.transfer-history(); }
+                }
+                ObsidianButton {
+                    height: 32px;
+                    width: 96px;
+                    keyboard: true;
+                    font-size: 11.5px;
+                    text: I18n.localize("Перенести", "Перенести", "Transfer");
+                    clicked => { InstancesActions.open-transfer(InstancesState.editor-instance-id); }
+                }
                 ObsidianButton {
                     height: 32px;
                     width: 96px;

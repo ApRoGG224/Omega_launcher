@@ -30,7 +30,7 @@ impl CrashLog {
         if self.fabric_evidence.is_none() && missing_fabric_api(line) {
             self.fabric_evidence = Some(line.to_owned());
         }
-        if self.lines.back().is_some_and(|last| last == line) {
+        if self.lines.iter().any(|last| last == line) {
             return;
         }
         self.bytes += line.len() + 1;
@@ -125,6 +125,20 @@ fn mod_id(id: &str) -> bool {
 pub fn missing_fabric_api(line: &str) -> bool {
     line.split_once("requires any version of fabric-api")
         .is_some_and(|(_, suffix)| suffix.starts_with(", which is missing"))
+}
+
+/// Returns (required, current) Java releases only for explicit JVM diagnostics.
+pub fn bytecode_versions(line: &str) -> Option<(u16, u16)> {
+    fn release(text: &str) -> Option<u16> {
+        let (major, rest) = text.split_once('.')?;
+        if !rest.starts_with('0') { return None; }
+        let major = major.parse::<u16>().ok()?;
+        (49..=144).contains(&major).then(|| major - 44)
+    }
+    let (_, versions) = line.split_once("class file version ")?;
+    let required = release(versions)?;
+    let current = release(versions.split_once("class file versions up to ")?.1)?;
+    (required > current).then_some((required,current))
 }
 
 pub fn diagnose(log: &str, report: &str) -> Diagnosis {
@@ -372,6 +386,14 @@ mod tests {
         assert!(!missing_fabric_api(
             "Mod requires any version of fabric-api, but version 0.1 is installed"
         ));
+    }
+
+    #[test]
+    fn class_version_message_requires_two_consistent_versions() {
+        let line = "java.lang.UnsupportedClassVersionError: Game (class file version 65.0), this version of the Java Runtime only recognizes class file versions up to 61.0";
+        assert_eq!(bytecode_versions(line), Some((21, 17)));
+        assert_eq!(bytecode_versions(&line.replace("65.0","52.0")), None);
+        assert_eq!(bytecode_versions("UnsupportedClassVersionError"), None);
     }
 
     #[test]
