@@ -27,6 +27,7 @@ import type {
 } from "../../constants/launcherLayout";
 import { TopBarCustomizer } from "./settings/TopBarCustomizer";
 import { BottomBarCustomizer } from "./settings/BottomBarCustomizer";
+import { ThemeLibrary } from "./settings/ThemeLibrary";
 import { BackgroundCustomizer } from "./settings/BackgroundCustomizer";
 import type { AccountData, InstanceData } from "../../types";
 import "../../styles/screens.css";
@@ -138,7 +139,9 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   onNavigate,
 }) => {
   const [activeTab, setActiveTab] = useState<SettingsTab>("paths");
-  const [appearanceSubTab, setAppearanceSubTab] = useState<"topbar" | "bottombar" | "background">("topbar");
+  const [appearanceSubTab, setAppearanceSubTab] = useState<
+    "topbar" | "bottombar" | "background" | "themes"
+  >("topbar");
   const [bgFilter, setBgFilter] = useState<"all" | "shader" | "official" | "user">("all");
 
   const [initialSettings] = useState<StoredSettings>(() => {
@@ -1574,6 +1577,20 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
 
           <div className={`set-pn ${activeTab === "appearance" ? "on" : ""}`}>
             <div className="set-appearance-nav">
+              {menusCustomization && onUpdateMenusCustomization && (
+                <button
+                  type="button"
+                  className={`set-appearance-tab-btn ${appearanceSubTab === "themes" ? "active on" : ""}`}
+                  onClick={() => setAppearanceSubTab("themes")}
+                  aria-pressed={appearanceSubTab === "themes"}
+                >
+                  {globalLang === "uk"
+                    ? "Теми"
+                    : globalLang === "ru"
+                      ? "Темы"
+                      : "Themes"}
+                </button>
+              )}
               <button
                 type="button"
                 className={`set-appearance-tab-btn ${appearanceSubTab === "topbar" ? "active on" : ""}`}
@@ -1596,6 +1613,15 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 Задний фон
               </button>
             </div>
+
+            {appearanceSubTab === "themes" &&
+              menusCustomization &&
+              onUpdateMenusCustomization && (
+                <ThemeLibrary
+                  current={menusCustomization}
+                  onApply={onUpdateMenusCustomization}
+                />
+              )}
 
             {appearanceSubTab === "topbar" && (
               <TopBarCustomizer
