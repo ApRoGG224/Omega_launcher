@@ -8,6 +8,7 @@ import {
   readTheme,
   writeTheme,
 } from "../../../utils/themeFile";
+import { ThemeWorkshop } from "./ThemeWorkshop";
 import "./theme-library.css";
 
 interface Props {
@@ -161,6 +162,16 @@ export function ThemeLibrary({ current, onApply }: Props) {
         </button>
       </div>
       <small role="status">{message}</small>
+      <ThemeWorkshop
+        current={current}
+        onPreview={preview}
+        onApply={(theme) => {
+          request.current++;
+          setDraft(null);
+          setMessage("");
+          onApply(theme);
+        }}
+      />
     </section>
   );
 }

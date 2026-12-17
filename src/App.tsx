@@ -607,6 +607,9 @@ export const App: React.FC = () => {
 
   const [menusCustomization, setMenusCustomization] = useState<MenusCustomizationState>(() => {
     try {
+      if (new URLSearchParams(window.location.search).get("safe") === "1") {
+        return DEFAULT_MENUS_CUSTOMIZATION;
+      }
       const saved = localStorage.getItem("omega_menus_customization_v1");
       if (saved) {
         const parsed = JSON.parse(saved);
