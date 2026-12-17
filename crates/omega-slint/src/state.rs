@@ -1,6 +1,6 @@
 // State synchronization, skin face extraction, background decoding/blurring, and HUD/Theme binding.
 
-use image::{imageops::FilterType, DynamicImage, GenericImageView, RgbImage, Rgba, RgbaImage};
+use image::{imageops::FilterType, DynamicImage, GenericImageView, RgbImage, RgbaImage};
 use omega_core::customization::{
     bake_themed_panel_rgba, compute_panel_theme, load_settings, parse_hex_rgb, save_settings,
     LauncherSettings, ZoneCustomizationConfig,
@@ -140,38 +140,53 @@ pub fn rgba_to_slint_image(rgba: &RgbaImage) -> SlintImage {
     SlintImage::from_rgba8(buf)
 }
 
-/// Extracts a crisp nearest-neighbor 64x64 face (+ overlay hat layer) avatar from a Minecraft skin PNG.
-pub fn extract_skin_head_avatar(png_bytes: &[u8]) -> Option<SlintImage> {
-    let dyn_img = image::load_from_memory(png_bytes).ok()?;
-    let rgba = dyn_img.to_rgba8();
-    let (w, h) = rgba.dimensions();
-    if w < 64 || h < 32 {
+/// Use the same 64-pixel UV grid and alpha cutoff as the player renderer.
+fn skin_face(rgba: &RgbaImage) -> Option<RgbaImage> {
+    use image::Pixel;
+    if !matches!(rgba.dimensions(), (64, 32) | (64, 64)) {
         return None;
     }
-
-    let mut head = RgbaImage::new(8, 8);
-    for y in 0..8 {
-        for x in 0..8 {
-            let base = *rgba.get_pixel(8 + x, 8 + y);
-            let mut out = base;
-            if h >= 64 {
-                let hat = *rgba.get_pixel(40 + x, 8 + y);
-                if hat[3] > 16 {
-                    let a = hat[3] as f32 / 255.0;
-                    out = Rgba([
-                        (base[0] as f32 * (1.0 - a) + hat[0] as f32 * a) as u8,
-                        (base[1] as f32 * (1.0 - a) + hat[1] as f32 * a) as u8,
-                        (base[2] as f32 * (1.0 - a) + hat[2] as f32 * a) as u8,
-                        255,
-                    ]);
-                }
-            }
-            head.put_pixel(x, y, out);
+    Some(RgbaImage::from_fn(8, 8, |x, y| {
+        let mut base = *rgba.get_pixel(8 + x, 8 + y);
+        let hat = rgba.get_pixel(40 + x, 8 + y);
+        if hat[3] >= 24 {
+            base.blend(hat);
         }
-    }
+        base
+    }))
+}
 
+pub fn extract_skin_head_avatar(png_bytes: &[u8]) -> Option<SlintImage> {
+    let image = image::load_from_memory_with_format(png_bytes, image::ImageFormat::Png).ok()?;
+    let head = skin_face(&image.to_rgba8())?;
     let upscaled = image::imageops::resize(&head, 32, 32, FilterType::Nearest);
     Some(rgba_to_slint_image(&upscaled))
+}
+
+#[cfg(test)]
+mod avatar_tests {
+    use super::*;
+    use image::Rgba;
+
+    #[test]
+    fn face_uses_overlay_and_preserves_transparent_pixels() {
+        for height in [32, 64] {
+            let mut skin = RgbaImage::new(64, height);
+            let base = Rgba([16, 32, 128, 255]);
+            let hat = Rgba([222, 60, 90, 255]);
+            for y in 0..8 {
+                for x in 0..8 {
+                    skin.put_pixel(x + 8, y + 8, base);
+                    if x == y { skin.put_pixel(x + 40, y + 8, hat); }
+                }
+            }
+            let face = skin_face(&skin).unwrap();
+            let large = image::imageops::resize(&face, 32, 32, FilterType::Nearest);
+            let actual = image::imageops::resize(&large, 8, 8, FilterType::Nearest);
+            assert_eq!(actual, RgbaImage::from_fn(8, 8, |x,y| if x == y { hat } else { base }));
+        }
+        assert!(skin_face(&RgbaImage::new(20, 20)).is_none());
+    }
 }
 
 /// Locates `public/backgrounds` directory from workspace/executable context.

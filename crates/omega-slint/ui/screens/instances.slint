@@ -48,7 +48,38 @@ export struct EditorScreenshotRow {
     preview: image,
 }
 
+export struct TransferRow {
+    index: int,
+    path: string,
+    description: string,
+    skipped: bool,
+    excluded: bool,
+    dependency: bool,
+}
+
 export global InstancesState {
+    in-out property <string> transfer-source;
+    in-out property <string> transfer-name;
+    in-out property <string> transfer-from;
+    in-out property <bool> transfer-review;
+    in-out property <bool> archive-worlds;
+    in-out property <bool> transfer-history;
+    in-out property <bool> transfer-rechecked;
+    in-out property <int> transfer-new;
+    in-out property <bool> editor-has-history;
+    in-out property <bool> transfer-installing;
+    in-out property <bool> transfer-ready;
+    in-out property <string> transfer-platform;
+    in-out property <string> transfer-size;
+    in-out property <int> transfer-count;
+    in-out property <int> transfer-total;
+    in-out property <int> transfer-deps;
+    in-out property <[TransferRow]> transfer-rows;
+    in-out property <string> transfer-query;
+    in-out property <int> transfer-filter;
+    pure callback trim-name(string) -> string;
+    out property <string> preview-name: self.trim-name(self.create-name);
+
     in-out property <[InstanceEntry]> instances: [];
     in-out property <[FolderEntry]> folders: [];
     in-out property <[string]> folder-labels: [];
@@ -162,6 +193,14 @@ export global InstancesActions {
     callback open-instance-folder(string);
     callback create-shortcut(string);
 
+    callback open-transfer(string);
+    callback transfer-history();
+    callback transfer-back();
+    callback transfer-toggle(int);
+    callback transfer-refresh();
+    callback transfer-confirm();
+    callback transfer-export();
+    callback transfer-cancel();
     callback open-create-modal();
     callback close-create-modal();
     callback toggle-version-filter(string);
@@ -563,6 +602,15 @@ export component InstancesScreenView inherits Rectangle {
                                 height: 34px;
                                 text: I18n.editor-btn;
                                 clicked => { InstancesActions.open-editor(inst.id); }
+                            }
+
+                            ObsidianButton {
+                                height: 34px;
+                                width: 94px;
+                                font-size: 12px;
+                                keyboard: true;
+                                text: I18n.localize("Перенести", "Перенести", "Transfer");
+                                clicked => { InstancesActions.open-transfer(inst.id); }
                             }
 
                             ObsidianIconButton {

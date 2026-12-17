@@ -7,6 +7,7 @@
 
 import { Theme, I18n, HudState, HudActions, AccountEntry, DockShortcutEntry, ThemeGradient } from "globals.slint";
 import { TopBar, GitHubButton, SoundButton, TopBarAccountDropdown } from "topbar.slint";
+import { TransferReview } from "screens/transfer.slint";
 import { PlayDock } from "dock.slint";
 import {
     StoreScreenView, StoreState, StoreActions,
@@ -15,7 +16,7 @@ import {
 import {
     InstancesScreenView, InstancesState, InstancesActions,
     InstanceEntry, FolderEntry, VersionCatalogEntry,
-    EditorModRow, EditorWorldRow, EditorScreenshotRow
+    EditorModRow, EditorWorldRow, EditorScreenshotRow, TransferRow
 } from "screens/instances.slint";
 import {
     ModrinthScreenView, CatalogState, CatalogActions,
@@ -50,7 +51,7 @@ export {
     Theme, ThemeGradient, I18n, HudState, HudActions, AccountEntry, DockShortcutEntry,
     StoreState, StoreActions, InsideSkinEntry, RecentSkinEntry, MicrosoftCapeEntry,
     InstancesState, InstancesActions, InstanceEntry, FolderEntry, VersionCatalogEntry,
-    EditorModRow, EditorWorldRow, EditorScreenshotRow,
+    EditorModRow, EditorWorldRow, EditorScreenshotRow, TransferRow,
     CatalogState, CatalogActions, CatalogCardEntry, CatalogRow, CartItemEntry, CatalogDetailVersionEntry,
     AccountsActions, ModalState, ModalActions,
     ServersState, ServersActions, ServerEntry, MotdSpanEntry,
@@ -70,7 +71,7 @@ export component MainWindow inherits Window {
 
     in-out property <string> active-screen: "home";
     in-out property <bool> is-game-running: false;
-    property <bool> any-modal-open: InstancesState.create-modal-open
+    property <bool> any-modal-open: InstancesState.create-modal-open || InstancesState.transfer-review
         || InstancesState.import-modal-open
         || InstancesState.export-modal-open
         || InstancesState.editor-open
@@ -88,6 +89,10 @@ export component MainWindow inherits Window {
         height: 100%;
         capture-key-pressed(ev) => {
             if (ev.text == Key.Escape) {
+                if (InstancesState.transfer-review) {
+                    if (!InstancesState.create-busy) { InstancesActions.transfer-back(); }
+                    return accept;
+                }
                 if (HudState.account-dropdown-open
                     || InstancesState.folder-editing
                     || CatalogState.loader-dropdown-open
@@ -301,7 +306,8 @@ export component MainWindow inherits Window {
     }
 
     // Layer 4 Overlays: CreateInstance, ImportArchive, ExportInstance, InstanceEditor, CartQueue, CatalogDetail, OmegaLogin, ElyLogin, DeviceCode
-    if InstancesState.create-modal-open : CreateInstanceModal {}
+    if InstancesState.create-modal-open && !InstancesState.transfer-review : CreateInstanceModal {}
+    if InstancesState.transfer-review : TransferReview {}
     if InstancesState.import-modal-open : ImportArchiveModal {}
     if InstancesState.export-modal-open : ExportInstanceModal {}
     if InstancesState.editor-open : InstanceEditorModal {}

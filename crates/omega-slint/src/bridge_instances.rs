@@ -336,7 +336,11 @@ fn current_template(st: &InstancesState<'_>) -> InstanceTemplate {
     let version = st.get_create_version().to_string();
     let mut name = st.get_create_name().trim().to_string();
     if name.is_empty() {
-        name = format!("Minecraft {version}");
+        name = if st.get_transfer_source().is_empty() {
+            format!("Minecraft {version}")
+        } else {
+            format!("{} · {version}", st.get_transfer_name())
+        };
     }
     InstanceTemplate {
         schema: 1,
@@ -348,7 +352,7 @@ fn current_template(st: &InstancesState<'_>) -> InstanceTemplate {
     }
 }
 
-fn format_ram(st: &InstancesState<'_>) {
+pub(crate) fn format_ram(st: &InstancesState<'_>) {
     let mb = st.get_create_ram_mb();
     let text = if st.get_create_ram_gb() {
         (f64::from(mb) / 1024.0).to_string()
@@ -718,6 +722,7 @@ pub fn wire_instances(ui: &MainWindow, data_dir: PathBuf) {
                 st.set_create_folder_id(folder);
                 st.set_create_error("".into());
                 st.set_create_link("".into());
+                st.set_transfer_source("".into());
                 st.set_create_modal_open(true);
             }
         });
@@ -853,7 +858,12 @@ pub fn wire_instances(ui: &MainWindow, data_dir: PathBuf) {
             }
             st.set_create_error("".into());
             let folder = st.get_create_folder_id();
-            submit_template(&w, dir_c.clone(), template, (folder != "all").then(|| folder.to_string()), false);
+            let folder = (folder != "all").then(|| folder.to_string());
+            if st.get_transfer_source().is_empty() {
+                submit_template(&w, dir_c.clone(), template, folder, false);
+            } else {
+                crate::bridge_transfer::analyze(&w, dir_c.clone(), template, folder);
+            }
         });
     }
     {
@@ -1225,6 +1235,7 @@ pub fn wire_instances(ui: &MainWindow, data_dir: PathBuf) {
                         .and_then(|id| st.get_folders().iter().position(|folder| folder.id == id))
                         .unwrap_or_default();
                     st.set_editor_folder_index(index as i32);
+                    st.set_editor_has_history(inst.id.starts_with("inst_transfer_"));
                     st.set_editor_instance_id(inst.id.clone().into());
                     st.set_editor_instance_name(inst.name.into());
                     st.set_editor_instance_version(inst.mc_version.into());

@@ -96,6 +96,15 @@ fn repair_label(change: &Repair, lang: Lang) -> String {
 }
 
 fn explain(diagnosis: &Diagnosis, lang: Lang) -> String {
+    if diagnosis.finding == Finding::JavaVersion {
+        if let Some((required, current)) = crash_diagnosis::bytecode_versions(&diagnosis.evidence) {
+            return match lang {
+                Lang::Ru => format!("Запущена Java {current}. Для этого класса нужна Java {required} или новее. Проверьте путь к Java в настройках сборки."),
+                Lang::Uk => format!("Запущено Java {current}. Для цього класу потрібна Java {required} або новіша. Перевірте шлях до Java у налаштуваннях збірки."),
+                Lang::En => format!("Java {current} is running. This class requires Java {required} or later. Check the Java path in instance settings."),
+            };
+        }
+    }
     if let Some(details) = crash_diagnosis::fabric_dependency(&diagnosis.evidence) {
         let dependency = if details.dependency == "fabric-api" { "Fabric API" } else { details.dependency };
         let requirement = if details.requirement == "any version" {
@@ -331,7 +340,17 @@ pub fn wire(ui: &MainWindow, data_dir: &Path, panel: &CrashPanel) {
                             }
                         }
                     }
-                    (lang, diagnosis, change, signals)
+                    let mut explanation = explain(&diagnosis, lang);
+                    if run.instance_id.starts_with("inst_transfer_") {
+                        if let Ok(plan) = omega_core::instance_transfer::Plan::history(&dir, &run.instance_id) {
+                            let skipped = plan.rows().iter().filter(|r| r.reason.is_some()).count();
+                            if skipped > 0 {
+                                let label = tr(lang, "Пропущено під час переносу", "Пропущено при переносе", "Skipped in transfer");
+                                explanation.push_str(&format!(" {label} · {skipped}."));
+                            }
+                        }
+                    }
+                    (lang, explanation, diagnosis, change, signals)
                 })
                 .await;
                 let _ = slint::invoke_from_event_loop(move || {
@@ -343,10 +362,10 @@ pub fn wire(ui: &MainWindow, data_dir: &Path, panel: &CrashPanel) {
                     let cs = win.global::<ConsoleState>();
                     cs.set_crash_busy(false);
                     match result {
-                        Ok((lang, diagnosis, change, signals)) => {
+                        Ok((lang, explanation, diagnosis, change, signals)) => {
                             session.analyzed = true;
                             cs.set_cloud_review(manual && !signals.is_empty());
-                            cs.set_crash_diagnosis(explain(&diagnosis, lang).into());
+                            cs.set_crash_diagnosis(explanation.into());
                             cs.set_cloud_signals(signals.into());
                             cs.set_crash_evidence(diagnosis.evidence.into());
                             if let Some(change) = change.as_ref() {

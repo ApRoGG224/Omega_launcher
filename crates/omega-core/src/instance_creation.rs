@@ -17,7 +17,7 @@ pub const ICONS: &[&str] = &[
     "netherite_sword",
 ];
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct InstanceTemplate {
     pub schema: u8,
