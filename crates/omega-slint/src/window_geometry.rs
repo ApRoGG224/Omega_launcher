@@ -11,11 +11,14 @@ thread_local! {
 }
 
 pub fn hide_for_game(
-    window: &slint::Window,
+    ui: &crate::MainWindow,
     data_dir: Option<&Path>,
 ) -> Result<(), slint::PlatformError> {
+    use slint::ComponentHandle;
+    let window = ui.window();
     let geometry = WindowGeometry::capture(window);
     window.hide()?;
+    crate::state::sync_renderers(ui);
     HIDDEN_WINDOW.set(geometry);
     if let (Some(geometry), Some(data_dir)) = (geometry, data_dir) {
         let data_dir = data_dir.to_owned();
@@ -24,12 +27,15 @@ pub fn hide_for_game(
     Ok(())
 }
 
-pub fn show_after_game(window: &slint::Window) -> Result<(), slint::PlatformError> {
+pub fn show_after_game(ui: &crate::MainWindow) -> Result<(), slint::PlatformError> {
+    use slint::ComponentHandle;
+    let window = ui.window();
     let geometry = HIDDEN_WINDOW.get();
     if let Some(geometry) = geometry {
         geometry.apply(window);
     }
     window.show()?;
+    crate::state::sync_renderers(ui);
     if let Some(geometry) = HIDDEN_WINDOW.take() {
         geometry.apply_mode(window);
         geometry.restore_in_niri();
