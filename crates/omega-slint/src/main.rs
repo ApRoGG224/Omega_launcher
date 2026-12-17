@@ -162,8 +162,19 @@ fn seed_defaults_if_empty(data_dir: &std::path::Path) {
     }
 }
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+mod memory;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    memory::configure();
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .max_blocking_threads(2)
+        .enable_all()
+        .build()?
+        .block_on(run())
+}
+
+async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Let winit select an accelerated renderer and fall back when unavailable.
     if std::env::var_os("SLINT_BACKEND").is_none() {
         std::env::set_var("SLINT_BACKEND", "winit");
@@ -246,7 +257,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let dir_u = dir_ipc.clone();
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(win) = ui_w.upgrade() {
-                            let _ = window_geometry::show_after_game(win.window());
+                            let _ = window_geometry::show_after_game(&win);
                             if let Some(link) = cmd.strip_prefix("IMPORT:") {
                                 open_template_import(&win, link.to_owned());
                             } else if let Some(inst_id) = cmd.strip_prefix("LAUNCH:") {

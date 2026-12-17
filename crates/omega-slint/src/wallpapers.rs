@@ -238,6 +238,8 @@ pub async fn load(ui_weak: slint::Weak<MainWindow>, request: u64, path: Option<P
                 }
                 ui.global::<HudState>()
                     .set_bg_image(rgb_to_slint_image(&image));
+                drop(image);
+                crate::memory::trim_later();
             }
         });
     }

@@ -10,19 +10,37 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 thread_local! {
+    static RELEASE_COS: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
     static STORE_COS_TIMER: RefCell<Option<slint::Timer>> = const { RefCell::new(None) };
 }
 
 /// Starts the Store 3D cosmetics preview timer only while Store -> Cosmetics is active.
 pub fn sync_cos_timer(ui: &MainWindow) {
-    let active = ui.get_active_screen() == "store"
-        && ui.global::<StoreState>().get_active_tab() == "cos";
+    let st = ui.global::<StoreState>();
+    let store = ui.get_active_screen() == "store" && ui.window().is_visible();
+    let active = store && st.get_active_tab() == "cos";
+    if ui.get_active_screen() != "store" || st.get_active_tab() != "capes" {
+        st.set_capes(ModelRc::default());
+    }
+    if ui.get_active_screen() != "store" || st.get_active_tab() != "skins" {
+        st.set_inside_skins(ModelRc::default());
+        st.set_skins_last_page(0);
+        st.set_skins_loading(false);
+        st.set_skins_loading_more(false);
+    }
     STORE_COS_TIMER.with(|cell| {
         if let Some(timer) = cell.borrow().as_ref() {
             if active {
                 timer.restart();
-            } else {
+            } else if timer.running() {
                 timer.stop();
+                st.set_crown_preview_image(SlintImage::default());
+                st.set_wardrobe_preview_image(SlintImage::default());
+                RELEASE_COS.with(|release| {
+                    if let Some(send) = release.borrow().as_ref() {
+                        send();
+                    }
+                });
             }
         }
     });
@@ -270,6 +288,7 @@ fn load_inside_skins_page(
             }
             let Some(ui) = ui_weak.upgrade() else { return };
             let st = ui.global::<StoreState>();
+            if ui.get_active_screen() != "store" || st.get_active_tab() != "skins" { return; }
             let incoming = match fetched {
                 Ok(items) => items,
                 Err(error) => {
@@ -342,6 +361,7 @@ fn load_inside_skins_page(
                 scroll_y -= added_count.div_ceil(4) as f32 * SKIN_ROW_PITCH;
             }
             st.set_inside_skins(ModelRc::new(VecModel::from(rows)));
+            crate::memory::trim_later();
             st.set_skins_scroll_y(scroll_y);
             st.set_skins_loading(false);
             st.set_skins_loading_more(false);
@@ -405,6 +425,7 @@ fn load_microsoft_capes_async(
                     if let Some(w) = ui_weak.upgrade() {
                         let st = w.global::<StoreState>();
                         st.set_capes_loading(false);
+                        if w.get_active_screen() != "store" || st.get_active_tab() != "capes" { return; }
                         st.set_capes_error("".into());
                         let entries: Vec<MicrosoftCapeEntry> = rendered
                             .into_iter()
@@ -451,29 +472,6 @@ pub fn wire_store(
     }
     refresh_recent_ui(ui, &data_dir);
 
-    // Pre-render static Crown + Wardrobe initial snapshots once using reused buffers
-    {
-        let g = stage.lock().unwrap();
-        let mut cras = SoftRasterizer::new(180, 145, 32.0);
-        let crown_bytes = render_crown_3d_preview_into(&mut cras, 0.3, 0.0, 0.0);
-        let crown_buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(crown_bytes, 180, 145);
-
-        let mut wras = SoftRasterizer::new(360, 420, 38.0);
-        let ward_bytes = render_wardrobe_3d_preview_into(
-            &mut wras,
-            &g.skin,
-            g.is_alex,
-            g.cape.as_ref(),
-            g.pose.crown_equipped,
-            "full",
-        );
-        let ward_buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(ward_bytes, 360, 420);
-
-        let st = ui.global::<StoreState>();
-        st.set_crown_preview_image(SlintImage::from_rgba8(crown_buf));
-        st.set_wardrobe_preview_image(SlintImage::from_rgba8(ward_buf));
-    }
-
     let skins_request_sequence = Arc::new(AtomicU64::new(0));
 
     // Crown live 24 FPS preview timer + single persistent worker thread (zero cross-thread buffer allocs)
@@ -486,9 +484,11 @@ pub fn wire_store(
     let stage_cos = stage.clone();
     let cos_in_flight = Arc::new(AtomicBool::new(false));
     let cos_start = Instant::now();
-    let crown_front = Arc::new(StdMutex::new(vec![0u8; 180 * 145 * 4]));
-    let ward_front = Arc::new(StdMutex::new(vec![0u8; 360 * 420 * 4]));
-    let (cos_tx, cos_rx) = std::sync::mpsc::sync_channel::<CosTick>(1);
+    let (cos_tx, cos_rx) = std::sync::mpsc::channel::<Option<CosTick>>();
+    let cleanup = cos_tx.clone();
+    RELEASE_COS.with(|slot| *slot.borrow_mut() = Some(Box::new(move || {
+        let _ = cleanup.send(None);
+    })));
 
     fn compute_wardrobe_key(
         skin: &[u8],
@@ -517,32 +517,32 @@ pub fn wire_store(
 
     {
         let st_ref = stage_cos.clone();
-        let crown_w = crown_front.clone();
-        let ward_w = ward_front.clone();
         let ui_p = ui_cos.clone();
         let done = cos_in_flight.clone();
         let _ = std::thread::Builder::new()
             .name("omega-store3d".to_string())
             .spawn(move || {
-                let mut cras = SoftRasterizer::new(180, 145, 32.0);
-                let mut wras = SoftRasterizer::new(360, 420, 38.0);
-                let mut last_wardrobe_key = 0u64;
-
+                let mut buffers = None;
+                let mut last_wardrobe_key = None;
                 while let Ok(tick) = cos_rx.recv() {
+                    let Some(tick) = tick else {
+                        buffers = None;
+                        last_wardrobe_key = None;
+                        crate::memory::trim_process_heap();
+                        continue;
+                    };
+                    let (cras, wras) = buffers.get_or_insert_with(|| (
+                        SoftRasterizer::new(180, 145, 32.0),
+                        SoftRasterizer::new(360, 420, 38.0),
+                    ));
                     let focus_zone = match tick.focus {
                         1 => "head",
                         2 => "back",
                         _ => "full",
                     };
-                    let crown_bytes = render_crown_3d_preview_into(&mut cras, tick.elapsed, 0.0, 0.0);
-                    {
-                        let mut dst = crown_w.lock().unwrap();
-                        if dst.len() == crown_bytes.len() {
-                            dst.copy_from_slice(crown_bytes);
-                        }
-                    }
-
-                    let ward_updated = {
+                    let crown_bytes = render_crown_3d_preview_into(cras, tick.elapsed, 0.0, 0.0);
+                    let cbuf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(crown_bytes, 180, 145);
+                    let wardrobe = {
                         let g = st_ref.lock().unwrap();
                         let key = compute_wardrobe_key(
                             g.skin.as_raw(),
@@ -551,43 +551,32 @@ pub fn wire_store(
                             g.pose.crown_equipped,
                             focus_zone,
                         );
-                        if key != last_wardrobe_key {
+                        if Some(key) != last_wardrobe_key {
                             let bytes = render_wardrobe_3d_preview_into(
-                                &mut wras,
+                                wras,
                                 &g.skin,
                                 g.is_alex,
                                 g.cape.as_ref(),
                                 g.pose.crown_equipped,
                                 focus_zone,
                             );
-                            let mut wdst = ward_w.lock().unwrap();
-                            if wdst.len() == bytes.len() {
-                                wdst.copy_from_slice(bytes);
-                            }
-                            last_wardrobe_key = key;
-                            true
+                            last_wardrobe_key = Some(key);
+                            Some(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(bytes, 360, 420))
                         } else {
-                            false
+                            None
                         }
                     };
 
-                    let crown_ui = crown_w.clone();
-                    let ward_ui = ward_w.clone();
                     let ui_c = ui_p.clone();
                     let done_c = done.clone();
                     if slint::invoke_from_event_loop(move || {
-                        if let Some(w) = ui_c.upgrade() {
-                            let cbuf = {
-                                let src = crown_ui.lock().unwrap();
-                                SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&src, 180, 145)
-                            };
+                        if let Some(w) = ui_c.upgrade().filter(|w| {
+                            w.window().is_visible() && w.get_active_screen() == "store"
+                                && w.global::<StoreState>().get_active_tab() == "cos"
+                        }) {
                             let st = w.global::<StoreState>();
                             st.set_crown_preview_image(SlintImage::from_rgba8(cbuf));
-                            if ward_updated {
-                                let wbuf = {
-                                    let wsrc = ward_ui.lock().unwrap();
-                                    SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&wsrc, 360, 420)
-                                };
+                            if let Some(wbuf) = wardrobe {
                                 st.set_wardrobe_preview_image(SlintImage::from_rgba8(wbuf));
                             }
                         }
@@ -626,7 +615,7 @@ pub fn wire_store(
                     _ => 0,
                 };
                 let elapsed = cos_start.elapsed().as_secs_f32();
-                if cos_tx.try_send(CosTick { elapsed, focus }).is_err() {
+                if cos_tx.send(Some(CosTick { elapsed, focus })).is_err() {
                     cos_in_flight.store(false, Ordering::Release);
                 }
             },

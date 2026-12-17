@@ -528,6 +528,7 @@ fn spawn_catalog_search(
                     });
                     tokio::time::sleep(std::time::Duration::from_millis(24)).await;
                 }
+                crate::memory::trim_later();
             }
             Err(e) => {
                 let _ = slint::invoke_from_event_loop(move || {
@@ -1088,7 +1089,7 @@ pub fn wire_catalog(ui: &MainWindow, data_dir: PathBuf) {
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(win) = ui_inner.upgrade() {
                         let st = win.global::<CatalogState>();
-                        if st.get_detail_project_id().as_str() != proj_id {
+                        if !st.get_detail_open() || st.get_detail_project_id().as_str() != proj_id || st.get_detail_source().as_str() != source_str {
                             return;
                         }
                         st.set_detail_loading(false);
@@ -1151,7 +1152,12 @@ pub fn wire_catalog(ui: &MainWindow, data_dir: PathBuf) {
         let ui_w = ui.as_weak();
         actions.on_close_details(move || {
             if let Some(w) = ui_w.upgrade() {
-                w.global::<CatalogState>().set_detail_open(false);
+                let st = w.global::<CatalogState>();
+                st.set_detail_open(false);
+                st.set_detail_versions(ModelRc::default());
+                st.set_detail_body("".into());
+                st.set_detail_icon(Default::default());
+                crate::memory::trim_later();
             }
         });
     }

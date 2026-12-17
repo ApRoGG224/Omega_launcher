@@ -261,7 +261,7 @@ fn capture_game_line(
     let _ = slint::invoke_from_event_loop(move || {
         let Some(win) = ui.upgrade() else { return };
         // Fabric may keep the JVM alive until its error dialog is dismissed.
-        let _ = crate::window_geometry::show_after_game(win.window());
+        let _ = crate::window_geometry::show_after_game(&win);
         win.global::<HudActions>().invoke_navigate("console".into());
         panel.show(&win, run, "Fabric", lang);
         win.global::<ConsoleActions>().invoke_analyze_crash(false);
@@ -557,7 +557,7 @@ pub fn wire_launch_and_console(
                                 hud.set_bg_image(slint::Image::default());
                                 hud.set_stage_char_image(slint::Image::default());
                                 let _ = crate::window_geometry::hide_for_game(
-                                    win.window(),
+                                    &win,
                                     close_after_play.then_some(dir_run.as_path()),
                                 );
                             }
@@ -690,7 +690,7 @@ pub fn wire_launch_and_console(
                                 }
                             }
                             if hide_win {
-                                let _ = crate::window_geometry::show_after_game(win.window());
+                                let _ = crate::window_geometry::show_after_game(&win);
                                 let ui_bg = win.as_weak();
                                 let bg_dir = dir_u.clone();
                                 let request = crate::wallpapers::next_request();

@@ -26,7 +26,29 @@ static IS_HOME_SCREEN: AtomicBool = AtomicBool::new(true);
 
 thread_local! {
     static TOAST_TIMER: RefCell<Option<Timer>> = const { RefCell::new(None) };
+    static RELEASE_STAGE: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
     static STAGE_TIMER: RefCell<Option<Timer>> = const { RefCell::new(None) };
+}
+
+pub fn sync_renderers(ui: &MainWindow) {
+    let home = ui.get_active_screen() == "home" && ui.window().is_visible();
+    IS_HOME_SCREEN.store(home, Ordering::Relaxed);
+    STAGE_TIMER.with(|cell| {
+        if let Some(timer) = cell.borrow().as_ref() {
+            if home {
+                timer.restart();
+            } else if timer.running() {
+                timer.stop();
+                ui.global::<HudState>().set_stage_char_image(SlintImage::default());
+                RELEASE_STAGE.with(|release| {
+                    if let Some(send) = release.borrow().as_ref() {
+                        send();
+                    }
+                });
+            }
+        }
+    });
+    crate::bridge_store::sync_cos_timer(ui);
 }
 
 const DEFAULT_SKIN_APROGG: &[u8] = include_bytes!("../assets/skins/aprogg.png");
@@ -1042,18 +1064,7 @@ pub fn wire_hud(ui: &MainWindow, data_dir: PathBuf, stage: Arc<StdMutex<StageCha
                 hud.set_active_screen(screen.clone());
                 w.set_active_screen(screen.clone());
 
-                let on_home = screen == "home";
-                IS_HOME_SCREEN.store(on_home, Ordering::Relaxed);
-                STAGE_TIMER.with(|cell| {
-                    if let Some(timer) = cell.borrow().as_ref() {
-                        if on_home {
-                            timer.restart();
-                        } else {
-                            timer.stop();
-                        }
-                    }
-                });
-                crate::bridge_store::sync_cos_timer(&w);
+                sync_renderers(&w);
                 w.global::<crate::SettingsActions>()
                     .invoke_refresh_backgrounds();
 
@@ -1554,16 +1565,15 @@ pub fn wire_stage_3d(
     let ui_loop = ui.as_weak();
     let in_flight = Arc::new(AtomicBool::new(false));
     let last_tick = Arc::new(StdMutex::new(Instant::now()));
-    let front_pixels = Arc::new(StdMutex::new(vec![
-        0u8;
-        (StageCharacter::SPRITE_W * StageCharacter::SPRITE_H * 4) as usize
-    ]));
-    let (tick_tx, tick_rx) = std::sync::mpsc::sync_channel::<StageTick>(1);
+    let (tick_tx, tick_rx) = std::sync::mpsc::channel::<Option<StageTick>>();
+    let cleanup = tick_tx.clone();
+    RELEASE_STAGE.with(|slot| *slot.borrow_mut() = Some(Box::new(move || {
+        let _ = cleanup.send(None);
+    })));
     let _ = &data_dir;
 
     {
         let stage_w = stage.clone();
-        let pixels_w = front_pixels.clone();
         let ui_push = ui_loop.clone();
         let flight_done = in_flight.clone();
         let fps_ref = current_fps.clone();
@@ -1571,6 +1581,14 @@ pub fn wire_stage_3d(
             .name("omega-stage3d".to_string())
             .spawn(move || {
                 while let Ok(tick) = tick_rx.recv() {
+                    let Some(tick) = tick else {
+                        let mut g = stage_w.lock().unwrap();
+                        g.ras.color = Vec::new();
+                        g.ras.zbuf = Vec::new();
+                        drop(g);
+                        crate::memory::trim_process_heap();
+                        continue;
+                    };
                     let align = match tick.align_code {
                         1 => "left",
                         2 => "right",
@@ -1590,13 +1608,9 @@ pub fn wire_stage_3d(
                     let shadow_op = (0.55 - height_above * 0.018).max(0.0);
                     let shadow_w = 92.0 * shadow_scale;
                     let target_fps = g.target_fps();
-                    let sprite = g.render_sprite();
-                    {
-                        let mut dst = pixels_w.lock().unwrap();
-                        if dst.len() == sprite.len() {
-                            dst.copy_from_slice(sprite);
-                        }
-                    }
+                    let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
+                        g.render_sprite(), StageCharacter::SPRITE_W, StageCharacter::SPRITE_H,
+                    );
                     drop(g);
 
                     let cx = feet_sx - (StageCharacter::SPRITE_W as f32) * 0.5;
@@ -1606,20 +1620,13 @@ pub fn wire_stage_3d(
                     let sx = feet_sx - shadow_w * 0.5;
                     let sy = sh_sy - 7.0;
 
-                    let pixels_ui = pixels_w.clone();
                     let ui_c = ui_push.clone();
                     let done_ui = flight_done.clone();
                     let fps_ui = fps_ref.clone();
                     if slint::invoke_from_event_loop(move || {
-                        if let Some(w) = ui_c.upgrade() {
-                            let buf = {
-                                let src = pixels_ui.lock().unwrap();
-                                SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
-                                    &src,
-                                    StageCharacter::SPRITE_W,
-                                    StageCharacter::SPRITE_H,
-                                )
-                            };
+                        if let Some(w) = ui_c.upgrade().filter(|w| {
+                            w.get_active_screen() == "home" && w.window().is_visible()
+                        }) {
                             let hud = w.global::<HudState>();
                             hud.set_stage_char_image(SlintImage::from_rgba8(buf));
                             hud.set_stage_char_x(cx);
@@ -1691,12 +1698,12 @@ pub fn wire_stage_3d(
             };
 
             if tick_tx
-                .try_send(StageTick {
+                .send(Some(StageTick {
                     dt,
                     win_w,
                     win_h,
                     align_code,
-                })
+                }))
                 .is_err()
             {
                 in_flight.store(false, Ordering::Release);
