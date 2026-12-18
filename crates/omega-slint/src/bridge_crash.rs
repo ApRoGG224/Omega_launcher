@@ -88,9 +88,9 @@ fn repair_label(change: &Repair, lang: Lang) -> String {
         ),
         Repair::FabricApi => tr(
             lang,
-            "Встановити сумісну Fabric API",
-            "Установить совместимую Fabric API",
-            "Install compatible Fabric API",
+            "Відновити сумісну Fabric API",
+            "Восстановить совместимую Fabric API",
+            "Restore compatible Fabric API",
         ).to_owned(),
     }
 }
@@ -505,10 +505,7 @@ pub fn wire(ui: &MainWindow, data_dir: &Path, panel: &CrashPanel) {
                         .await
                         .unwrap_or_else(|err| Err(err.to_string()))
                     }
-                    Repair::FabricApi => match omega_core::download::resolve_crash_dependency("fabric-api", &run.version).await {
-                        Ok(plan) => install_dependency(&dir, &run, plan).await,
-                        Err(error) => Err(error),
-                    },
+                    Repair::FabricApi => restore_fabric_api(&dir, &run).await,
                     Repair::Dependency(plan) => install_dependency(&dir, &run, plan).await,
                 };
                 let lang = active_lang(&dir);
@@ -636,7 +633,7 @@ async fn validate_gemini_action(
                         requirement.dependency == id && requirement.requirement == "any version"
                     });
             if supported {
-                omega_core::download::resolve_crash_dependency(id, &run.version)
+                omega_core::download::resolve_crash_dependency(id, &run.version, &root)
                     .await
                     .ok()
                     .map(Repair::Dependency)
@@ -665,16 +662,22 @@ async fn validate_gemini_action(
     }
 }
 
+async fn restore_fabric_api(dir: &Path, run: &CrashRun) -> Result<(), String> {
+    let root = crash_diagnosis::validate_instance_root(dir, &run.instance_id)?;
+    let plan =
+        omega_core::download::resolve_crash_dependency("fabric-api", &run.version, &root).await?;
+    install_dependency(dir, run, plan).await
+}
+
 async fn install_dependency(
     dir: &Path,
     run: &CrashRun,
     plan: omega_core::download::CrashDependency,
 ) -> Result<(), String> {
-    let bytes = omega_core::download::download_repair_jar(&plan).await?;
     let dir = dir.to_owned();
     let id = run.instance_id.clone();
     let version = run.version.clone();
-    tokio::task::spawn_blocking(move || {
+    let apply = move |plan, bytes: Option<Vec<u8>>| -> Result<bool, String> {
         let root = checked_root(&dir, &id)?;
         let conn = omega_core::db::init_db(&dir)?;
         let unchanged = omega_core::db::load_instances(&conn)?
@@ -687,10 +690,28 @@ async fn install_dependency(
         if !unchanged {
             return Err("The instance version or loader changed.".into());
         }
-        omega_core::download::apply_crash_dependency(&conn, &root, &id, &plan, &bytes)
-    })
-    .await
-    .map_err(|error| error.to_string())?
+        if omega_core::download::reenable_crash_dependency(&conn, &root, &id, &plan)? {
+            return Ok(true);
+        }
+        if let Some(bytes) = bytes {
+            omega_core::download::apply_crash_dependency(&conn, &root, &id, &plan, &bytes)?;
+            return Ok(true);
+        }
+        Ok(false)
+    };
+    let check_local = apply.clone();
+    let local_plan = plan.clone();
+    if tokio::task::spawn_blocking(move || check_local(local_plan, None))
+        .await
+        .map_err(|error| error.to_string())??
+    {
+        return Ok(());
+    }
+    let bytes = omega_core::download::download_repair_jar(&plan).await?;
+    tokio::task::spawn_blocking(move || apply(plan, Some(bytes)))
+        .await
+        .map_err(|error| error.to_string())??;
+    Ok(())
 }
 
 fn can_edit(win: &MainWindow) -> bool {
