@@ -68,3 +68,40 @@ it("asks before installing a local archive and tracks identical themes separatel
   savePackages([]);
   localStorage.removeItem("omega_launcher_lang");
 });
+
+it("restores the previous version after reopening and keeps the update available", async () => {
+  const { createPackage, loadLibrary, savePackages } =
+    await import("../../../utils/themePackage");
+  const first = createPackage(
+    { id: "night", version: 1, author: "Tess", name: "Night", description: "" },
+    THEMES.Midnight,
+  );
+  const second = { ...first, version: 2, zones: THEMES.Blue };
+  savePackages([first]);
+  savePackages([second]);
+  localStorage.setItem("omega_launcher_lang", "ru");
+  const apply = vi.fn();
+  const view = (theme: typeof THEMES.Omega) => (
+    <LanguageProvider>
+      <ThemeLibrary current={theme} onApply={apply} />
+    </LanguageProvider>
+  );
+  const { rerender } = render(view(THEMES.Omega));
+  fireEvent.click(screen.getByText(/Night · Tess/));
+  fireEvent.click(screen.getByText("Просмотр"));
+  expect(apply).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText("Применить"));
+  rerender(view(second.zones));
+  expect(screen.getByText("Выключить")).toBeInTheDocument();
+  fireEvent.click(screen.getByText("Вернуть v1"));
+  expect(apply).toHaveBeenLastCalledWith(first.zones);
+  expect(loadLibrary()).toEqual({ items: [first], previous: [second] });
+  rerender(view(first.zones));
+  fireEvent.click(screen.getByText("Вернуть v2"));
+  expect(apply).toHaveBeenLastCalledWith(second.zones);
+  expect(loadLibrary()).toEqual({ items: [second], previous: [first] });
+  fireEvent.click(screen.getByText("Удалить"));
+  expect(loadLibrary()).toEqual({ items: [], previous: [] });
+  localStorage.removeItem("omega_launcher_lang");
+  localStorage.removeItem("omega_active_theme_package_v1");
+});

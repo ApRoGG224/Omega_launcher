@@ -145,18 +145,74 @@ export function installPackage(items: ThemePackage[], input: ThemePackage) {
   return [item, ...items.filter((entry) => entry.id !== item.id)];
 }
 
-export function loadPackages(): ThemePackage[] {
-  try {
-    const value = localStorage.getItem(KEY);
-    if (!value || value.length > CAPACITY * LIMIT) return [];
-    const parsed: unknown = JSON.parse(value);
-    if (!Array.isArray(parsed) || parsed.length > CAPACITY) return [];
-    return parsed.map(validatePackage);
-  } catch {
-    return [];
-  }
+interface LocalLibrary {
+  items: ThemePackage[];
+  previous: ThemePackage[];
 }
 
-export function savePackages(items: ThemePackage[]) {
-  localStorage.setItem(KEY, JSON.stringify(items));
+function validatedList(raw: unknown) {
+  if (!Array.isArray(raw) || raw.length > CAPACITY)
+    throw new Error("Invalid library");
+  const items = raw.map(validatePackage);
+  if (new Set(items.map((item) => item.id)).size !== items.length)
+    throw new Error("Duplicate package");
+  return items;
+}
+
+export function loadLibrary(): LocalLibrary {
+  try {
+    const value = localStorage.getItem(KEY);
+    if (value && value.length <= (CAPACITY * 2 + 1) * LIMIT) {
+      const parsed: unknown = JSON.parse(value);
+      if (Array.isArray(parsed))
+        return { items: validatedList(parsed), previous: [] };
+      if (
+        parsed &&
+        typeof parsed === "object" &&
+        "items" in parsed &&
+        "previous" in parsed
+      ) {
+        const items = validatedList(parsed.items);
+        const previous = validatedList(parsed.previous).filter((old) =>
+          items.some(
+            (item) =>
+              item.id === old.id &&
+              item.author === old.author &&
+              item.version !== old.version,
+          ),
+        );
+        return { items, previous };
+      }
+    }
+  } catch {
+    // An unreadable entry must not prevent opening the default theme.
+  }
+  return { items: [], previous: [] };
+}
+
+export function loadPackages() {
+  return loadLibrary().items;
+}
+
+export function savePackages(
+  next: ThemePackage[],
+  library = loadLibrary(),
+): LocalLibrary {
+  const items = validatedList(next);
+  const previous: ThemePackage[] = [];
+  for (const item of items) {
+    const sameAuthor = (p: ThemePackage) =>
+      p.id === item.id && p.author === item.author;
+    const current = library.items.find(sameAuthor);
+    if (!current) continue;
+    const backup =
+      current.version !== item.version
+        ? current
+        : library.previous.find(sameAuthor);
+    if (backup) previous.push(backup);
+  }
+  const updated = { items, previous };
+  // A single storage write keeps the live version and its rollback copy in sync.
+  localStorage.setItem(KEY, JSON.stringify(updated));
+  return updated;
 }
