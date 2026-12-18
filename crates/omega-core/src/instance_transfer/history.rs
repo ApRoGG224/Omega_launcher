@@ -117,8 +117,19 @@ impl Plan {
             return self.update_plan(id, before, self.rows.clone());
         }
         let c = catalog::client()?;
-        let (ids, projects) =
-            catalog::search(&c, &self.snapshot, &self.target, stop, &self.rows).await?;
+        let mut fingerprints = fingerprint::Fingerprints {
+            root: None,
+            values: self.fingerprints.clone(),
+        };
+        let (ids, projects) = catalog::search(
+            &c,
+            &self.snapshot,
+            &self.target,
+            stop,
+            &self.rows,
+            &mut fingerprints,
+        )
+        .await?;
         let mut rows = resolve(&self.snapshot, &ids, projects);
         for row in &mut rows {
             row.reuse = false;
@@ -144,6 +155,7 @@ impl Plan {
             target: self.target.clone(),
             folder: self.folder.clone(),
             platform: self.platform.clone(),
+            fingerprints: self.fingerprints.clone(),
             snapshot: self.snapshot.clone(),
             rows,
             mode: Mode::Update {

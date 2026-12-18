@@ -1,8 +1,10 @@
 //! Version transfers are planned against immutable source hashes. Only a
 //! confirmed plan may populate a fresh directory or register a new instance.
 mod catalog;
+mod fingerprint;
 mod history;
 mod install;
+mod recovery;
 mod worlds;
 pub use worlds::World;
 
@@ -82,6 +84,8 @@ pub struct Plan {
     worlds: Vec<World>,
     #[serde(skip)]
     mode: Mode,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    fingerprints: BTreeMap<String, u32>,
     snapshot: Vec<Source>,
     #[serde(skip)]
     choices: Choices,
@@ -423,7 +427,13 @@ impl Plan {
         let snapshot = scan(data, &source_id, stop)?;
         let client = catalog::client()?;
         let platform = catalog::platform(&client, &target).await?;
-        let (ids, projects) = catalog::search(&client, &snapshot, &target, stop, &[]).await?;
+        let game = validate::instance_minecraft_dir(data, &source_id)?;
+        let mut fingerprints = fingerprint::Fingerprints {
+            root: Some(&game),
+            ..Default::default()
+        };
+        let (ids, projects) =
+            catalog::search(&client, &snapshot, &target, stop, &[], &mut fingerprints).await?;
         let rows = resolve(&snapshot, &ids, projects.clone());
         Ok(Self {
             choices: Choices {
@@ -440,6 +450,7 @@ impl Plan {
             folder,
             platform,
             rows,
+            fingerprints: fingerprints.values,
             snapshot,
         })
     }
