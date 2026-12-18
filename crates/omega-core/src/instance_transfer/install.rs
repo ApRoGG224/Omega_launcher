@@ -1,33 +1,106 @@
 use super::*;
 use crate::{cache, instance_creation, instances_edit};
 use futures_util::{stream, StreamExt, TryStreamExt};
-use std::io::Write;
+use reqwest::header::{HeaderValue, ACCEPT_ENCODING, CONTENT_RANGE, ETAG, IF_RANGE, RANGE};
+use std::io::{Seek, SeekFrom, Write};
 
-async fn fetch(c: &reqwest::Client, r: &Release, stop: &AtomicBool) -> Result<reqwest::Response> {
-    for delay in [1u64, 2, 4, 0] {
-        check(stop)?;
-        let wait = match c.get(&r.url).send().await {
-            Ok(response) if response.status() == 200 => return Ok(response),
-            Ok(response)
-                if delay == 0
-                    || (!response.status().is_server_error() && response.status() != 429) =>
-            {
-                return Err(format!("HTTP {} · {}", response.status(), r.filename))
-            }
-            Ok(response) => response
-                .headers()
-                .get("Retry-After")
-                .and_then(|v| v.to_str().ok()?.parse::<u64>().ok())
-                .unwrap_or(delay),
-            Err(_) if delay == 0 => return Err(format!("Network · {}", r.filename)),
-            Err(_) => delay,
-        };
-        if wait > 60 {
-            return Err(format!("Retry in {wait} s · {}", r.filename));
+fn rewind(output: &mut fs::File) -> Result<()> {
+    output.set_len(0).map_err(err)?;
+    output.seek(SeekFrom::Start(0)).map_err(err)?;
+    Ok(())
+}
+
+async fn download(
+    c: &reqwest::Client,
+    r: &Release,
+    output: &mut fs::File,
+    stop: &AtomicBool,
+) -> Result<()> {
+    let mut etag: Option<HeaderValue> = None;
+    let mut offset = 0;
+    let mut delay = 0;
+    for attempt in 0..4 {
+        if delay > 60 {
+            return Err(format!("Retry in {delay} s · {}", r.filename));
         }
-        tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+        for _ in 0..delay * 10 {
+            check(stop)?;
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        check(stop)?;
+        delay = 1u64 << attempt;
+        let mut request = c.get(&r.url).header(ACCEPT_ENCODING, "identity");
+        if let Some(tag) = etag.as_ref().filter(|_| offset > 0 && offset < r.size) {
+            request = request
+                .header(RANGE, format!("bytes={offset}-"))
+                .header(IF_RANGE, tag);
+        } else {
+            rewind(output)?;
+            offset = 0;
+        }
+        let Ok(mut response) = request.send().await else {
+            continue;
+        };
+        match response.status().as_u16() {
+            200 => {
+                // A full response to If-Range replaces the prefix, never appends to it.
+                rewind(output)?;
+                offset = 0;
+                etag = response
+                    .headers()
+                    .get(ETAG)
+                    .filter(|tag| {
+                        tag.as_bytes().starts_with(b"\"") && tag.as_bytes().ends_with(b"\"")
+                    })
+                    .cloned();
+            }
+            206 if offset > 0 => {
+                let range = format!("bytes {offset}-{}/{}", r.size - 1, r.size);
+                if response.headers().get(ETAG) != etag.as_ref()
+                    || response
+                        .headers()
+                        .get(CONTENT_RANGE)
+                        .and_then(|s| s.to_str().ok())
+                        != Some(range.as_str())
+                {
+                    return Err(format!("Download changed · {}", r.filename));
+                }
+            }
+            416 if offset > 0 => {
+                etag = None;
+                continue;
+            }
+            429 | 500..=599 if attempt < 3 => {
+                delay = response
+                    .headers()
+                    .get("Retry-After")
+                    .and_then(|v| v.to_str().ok()?.parse::<u64>().ok())
+                    .unwrap_or(delay);
+                continue;
+            }
+            _ => return Err(format!("HTTP {} · {}", response.status(), r.filename)),
+        }
+        loop {
+            check(stop)?;
+            match response.chunk().await {
+                Ok(Some(chunk)) => {
+                    if chunk.len() as u64 > r.size - offset {
+                        return Err("File larger than expected".into());
+                    }
+                    output.write_all(&chunk).map_err(err)?;
+                    offset += chunk.len() as u64;
+                }
+                Ok(None) if offset == r.size => return Ok(()),
+                _ => break,
+            }
+        }
     }
     Err(format!("Network · {}", r.filename))
+}
+
+pub(super) fn verified(path: &Path, r: &Release, stop: &AtomicBool) -> Result<bool> {
+    let (sha512, sha1, size) = hash_file(path, stop)?;
+    Ok(size == r.size && (r.hash == sha512 || r.hash == sha1))
 }
 
 pub(super) async fn write_release(
@@ -53,28 +126,47 @@ pub(super) async fn write_release(
             output.write_all(&buf[..n]).map_err(err)?;
         }
     } else {
-        let mut response = fetch(c, r, stop).await?;
-        let mut remaining = r.size;
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|_| format!("Network · {}", r.filename))?
-        {
+        download(c, r, output.as_file_mut(), stop).await?;
+        if !verified(output.path(), r, stop)? {
             check(stop)?;
-            remaining = remaining
-                .checked_sub(chunk.len() as u64)
-                .ok_or("File larger than expected")?;
-            output.write_all(&chunk).map_err(err)?;
+            download(c, r, output.as_file_mut(), stop).await?;
+        } else {
+            return finish_release(output, path, r, stop);
         }
     }
-    output.as_file().sync_all().map_err(err)?;
-    let (sha512, sha1, size) = hash_file(output.path(), stop)?;
-    if size != r.size || (r.hash != sha512 && r.hash != sha1) {
+    if !verified(output.path(), r, stop)? {
         return Err(format!("Checksum mismatch · {}", r.filename));
     }
-    let zip = zip::ZipArchive::new(output.reopen().map_err(err)?).map_err(err)?;
+    finish_release(output, path, r, stop)
+}
+
+fn finish_release(
+    output: tempfile::NamedTempFile,
+    path: &Path,
+    r: &Release,
+    stop: &AtomicBool,
+) -> Result<()> {
+    output.as_file().sync_all().map_err(err)?;
+    let mut zip = zip::ZipArchive::new(output.reopen().map_err(err)?).map_err(err)?;
     if zip.is_empty() {
         return Err(format!("Empty archive · {}", r.filename));
+    }
+    if zip.len() > 100_000 {
+        return Err(format!("Too many entries · {}", r.filename));
+    }
+    let mut total = 0u64;
+    for index in 0..zip.len() {
+        check(stop)?;
+        let entry = zip.by_index_raw(index).map_err(err)?;
+        total = total.saturating_add(entry.size());
+        if total > 8 * 1024 * 1024 * 1024
+            || entry.enclosed_name().is_none()
+            || entry.is_symlink()
+            || entry.name().contains(['\\', ':'])
+            || entry.name().split('/').any(|part| part == "..")
+        {
+            return Err(format!("Unsafe archive · {}", r.filename));
+        }
     }
     drop(zip);
     output.persist_noclobber(path).map_err(err)?;
@@ -193,6 +285,7 @@ impl Plan {
             .rand_bytes(24)
             .tempdir_in(instances)
             .map_err(err)?;
+        let mut pending = recovery::Pending::begin(data, temp.path(), self, stop)?;
         let id = temp
             .path()
             .file_name()
@@ -211,7 +304,9 @@ impl Plan {
             let Some(r) = &row.release else { continue };
             let dest = game.join(row.destination().unwrap());
             fs::create_dir_all(dest.parent().unwrap()).map_err(err)?;
-            let source = row.reuse.then(|| src.join(&row.path));
+            let source = pending
+                .source(row, stop)?
+                .or_else(|| row.reuse.then(|| src.join(&row.path)));
             jobs.push((r, source, dest));
             records.push(db::DbModRecord {
                 instance_id: id.clone(),
@@ -288,6 +383,7 @@ impl Plan {
         check(stop)?;
         tx.commit().map_err(err)?;
         let _ = temp.keep();
+        pending.complete();
         Ok(instance)
     }
 }

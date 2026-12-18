@@ -327,7 +327,7 @@ async fn candidates(
     best.map(|(_, r)| r).ok_or(reason)
 }
 
-async fn identify(c: &Client, s: &Source) -> Lookup<String> {
+async fn recorded_project(c: &Client, s: &Source, stop: &AtomicBool) -> Lookup<String> {
     if let Some(id) = s
         .recorded
         .as_deref()
@@ -336,6 +336,9 @@ async fn identify(c: &Client, s: &Source) -> Lookup<String> {
         // The project id alone is insufficient when a file was replaced by hand.
         let mut offset = 0;
         loop {
+            if stop.load(Ordering::Acquire) {
+                return Err(Reason::Network);
+            }
             let page = json(
                 c.get(format!("{CF}/mods/{id}/files?index={offset}&pageSize=50"))
                     .header("x-api-key", crate::download::CURSEFORGE_KEY),
@@ -361,10 +364,13 @@ async fn identify(c: &Client, s: &Source) -> Lookup<String> {
             }
         }
     }
-    let doc = json(c.get(format!("{MR}/version_file/{}?algorithm=sha512", s.sha512))).await?;
+    Err(Reason::Unknown)
+}
+
+fn modrinth_match(doc: &Value, src: &Source) -> Lookup<String> {
     if !array(&doc["files"])
         .iter()
-        .any(|f| f["hashes"]["sha512"] == s.sha512 && f["size"] == s.size)
+        .any(|f| f["hashes"]["sha512"] == src.sha512 && f["size"] == src.size)
     {
         return Err(Reason::Unknown);
     }
@@ -375,12 +381,90 @@ async fn identify(c: &Client, s: &Source) -> Lookup<String> {
     Ok(format!("mr:{id}"))
 }
 
+fn exact_project(doc: &Value, fingerprint: u32, src: &Source) -> Lookup<String> {
+    let entries = doc["data"]["exactMatches"]
+        .as_array()
+        .ok_or(Reason::Network)?;
+    let mut project = None;
+    for entry in entries {
+        let f = &entry["file"];
+        let Some(id) = f["modId"].as_u64().filter(|&id| id != 0) else {
+            continue;
+        };
+        if entry["id"] != id
+            || f["fileFingerprint"] != fingerprint
+            || f["fileLength"] != src.size
+            || src.sha1.len() != 40
+            || !cf_hash(f).eq_ignore_ascii_case(&src.sha1)
+        {
+            continue;
+        }
+        if project.replace(id).is_some_and(|other| other != id) {
+            return Err(Reason::Conflict);
+        }
+    }
+    project.map(|id| format!("cf:{id}")).ok_or(Reason::Unknown)
+}
+
+async fn fingerprint_matches(c: &Client, values: &[u32]) -> Lookup<Value> {
+    json(
+        c.post(format!("{CF}/fingerprints/432"))
+            .header("x-api-key", crate::download::CURSEFORGE_KEY)
+            .json(&json!({"fingerprints":values})),
+    )
+    .await
+}
+
+async fn identify_batch(
+    c: &Client,
+    batch: &[&Source],
+    fingerprints: &mut fingerprint::Fingerprints<'_>,
+    stop: &AtomicBool,
+    hashes: &mut BTreeMap<String, Lookup<String>>,
+) -> Result<()> {
+    check(stop)?;
+    let keys: Vec<_> = batch.iter().map(|s| &s.sha512).collect();
+    let response = json(c.post(format!("{MR}/version_files")).json(&json!({
+        "hashes":keys, "algorithm":"sha512"
+    })))
+    .await;
+    let mut unresolved = vec![];
+    for &src in batch {
+        check(stop)?;
+        let found = match &response {
+            Ok(results) if results.is_object() => modrinth_match(&results[&src.sha512], src),
+            Ok(_) => Err(Reason::Network),
+            Err(reason) => Err(*reason),
+        };
+        if found == Err(Reason::Unknown) {
+            if let Some(value) = fingerprints.get(src, stop)? {
+                unresolved.push((value, src));
+            }
+        }
+        hashes.insert(src.sha512.clone(), found);
+    }
+    if !unresolved.is_empty() {
+        check(stop)?;
+        let values: Vec<_> = unresolved.iter().map(|(value, _)| *value).collect();
+        let matches = fingerprint_matches(c, &values).await;
+        for (value, src) in unresolved {
+            let result = match &matches {
+                Ok(doc) => exact_project(doc, value, src),
+                Err(reason) => Err(*reason),
+            };
+            hashes.insert(src.sha512.clone(), result);
+        }
+    }
+    Ok(())
+}
+
 pub(super) async fn search(
     c: &Client,
     sources: &[Source],
     t: &InstanceTemplate,
     stop: &AtomicBool,
     previous: &[Row],
+    fingerprints: &mut fingerprint::Fingerprints<'_>,
 ) -> Result<(Vec<Lookup<String>>, Projects)> {
     let mut ids = vec![];
     let mut todo = BTreeMap::new();
@@ -391,6 +475,7 @@ pub(super) async fn search(
             projects.insert(r.project.clone(), Ok(r.clone()));
         }
     }
+    let mut pending = BTreeMap::new();
     for (i, src) in sources.iter().enumerate() {
         check(stop)?;
         let prior = previous.get(i);
@@ -400,21 +485,40 @@ pub(super) async fn search(
             Err(Reason::Excluded)
         } else if src.missing {
             Err(Reason::Missing)
-        } else if src.sha512.is_empty() || src.kind() == "texturepacks" {
+        } else if src.sha512.is_empty()
+            || src.kind() == "texturepacks"
+            || !src
+                .path
+                .strip_suffix(".disabled")
+                .unwrap_or(&src.path)
+                .to_ascii_lowercase()
+                .ends_with(if src.kind() == "mods" { ".jar" } else { ".zip" })
+        {
             Err(Reason::Unsupported)
         } else if src.kind() == "mods" && t.loader == "Vanilla" {
             Err(Reason::Loader)
         } else if let Some(id) = hashes.get(&src.sha512) {
             id.clone()
         } else {
-            let found = identify(c, src).await;
+            let found = recorded_project(c, src, stop).await;
+            if found == Err(Reason::Unknown) {
+                pending.insert(src.sha512.clone(), src);
+            }
             hashes.insert(src.sha512.clone(), found.clone());
             found
         };
-        if let Ok(key) = &id {
+        ids.push(id);
+    }
+    for batch in pending.into_values().collect::<Vec<_>>().chunks(50) {
+        identify_batch(c, batch, fingerprints, stop, &mut hashes).await?;
+    }
+    for (src, id) in sources.iter().zip(&mut ids) {
+        if *id == Err(Reason::Unknown) {
+            *id = hashes[&src.sha512].clone();
+        }
+        if let Ok(key) = id {
             todo.insert(key.clone(), Some(src));
         }
-        ids.push(id);
     }
     while let Some((key, src)) = todo.pop_first() {
         check(stop)?;
@@ -484,6 +588,85 @@ mod tests {
             curseforge(&cf, "1", "mods", &target("1.20")).unwrap_err(),
             Reason::Restricted
         );
+    }
+
+    fn fingerprint_source() -> Source {
+        Source {
+            path: "mods/renamed.jar.disabled".into(),
+            sha512: String::new(),
+            sha1: "5860c8f467014c13bb870c922b47465a568720fc".into(),
+            size: 21465,
+            recorded: None,
+            missing: false,
+        }
+    }
+
+    #[test]
+    fn fingerprint_needs_exact_hash_size_and_unique_project() {
+        let src = fingerprint_source();
+        let file = |project, size, hash: &str| {
+            json!({"id":project,"file":{
+                "fileFingerprint":2733126579u32,"modId":project, "fileLength":size,
+                "hashes":[{"algo":1,"value":hash}]
+            }})
+        };
+        let matches = |entries: Vec<Value>| {
+            exact_project(&json!({"data":{"exactMatches":entries}}), 2733126579, &src)
+        };
+        assert_eq!(
+            matches(vec![file(1, src.size, &src.sha1)]),
+            Ok("cf:1".into())
+        );
+        assert_eq!(
+            matches(vec![
+                file(1, src.size, "bad"),
+                file(2, src.size + 1, &src.sha1)
+            ]),
+            Err(Reason::Unknown)
+        );
+        assert_eq!(
+            matches(vec![
+                file(1, src.size, &src.sha1),
+                file(2, src.size, &src.sha1)
+            ]),
+            Err(Reason::Conflict)
+        );
+        let mut report = fingerprint::Fingerprints::default();
+        assert_eq!(report.get(&src, &AtomicBool::new(false)).unwrap(), None);
+    }
+
+    #[tokio::test]
+    #[ignore = "Checks a known public CurseForge file and the exact-match endpoint"]
+    async fn live_curseforge_fingerprint() {
+        let c = client().unwrap();
+        let mut src = fingerprint_source();
+        let data = c
+            .get("https://mediafilez.forgecdn.net/files/4819/965/cupboard-1.20.2-2.1.jar")
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap();
+        assert_eq!(hex::encode(sha1::Sha1::digest(&data)), src.sha1);
+        src.sha512 = hex::encode(Sha512::digest(&data));
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("mods")).unwrap();
+        fs::write(dir.path().join(&src.path), &data).unwrap();
+        let stop = AtomicBool::new(false);
+        let mut fingerprints = fingerprint::Fingerprints {
+            root: Some(dir.path()),
+            ..Default::default()
+        };
+        let value = fingerprints.get(&src, &stop).unwrap().unwrap();
+        assert_eq!(value, 2733126579);
+        let doc = fingerprint_matches(&c, &[value]).await.unwrap();
+        assert_eq!(exact_project(&doc, value, &src), Ok("cf:326652".into()));
+        fs::remove_file(dir.path().join(&src.path)).unwrap();
+        fingerprints.root = None;
+        assert_eq!(fingerprints.get(&src, &stop).unwrap(), Some(value));
     }
 
     #[tokio::test]

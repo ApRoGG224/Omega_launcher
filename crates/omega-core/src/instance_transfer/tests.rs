@@ -141,6 +141,7 @@ fn fixture() -> (tempfile::TempDir, Plan) {
         target: template(),
         folder: None,
         platform: "Fabric".into(),
+        fingerprints: Default::default(),
         snapshot,
         rows,
     };
@@ -308,4 +309,135 @@ async fn world_archive_is_opt_in_and_stays_outside_playable_saves() {
     assert_eq!(archive.by_name("datapacks/local.zip").unwrap().size(), 4);
     fs::write(source.join("local.zip"), b"new").unwrap();
     assert!(plan.install(dir.path(), &stop).await.is_err());
+}
+
+#[tokio::test]
+async fn retries_partial_and_corrupt_downloads_without_publishing_unverified_bytes() {
+    use std::io::BufRead;
+    use std::net::TcpListener;
+
+    for case in ["resume", "changed", "restart", "checksum"] {
+        let (dir, plan) = fixture();
+        let bytes = fs::read(
+            dir.path()
+                .join("instances/source/minecraft/mods/карта.jar.disabled"),
+        )
+        .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut r = plan.rows[0].release.clone().unwrap();
+        r.url = format!("http://{}/file", listener.local_addr().unwrap());
+        let worker = std::thread::spawn(move || {
+            let len = bytes.len();
+            for attempt in 0..2 {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut headers = String::new();
+                let mut reader = std::io::BufReader::new(&socket);
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                    headers.push_str(&line.to_ascii_lowercase());
+                }
+                let full = format!("HTTP/1.1 200 OK\r\nContent-Length: {len}\r\nETag: \"a\"\r\nConnection: close\r\n\r\n");
+                if attempt == 0 {
+                    write!(socket, "{full}").unwrap();
+                    if case == "checksum" {
+                        socket.write_all(&vec![0; len]).unwrap();
+                    } else {
+                        socket.write_all(&bytes[..10]).unwrap();
+                    }
+                } else {
+                    assert_eq!(headers.contains("range: bytes=10-"), case != "checksum");
+                    assert_eq!(headers.contains("if-range: \"a\""), case != "checksum");
+                    if matches!(case, "resume" | "changed") {
+                        let tag = if case == "changed" { "b" } else { "a" };
+                        write!(socket,"HTTP/1.1 206 Partial Content\r\nETag: \"{tag}\"\r\nContent-Range: bytes 10-{}/{len}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",len-1,len-10).unwrap();
+                        let _ = socket.write_all(&bytes[10..]);
+                    } else {
+                        write!(socket, "{full}").unwrap();
+                        socket.write_all(&bytes).unwrap();
+                    }
+                }
+            }
+        });
+        let output = dir.path().join("test.jar");
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(std::time::Duration::from_secs(4))
+            .build()
+            .unwrap();
+        let result =
+            install::write_release(&client, &r, None, &output, &AtomicBool::new(false)).await;
+        assert_eq!(result.is_ok(), case != "changed", "{case}: {result:?}");
+        assert_eq!(output.is_file(), case != "changed");
+        worker.join().unwrap();
+    }
+}
+
+#[tokio::test]
+async fn interrupted_download_reuses_only_verified_unregistered_files() {
+    let (dir, mut plan) = fixture();
+    let stop = AtomicBool::new(false);
+    plan.rows[0].reuse = false;
+    plan.rows[0].release.as_mut().unwrap().url = "invalid".into();
+    let stage = tempfile::Builder::new()
+        .prefix("inst_transfer_")
+        .rand_bytes(24)
+        .tempdir_in(dir.path().join("instances"))
+        .unwrap()
+        .keep();
+    let lock = recovery::Pending::begin(dir.path(), &stage, &plan, &stop).unwrap();
+    assert!(plan
+        .install(dir.path(), &stop)
+        .await
+        .unwrap_err()
+        .contains("running"));
+    let relative = plan.rows[0].destination().unwrap();
+    let saved = stage.join("minecraft").join(&relative);
+    fs::create_dir_all(saved.parent().unwrap()).unwrap();
+    fs::copy(
+        dir.path()
+            .join("instances/source/minecraft/mods/карта.jar.disabled"),
+        &saved,
+    )
+    .unwrap();
+    let manual = stage.join("notes.txt");
+    fs::write(&manual, b"manual").unwrap();
+    drop(lock);
+    let instance = plan.install(dir.path(), &stop).await.unwrap();
+    assert!(validate::instance_minecraft_dir(dir.path(), &instance.id)
+        .unwrap()
+        .join(relative)
+        .is_file());
+    assert!(!saved.exists());
+    assert_eq!(fs::read(manual).unwrap(), b"manual");
+    let conn = db::init_db(dir.path()).unwrap();
+    assert_eq!(db::load_instances(&conn).unwrap().len(), 2);
+    assert_eq!(
+        db::list_installed_mods(&conn, &instance.id).unwrap().len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn unsafe_archive_paths_fail_even_when_the_checksum_is_correct() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.jar");
+    let mut zip = zip::ZipWriter::new(fs::File::create(&source).unwrap());
+    zip.start_file("../unexpected", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(b"data").unwrap();
+    zip.finish().unwrap();
+    let mut r = release("unsafe", "");
+    let stop = AtomicBool::new(false);
+    (r.hash, _, r.size) = hash_file(&source, &stop).unwrap();
+    let dest = dir.path().join("new.jar");
+    assert!(
+        install::write_release(&catalog::client().unwrap(), &r, Some(&source), &dest, &stop)
+            .await
+            .unwrap_err()
+            .contains("Unsafe archive")
+    );
+    assert!(!dest.exists());
 }
