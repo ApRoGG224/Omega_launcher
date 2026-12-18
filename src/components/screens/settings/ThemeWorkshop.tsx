@@ -5,45 +5,38 @@ import { THEMES, ZONES } from "../../../utils/themeFile";
 import {
   createPackage,
   installPackage,
-  loadPackages,
+  loadLibrary,
   packTheme,
   savePackages,
   unpackTheme,
   type ThemePackage,
 } from "../../../utils/themePackage";
 
-const ACTIVE = "omega_active_theme_package_v1";
-
 interface Props {
   current: MenusCustomizationState;
-  onPreview: (name: string, theme: MenusCustomizationState) => void;
-  onApply: (theme: MenusCustomizationState) => void;
+  activeId: string | null;
+  onPreview: (name: string, theme: MenusCustomizationState, id: string) => void;
+  onChangePackage: (id: string) => void;
+  onApply: (theme: MenusCustomizationState, id?: string) => void;
 }
 
-export function ThemeWorkshop({ current, onPreview, onApply }: Props) {
+export function ThemeWorkshop({
+  current,
+  activeId,
+  onPreview,
+  onApply,
+  onChangePackage,
+}: Props) {
   const { lang } = useLanguage();
   const l = (uk: string, ru: string, en: string) =>
     lang === "uk" ? uk : lang === "ru" ? ru : en;
-  const [items, setItems] = useState(loadPackages);
-  const [activeId, setActiveId] = useState(() => {
-    try {
-      return localStorage.getItem(ACTIVE);
-    } catch {
-      return null;
-    }
-  });
+  const [library, setLibrary] = useState(loadLibrary);
+  const { items } = library;
+  const backups = new Map(library.previous.map((item) => [item.id, item]));
+  const nextVersion = (item: ThemePackage) =>
+    Math.max(item.version, backups.get(item.id)?.version ?? 0) + 1;
   function activate(item: ThemePackage | null) {
-    try {
-      if (item) localStorage.setItem(ACTIVE, item.id);
-      else localStorage.removeItem(ACTIVE);
-    } catch {
-      setMessage(
-        l("Помилка запису.", "Ошибка записи.", "Could not save changes."),
-      );
-      return;
-    }
-    setActiveId(item?.id ?? null);
-    onApply(item?.zones ?? THEMES.Omega);
+    onApply(item?.zones ?? THEMES.Omega, item?.id);
   }
   const [candidate, setCandidate] = useState<{
     source: string;
@@ -97,8 +90,7 @@ export function ThemeWorkshop({ current, onPreview, onApply }: Props) {
   }
 
   function persist(next: ThemePackage[]) {
-    savePackages(next);
-    setItems(next);
+    setLibrary(savePackages(next, library));
     setMessage("");
     setCandidate(null);
   }
@@ -106,9 +98,12 @@ export function ThemeWorkshop({ current, onPreview, onApply }: Props) {
   function install() {
     if (!candidate) return;
     try {
+      if (previous && candidate.item.version < nextVersion(previous))
+        throw new Error("Version conflict");
       persist(installPackage(items, candidate.item));
       setQuery("");
-      if (previous && matches(previous)) onApply(candidate.item.zones);
+      if (previous && matches(previous)) activate(candidate.item);
+      else onChangePackage(candidate.item.id);
     } catch {
       setMessage(
         l(
@@ -120,10 +115,25 @@ export function ThemeWorkshop({ current, onPreview, onApply }: Props) {
     }
   }
 
+  function restore(item: ThemePackage) {
+    const backup = backups.get(item.id);
+    if (!backup) return;
+    try {
+      persist(items.map((entry) => (entry.id === item.id ? backup : entry)));
+      if (matches(item)) activate(backup);
+      else onChangePackage(item.id);
+    } catch {
+      setMessage(
+        l("Помилка запису.", "Ошибка записи.", "Could not save changes."),
+      );
+    }
+  }
+
   function remove(item: ThemePackage) {
     try {
       persist(items.filter((entry) => entry.id !== item.id));
       if (matches(item)) activate(null);
+      else onChangePackage(item.id);
     } catch {
       setMessage(
         l("Помилка запису.", "Ошибка записи.", "Could not save changes."),
@@ -137,7 +147,7 @@ export function ThemeWorkshop({ current, onPreview, onApply }: Props) {
       const item = createPackage(
         {
           id: editing?.id ?? crypto.randomUUID(),
-          version: editing ? editing.version + 1 : 1,
+          version: editing ? nextVersion(editing) : 1,
           name: String(data.get("name")).trim(),
           author: editing?.author ?? String(data.get("author")).trim(),
           description: String(data.get("description")).trim(),
@@ -271,7 +281,7 @@ export function ThemeWorkshop({ current, onPreview, onApply }: Props) {
             <button
               className="set-b"
               type="button"
-              onClick={() => onPreview(item.name, item.zones)}
+              onClick={() => onPreview(item.name, item.zones, item.id)}
             >
               {l("Перегляд", "Просмотр", "Preview")}
             </button>
@@ -284,6 +294,16 @@ export function ThemeWorkshop({ current, onPreview, onApply }: Props) {
                 ? l("Вимкнути", "Выключить", "Disable")
                 : l("Увімкнути", "Включить", "Enable")}
             </button>
+            {backups.has(item.id) && (
+              <button
+                type="button"
+                className="set-b"
+                onClick={() => restore(item)}
+              >
+                {l("Повернути", "Вернуть", "Restore")} v
+                {backups.get(item.id)?.version}
+              </button>
+            )}
             <button
               className="set-b"
               type="button"
@@ -311,7 +331,7 @@ export function ThemeWorkshop({ current, onPreview, onApply }: Props) {
           <option value="">{l("Нова тема", "Новая тема", "New theme")}</option>
           {items.map((item) => (
             <option key={item.id} value={item.id}>
-              {item.name} · v{item.version + 1}
+              {item.name} · v{nextVersion(item)}
             </option>
           ))}
         </select>

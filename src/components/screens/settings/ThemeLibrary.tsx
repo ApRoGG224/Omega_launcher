@@ -11,6 +11,8 @@ import {
 import { ThemeWorkshop } from "./ThemeWorkshop";
 import "./theme-library.css";
 
+const ACTIVE = "omega_active_theme_package_v1";
+
 interface Props {
   current: MenusCustomizationState;
   onApply: (theme: MenusCustomizationState) => void;
@@ -23,14 +25,40 @@ export function ThemeLibrary({ current, onApply }: Props) {
   const [draft, setDraft] = useState<{
     name: string;
     theme: MenusCustomizationState;
+    id?: string;
   } | null>(null);
   const [message, setMessage] = useState("");
   const input = useRef<HTMLInputElement>(null);
   const request = useRef(0);
 
-  function preview(name: string, theme: MenusCustomizationState) {
+  const [activeId, setActiveId] = useState(() => {
+    try {
+      return localStorage.getItem(ACTIVE);
+    } catch {
+      return null;
+    }
+  });
+
+  function apply(theme: MenusCustomizationState, id?: string) {
+    try {
+      if (id) localStorage.setItem(ACTIVE, id);
+      else localStorage.removeItem(ACTIVE);
+    } catch {
+      setMessage(
+        label("Помилка запису.", "Ошибка записи.", "Could not save changes."),
+      );
+      return;
+    }
     request.current++;
-    setDraft({ name, theme });
+    setActiveId(id ?? null);
+    setDraft(null);
+    setMessage(label("Тему застосовано", "Тема применена", "Theme applied"));
+    onApply(theme);
+  }
+
+  function preview(name: string, theme: MenusCustomizationState, id?: string) {
+    request.current++;
+    setDraft({ name, theme, id });
     setMessage("");
   }
 
@@ -117,11 +145,7 @@ export function ThemeLibrary({ current, onApply }: Props) {
           disabled={!draft}
           onClick={() => {
             if (!draft) return;
-            onApply(draft.theme);
-            setMessage(
-              label("Тему застосовано", "Тема применена", "Theme applied"),
-            );
-            setDraft(null);
+            apply(draft.theme, draft.id);
           }}
         >
           {label("Застосувати", "Применить", "Apply")}
@@ -165,11 +189,10 @@ export function ThemeLibrary({ current, onApply }: Props) {
       <ThemeWorkshop
         current={current}
         onPreview={preview}
-        onApply={(theme) => {
-          request.current++;
-          setDraft(null);
-          setMessage("");
-          onApply(theme);
+        activeId={activeId}
+        onApply={apply}
+        onChangePackage={(id) => {
+          if (draft?.id === id) setDraft(null);
         }}
       />
     </section>
