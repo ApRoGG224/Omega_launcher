@@ -80,6 +80,7 @@ export global InstancesState {
     pure callback trim-name(string) -> string;
     out property <string> preview-name: self.trim-name(self.create-name);
 
+    in-out property <[InstanceEntry]> catalog-targets;
     in-out property <[InstanceEntry]> instances: [];
     in-out property <[FolderEntry]> folders: [];
     in-out property <[string]> folder-labels: [];

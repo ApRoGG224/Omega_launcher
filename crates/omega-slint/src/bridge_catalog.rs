@@ -11,6 +11,7 @@ use omega_core::db::DbInstance;
 use omega_core::i18n::{tr, Lang};
 use omega_core::instances_edit::InstalledInstanceContent;
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -207,6 +208,14 @@ fn update_catalog_card(
     }
 }
 
+fn queued_project_ids(st: &CatalogState, instance_id: &str) -> HashSet<slint::SharedString> {
+    st.get_cart()
+        .iter()
+        .filter(|entry| entry.instance_id == instance_id && entry.status != "done")
+        .map(|entry| entry.id)
+        .collect()
+}
+
 fn publish_catalog_rows(
     st: &CatalogState,
     cards: Vec<CatalogCardEntry>,
@@ -362,16 +371,14 @@ fn spawn_catalog_search(
                     }
                     if let Some(w) = page_ui.upgrade() {
                         let st = w.global::<CatalogState>();
-                        let same_instance =
-                            w.global::<HudState>().get_active_instance_id() == active_inst_id;
-                        let installed = page_feed.installed(&active_inst_id);
-                        let cart_ids: Vec<String> =
-                            st.get_cart().iter().map(|c| c.id.to_string()).collect();
+                        let current_instance = w.global::<HudState>().get_active_instance_id();
+                        let same_instance = current_instance == active_inst_id;
+                        let installed = page_feed.installed(current_instance.as_str());
+                        let cart_ids = queued_project_ids(&st, current_instance.as_str());
 
                         let mut new_cards = Vec::with_capacity(items.len());
                         for it in items {
-                            let installed = same_instance
-                                && is_item_installed(
+                            let installed = is_item_installed(
                                     &it.id,
                                     it.slug.as_deref().unwrap_or(""),
                                     &it.title,
@@ -385,7 +392,7 @@ fn spawn_catalog_search(
                             } else {
                                 String::new()
                             };
-                            let in_cart = cart_ids.iter().any(|cid| cid == &it.id);
+                            let in_cart = cart_ids.contains(it.id.as_str());
                             new_cards.push(CatalogCardEntry {
                                 id: it.id.into(),
                                 slug: it.slug.unwrap_or_default().into(),
@@ -578,6 +585,23 @@ pub fn wire_catalog(ui: &MainWindow, data_dir: PathBuf) {
         actions.on_refresh_installed(move || {
             let Some(win) = ui.upgrade() else { return };
             let id = win.global::<HudState>().get_active_instance_id().to_string();
+            let catalog = win.global::<CatalogState>();
+            let queued = queued_project_ids(&catalog, &id);
+            let cached_files = installed_feed.installed(&id);
+            for row in catalog.get_rows().iter() {
+                for (index, mut card) in row.cards.iter().enumerate() {
+                    let in_cart = queued.contains(&card.id);
+                    let installed = is_item_installed(
+                        &card.id, &card.slug, &card.title,
+                        CatalogTab::from_str_lossy(&card.project_type), cached_files.as_deref(),
+                    );
+                    if card.in_cart != in_cart || card.installed != installed {
+                        card.in_cart = in_cart;
+                        card.installed = installed;
+                        row.cards.set_row_data(index, card);
+                    }
+                }
+            }
             let generation = refresh_seq.fetch_add(1, Ordering::Relaxed) + 1;
             let seq = refresh_seq.clone();
             let installed_feed = installed_feed.clone();
@@ -882,12 +906,28 @@ pub fn wire_catalog(ui: &MainWindow, data_dir: PathBuf) {
                 return;
             }
 
+            if st.get_cart_installing() {
+                return;
+            }
+            let hud = w.global::<HudState>();
+            let instance_id = hud.get_active_instance_id();
+            if !w.global::<crate::InstancesState>().get_catalog_targets().iter()
+                .any(|target| target.id == instance_id)
+            {
+                return;
+            }
             let mut cart: Vec<CartItemEntry> = st.get_cart().iter().collect();
-            if card.in_cart {
-                cart.retain(|c| c.id != card.id);
+            if let Some(index) = cart.iter().position(|entry| {
+                entry.id == card.id && entry.instance_id == instance_id && entry.status != "done"
+            }) {
+                cart.remove(index);
                 card.in_cart = false;
             } else {
                 cart.push(CartItemEntry {
+                    instance_id,
+                    instance_name: hud.get_active_instance_name(),
+                    mc_version: hud.get_active_instance_version(),
+                    loader: hud.get_active_instance_loader(),
                     id: card.id.clone(),
                     title: card.title.clone(),
                     project_type: card.project_type.clone(),
@@ -916,7 +956,10 @@ pub fn wire_catalog(ui: &MainWindow, data_dir: PathBuf) {
         let ui_w = ui.as_weak();
         actions.on_close_cart(move || {
             if let Some(w) = ui_w.upgrade() {
-                w.global::<CatalogState>().set_cart_open(false);
+                let st = w.global::<CatalogState>();
+                if !st.get_cart_installing() {
+                    st.set_cart_open(false);
+                }
             }
         });
     }
@@ -924,7 +967,9 @@ pub fn wire_catalog(ui: &MainWindow, data_dir: PathBuf) {
         let ui_w = ui.as_weak();
         actions.on_toggle_cart_item(move |idx| {
             if let Some(w) = ui_w.upgrade() {
-                let model = w.global::<CatalogState>().get_cart();
+                let st = w.global::<CatalogState>();
+                if st.get_cart_installing() { return; }
+                let model = st.get_cart();
                 if let Some(mut r) = model.row_data(idx as usize) {
                     r.checked = !r.checked;
                     model.set_row_data(idx as usize, r);
@@ -937,11 +982,15 @@ pub fn wire_catalog(ui: &MainWindow, data_dir: PathBuf) {
         actions.on_remove_cart_item(move |idx| {
             if let Some(w) = ui_w.upgrade() {
                 let st = w.global::<CatalogState>();
+                if st.get_cart_installing() { return; }
                 let mut cart: Vec<CartItemEntry> = st.get_cart().iter().collect();
                 if (idx as usize) < cart.len() {
                     let removed = cart.remove(idx as usize);
                     st.set_cart(ModelRc::new(VecModel::from(cart)));
-                    update_catalog_card(&st, removed.id.as_str(), |card| card.in_cart = false);
+                    let active = w.global::<HudState>().get_active_instance_id();
+                    if removed.instance_id == active && removed.status != "done" {
+                        update_catalog_card(&st, removed.id.as_str(), |card| card.in_cart = false);
+                    }
                 }
             }
         });
@@ -953,23 +1002,30 @@ pub fn wire_catalog(ui: &MainWindow, data_dir: PathBuf) {
         actions.on_install_cart_all(move || {
             let Some(w) = ui_w.upgrade() else { return };
             let st = w.global::<CatalogState>();
-            st.set_cart_installing(true);
-            let hud = w.global::<HudState>();
-            let inst_id = hud.get_active_instance_id().to_string();
-            let mc_ver = hud.get_active_instance_version().to_string();
-            let loader = hud.get_active_instance_loader().to_string().to_lowercase();
+            if st.get_cart_installing() { return; }
             let downloads: Vec<_> = st
                 .get_cart()
                 .iter()
                 .enumerate()
                 .filter(|(_, entry)| entry.checked && entry.status != "done")
-                .map(|(index, entry)| (index, entry.id.to_string(), entry.project_type.to_string()))
+                .map(|(index, entry)| {
+                    (
+                        index,
+                        entry.id.to_string(),
+                        entry.project_type.to_string(),
+                        entry.instance_id.to_string(),
+                        entry.mc_version.to_string(),
+                        entry.loader.to_lowercase(),
+                    )
+                })
                 .collect();
+            if downloads.is_empty() { return; }
+            st.set_cart_installing(true);
             let ui_inner = w.as_weak();
             let dir_u = dir_c.clone();
 
             tokio::spawn(async move {
-                for (i, project_id, project_type) in downloads {
+                for (i, project_id, project_type, inst_id, mc_ver, loader) in downloads {
                     let ui_tick = ui_inner.clone();
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(win) = ui_tick.upgrade() {
@@ -986,17 +1042,35 @@ pub fn wire_catalog(ui: &MainWindow, data_dir: PathBuf) {
                         "tex" => "resourcepack",
                         _ => "mod",
                     };
-                    let res = omega_core::download::download_mod(
-                        &dir_u,
-                        &project_id,
-                        &mc_ver,
-                        &loader,
-                        &inst_id,
-                        Some(p_type),
-                        None,
-                        None,
-                    )
-                    .await;
+                    let target_dir = dir_u.clone();
+                    let target_id = inst_id.clone();
+                    let target = tokio::task::spawn_blocking(move || {
+                        let conn = omega_core::db::init_db(&target_dir)?;
+                        Ok::<_, String>(omega_core::db::load_instances(&conn)?
+                            .into_iter().find(|instance| instance.id == target_id))
+                    }).await;
+                    let res = match target {
+                        Ok(Ok(Some(instance))) if instance.mc_version == mc_ver
+                            && instance.loader.eq_ignore_ascii_case(&loader) => {
+                            omega_core::download::download_mod(
+                                &dir_u,
+                                &project_id,
+                                &mc_ver,
+                                &loader,
+                                &inst_id,
+                                Some(p_type),
+                                None,
+                                None,
+                            )
+                            .await
+                        }
+                        _ => Err(tr(
+                            active_lang(&dir_u),
+                            "Збірка змінилася або недоступна. Додайте файл до черги знову.",
+                            "Сборка изменилась или недоступна. Добавьте файл в очередь заново.",
+                            "The target instance changed or is unavailable. Add the file to the queue again.",
+                        ).to_owned()),
+                    };
 
                     let ui_done = ui_inner.clone();
                     let _ = slint::invoke_from_event_loop(move || {
@@ -1007,9 +1081,9 @@ pub fn wire_catalog(ui: &MainWindow, data_dir: PathBuf) {
                                 match res {
                                     Ok(_) => {
                                         r.status = "done".into();
-                                        update_catalog_card(&st, r.id.as_str(), |card| {
-                                            card.in_cart = false;
-                                        });
+                                        if r.instance_id == win.global::<HudState>().get_active_instance_id() {
+                                            update_catalog_card(&st, r.id.as_str(), |card| card.in_cart = false);
+                                        }
                                     }
                                     Err(e) => {
                                         r.status = "error".into();
@@ -1105,21 +1179,19 @@ pub fn wire_catalog(ui: &MainWindow, data_dir: PathBuf) {
                                     st.set_detail_author(details.author.into());
                                 }
 
-                                let best_id = details
-                                    .versions
-                                    .iter()
-                                    .find(|v| {
-                                        v.game_versions.iter().any(|g| g == &target_mc)
-                                            && (v.loaders.is_empty()
-                                                || v.loaders.iter().any(|l| l.eq_ignore_ascii_case(&target_loader)))
-                                    })
-                                    .or_else(|| details.versions.first())
-                                    .map(|v| v.id.clone())
-                                    .unwrap_or_default();
+                                let compatible = |version: &omega_core::catalog::CatalogVersionItem| {
+                                    version.game_versions.iter().any(|game| game == &target_mc)
+                                        && (ptype_str == "tex" || ptype_str == "shaders"
+                                            || version.loaders.iter().any(|name| name.eq_ignore_ascii_case(&target_loader)))
+                                };
+                                let best_id = details.versions.iter().find(|version| compatible(version))
+                                    .or_else(|| if ptype_str != "mods" { details.versions.first() } else { None })
+                                    .map(|version| version.id.clone()).unwrap_or_default();
 
                                 let rows: Vec<CatalogDetailVersionEntry> = details
                                     .versions
                                     .into_iter()
+                                    .filter(|version| ptype_str != "mods" || compatible(version))
                                     .map(|v| CatalogDetailVersionEntry {
                                         id: v.id.into(),
                                         name: v.name.into(),
@@ -1276,9 +1348,6 @@ pub fn wire_catalog(ui: &MainWindow, data_dir: PathBuf) {
                             match res {
                                 Ok(file) => {
                                     st.set_detail_open(false);
-                                    update_catalog_card(&st, &proj_id, |card| {
-                                        card.in_cart = false;
-                                    });
                                     win.global::<CatalogActions>().invoke_refresh_installed();
                                     let msg = match lang {
                                         Lang::Uk => format!("Встановлено: {file}"),

@@ -724,15 +724,14 @@ pub async fn download_mod_version(
     if !is_numeric {
         emit_log(on_log, &format!("[DOWNLOADER] Fetching Modrinth versions for {mod_id}..."));
         if let Ok(versions) = fetch_versions(&client, mod_id).await {
+            let compatible = |version: &&ModrinthVersion| {
+                version.game_versions.iter().any(|game| game == mc_version)
+                    && (is_asset_pack || version.loaders.iter().any(|name| name.eq_ignore_ascii_case(&loader_lower)))
+            };
             let valid = if let Some(vid) = version_id {
-                versions.iter().find(|v| v.id == vid)
+                versions.iter().find(|v| v.id == vid && (is_asset_pack || compatible(v)))
             } else {
-                versions
-                    .iter()
-                    .find(|v| {
-                        v.game_versions.iter().any(|g| g == mc_version)
-                            && (is_asset_pack || v.loaders.iter().any(|l| l.eq_ignore_ascii_case(&loader_lower)))
-                    })
+                versions.iter().find(compatible)
                     .or_else(|| if is_asset_pack { versions.first() } else { None })
             };
 
@@ -777,27 +776,14 @@ pub async fn download_mod_version(
     } else {
         emit_log(on_log, &format!("[DOWNLOADER] Fetching CurseForge files for {mod_id}..."));
         let files = fetch_curseforge_files(&client, mod_id).await?;
-        let valid = if let Some(vid) = version_id {
-            files
-                .iter()
-                .find(|f| f.id.to_string() == vid && f.download_url.is_some())
-        } else {
-            files
-                .iter()
-                .find(|f| {
-                    f.download_url.is_some()
-                        && (is_asset_pack
-                            || (f.game_versions.iter().any(|g| g == mc_version)
-                                && (loader_lower.is_empty()
-                                    || f.game_versions.iter().any(|g| g.eq_ignore_ascii_case(&loader_lower)))))
-                })
-                .or_else(|| {
-                    files.iter().find(|f| {
-                        f.download_url.is_some() && f.game_versions.iter().any(|g| g == mc_version)
-                    })
-                })
-                .or_else(|| files.iter().find(|f| f.download_url.is_some()))
-        };
+        let valid = files.iter().find(|file| {
+            file.download_url.is_some()
+                && version_id.is_none_or(|id| file.id.to_string() == id)
+                && (is_asset_pack
+                    || (file.game_versions.iter().any(|game| game == mc_version)
+                        && (loader_lower.is_empty()
+                            || file.game_versions.iter().any(|name| name.eq_ignore_ascii_case(&loader_lower)))))
+        });
 
         if let Some(cf) = valid {
             let url = cf.download_url.as_deref().ok_or("No download URL from CurseForge")?;

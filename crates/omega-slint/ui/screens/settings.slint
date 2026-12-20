@@ -124,6 +124,34 @@ export global SettingsActions {
     callback optimize-all();
 }
 
+component SettingRow inherits Rectangle {
+    in property <bool> selected;
+    in property <string> label;
+    callback choose;
+    border-radius: 8px;
+    background: selected ? Theme.setting-selected : Theme.control-bg;
+    border-width: keys.has-focus ? 2px : 1px;
+    border-color: keys.has-focus ? Theme.accent-focus : touch.has-hover ? #8794a6
+        : selected ? Theme.setting-selected : #26292d;
+    keys := FocusScope {
+        accessible-role: button;
+        accessible-label: root.label;
+        accessible-action-default => { root.choose(); }
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.choose();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    @children
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { keys.focus(); root.choose(); }
+    }
+}
+
 component AppearanceTabs inherits HorizontalLayout {
     spacing: 8px;
 
@@ -134,6 +162,7 @@ component AppearanceTabs inherits HorizontalLayout {
     ] : ObsidianButton {
         horizontal-stretch: 1;
         text: tab.label;
+        setting: true;
         active: SettingsState.appearance-subtab == tab.id;
         clicked => {
             if (SettingsState.appearance-subtab != tab.id) {
@@ -173,6 +202,7 @@ component BackgroundSettings inherits VerticalLayout {
         ObsidianButton {
             height: 34px;
             text: I18n.autoplay-prefix + " " + (SettingsState.bg-autoplay ? I18n.on-word : I18n.off-word);
+            setting: true;
             active: SettingsState.bg-autoplay;
             clicked => { SettingsActions.toggle-bg-autoplay(); }
         }
@@ -200,26 +230,37 @@ component BackgroundSettings inherits VerticalLayout {
 
                 if index < SettingsState.backgrounds.length : Rectangle {
                     property <BackgroundEntry> bg: SettingsState.backgrounds[index];
+                    property <bool> selected: bg.id == SettingsState.selected-background-id;
                     border-radius: 10px;
                     background: Theme.control-bg;
-                    border-width: 1px;
-                    border-color: bg.id == SettingsState.selected-background-id ? Theme.accent-focus : #ffffff18;
+                    border-width: selected || preview-keys.has-focus ? 2px : 1px;
+                    border-color: preview-keys.has-focus ? Theme.accent-focus
+                        : selected ? Theme.setting-selected : preview-hit.has-hover ? #ffffff54 : #ffffff18;
                     clip: true;
 
                     if bg.has-preview : Image {
-                        x: 0px;
-                        y: 0px;
-                        width: parent.width;
-                        height: parent.height;
+                        x: 2px;
+                        y: 2px;
+                        width: parent.width - 4px;
+                        height: parent.height - 4px;
                         source: bg.preview;
                         image-fit: cover;
                     }
-                    accessible-role: button;
-                    accessible-label: bg.title;
-                    accessible-action-default => { SettingsActions.select-bg(bg.id); }
-                    TouchArea {
+                    preview-keys := FocusScope {
+                        accessible-role: button;
+                        accessible-label: bg.title;
+                        accessible-action-default => { SettingsActions.select-bg(bg.id); }
+                        key-pressed(event) => {
+                            if (event.text == Key.Return || event.text == " ") {
+                                if (!event.repeat) { SettingsActions.select-bg(bg.id); }
+                                return accept;
+                            }
+                            return reject;
+                        }
+                    }
+                    preview-hit := TouchArea {
                         mouse-cursor: pointer;
-                        clicked => { SettingsActions.select-bg(bg.id); }
+                        clicked => { preview-keys.focus(); SettingsActions.select-bg(bg.id); }
                     }
                     if SettingsState.backgrounds.length > 1 : ObsidianIconButton {
                         width: 30px;
@@ -311,6 +352,7 @@ export component SettingsScreenView inherits Rectangle {
                 ] : ObsidianButton {
                     height: 38px;
                     text: item.label;
+                    setting: true;
                     active: SettingsState.active-tab == item.id;
                     clicked => { SettingsActions.switch-tab(item.id); }
                 }
@@ -393,7 +435,8 @@ export component SettingsScreenView inherits Rectangle {
                                 horizontal-stretch: 1;
                                 height: 36px;
                                 text: gb + " GB";
-                                active: Math.round(SettingsState.ram-mb / 1024) == gb;
+                                setting: true;
+                                active: SettingsState.ram-mb == gb * 1024;
                                 clicked => { SettingsActions.set-ram(gb * 1024); }
                             }
                         }
@@ -410,6 +453,7 @@ export component SettingsScreenView inherits Rectangle {
                                 horizontal-stretch: 1;
                                 height: 36px;
                                 text: gc;
+                                setting: true;
                                 active: SettingsState.gc-type == gc;
                                 clicked => { SettingsActions.set-gc(gc); }
                             }
@@ -483,19 +527,18 @@ export component SettingsScreenView inherits Rectangle {
                             }
                         }
 
-                        for j in SettingsState.system-javas : Rectangle {
+                        for j in SettingsState.system-javas : SettingRow {
                             height: 40px;
-                            border-radius: 8px;
-                            background: SettingsState.java-path == j.path ? #252e40 : Theme.control-bg;
-                            border-width: 1px;
-                            border-color: SettingsState.java-path == j.path ? #ffffff42 : #ffffff14;
+                            selected: SettingsState.java-path == j.path;
+                            label: "Java " + j.version + " " + j.path;
+                            choose => { SettingsActions.select-java(j.path); }
                             HorizontalLayout {
                                 padding-left: 12px;
                                 padding-right: 12px;
                                 spacing: 10px;
                                 Text {
                                     text: "Java " + j.version + " (" + j.vendor + ")";
-                                    color: #ffffff;
+                                    color: SettingsState.java-path == j.path ? Theme.setting-ink : #ffffff;
                                     font-size: 12.5px;
                                     font-weight: 700;
                                     vertical-alignment: center;
@@ -503,15 +546,11 @@ export component SettingsScreenView inherits Rectangle {
                                 Text {
                                     horizontal-stretch: 1;
                                     text: j.path;
-                                    color: #94a3b8;
+                                    color: SettingsState.java-path == j.path ? Theme.setting-ink : #94a3b8;
                                     font-size: 11px;
                                     vertical-alignment: center;
                                     overflow: elide;
                                 }
-                            }
-                            TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => { SettingsActions.select-java(j.path); }
                             }
                         }
                     }
@@ -531,21 +570,16 @@ export component SettingsScreenView inherits Rectangle {
                             { id: "hibernate", title: I18n.mode-hibernate, desc: I18n.hib-desc },
                             { id: "keep_open", title: I18n.mode-keep-open, desc: I18n.keep-desc },
                             { id: "close", title: I18n.mode-close, desc: I18n.close-desc }
-                        ] : Rectangle {
+                        ] : SettingRow {
                             height: 62px;
-                            border-radius: 10px;
-                            background: SettingsState.launch-window-mode == mode.id ? #252e40 : Theme.control-bg;
-                            border-width: 1px;
-                            border-color: SettingsState.launch-window-mode == mode.id ? #ffffff42 : #ffffff14;
+                            selected: SettingsState.launch-window-mode == mode.id;
+                            label: mode.title;
+                            choose => { SettingsActions.set-launch-mode(mode.id); }
                             VerticalLayout {
                                 padding: 12px;
                                 spacing: 2px;
-                                Text { text: mode.title; color: #ffffff; font-size: 13.5px; font-weight: 700; }
-                                Text { text: mode.desc; color: #94a3b8; font-size: 11.5px; }
-                            }
-                            TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => { SettingsActions.set-launch-mode(mode.id); }
+                                Text { text: mode.title; color: SettingsState.launch-window-mode == mode.id ? Theme.setting-ink : #ffffff; font-size: 13.5px; font-weight: 700; }
+                                Text { text: mode.desc; overflow: elide; color: SettingsState.launch-window-mode == mode.id ? Theme.setting-ink : #94a3b8; font-size: 11.5px; }
                             }
                         }
 
@@ -555,6 +589,7 @@ export component SettingsScreenView inherits Rectangle {
                                 horizontal-stretch: 1;
                                 height: 40px;
                                 text: "Linux GameMode: " + (SettingsState.enable-gamemode ? I18n.on-word : I18n.off-word);
+                                setting: true;
                                 active: SettingsState.enable-gamemode;
                                 clicked => { SettingsActions.toggle-gamemode(); }
                             }
@@ -562,6 +597,7 @@ export component SettingsScreenView inherits Rectangle {
                                 horizontal-stretch: 1;
                                 height: 40px;
                                 text: I18n.fullscreen-prefix + " " + (SettingsState.fullscreen ? I18n.on-word : I18n.off-word);
+                                setting: true;
                                 active: SettingsState.fullscreen;
                                 clicked => { SettingsActions.toggle-fullscreen(); }
                             }
@@ -579,6 +615,7 @@ export component SettingsScreenView inherits Rectangle {
                                 horizontal-stretch: 1;
                                 height: 34px;
                                 text: res == "default" ? I18n.res-default : res;
+                                setting: true;
                                 active: SettingsState.resolution == res;
                                 clicked => { SettingsActions.set-resolution(res); }
                             }
@@ -644,7 +681,7 @@ export component SettingsScreenView inherits Rectangle {
                                             height: 44px;
                                             border-radius: 9px;
                                             border-width: 1px;
-                                            border-color: SettingsState.selected-topbar-item == idx ? #5796dc : transparent;
+                                            border-color: SettingsState.selected-topbar-item == idx ? Theme.setting-selected : transparent;
                                             background: preview-touch.has-hover ? #ffffff12 : transparent;
                                             preview := TopBarSlot {
                                                 x: 3px;
@@ -740,6 +777,7 @@ export component SettingsScreenView inherits Rectangle {
                                     horizontal-stretch: 1;
                                     height: 36px;
                                     text: al.label;
+                                    setting: true;
                                     active: HudState.bottombar-alignment == al.id;
                                     clicked => { SettingsActions.set-bottombar-alignment(al.id); }
                                 }
@@ -802,6 +840,7 @@ export component SettingsScreenView inherits Rectangle {
                         ] : ObsidianButton {
                             height: 44px;
                             text: l.name;
+                            setting: true;
                             active: I18n.lang-code == l.code;
                             clicked => { SettingsActions.set-language(l.code); }
                         }
@@ -982,6 +1021,7 @@ export component MenuCustomizerModal inherits ModalShell {
                     horizontal-stretch: 1;
                     height: 34px;
                     text: z.label;
+                    setting: true;
                     active: SettingsState.customizer-zone == z.id;
                     clicked => { SettingsActions.switch-customizer-zone(z.id); }
                 }
@@ -993,6 +1033,7 @@ export component MenuCustomizerModal inherits ModalShell {
                     width: 180px;
                     height: 34px;
                     text: I18n.effect-prefix + " " + (SettingsState.customizer-enabled ? I18n.enabled-word : I18n.disabled-word);
+                    setting: true;
                     active: SettingsState.customizer-enabled;
                     clicked => { SettingsActions.toggle-customizer-enabled(); }
                 }
@@ -1090,6 +1131,7 @@ export component MenuCustomizerModal inherits ModalShell {
                             height: 32px;
                             font-size: 11px;
                             text: m;
+                            setting: true;
                             active: SettingsState.customizer-mode == m;
                             clicked => { SettingsActions.set-customizer-mode(m); }
                         }
@@ -1111,7 +1153,7 @@ export component MenuCustomizerModal inherits ModalShell {
                             border-radius: 7px;
                             background: col.c;
                             border-width: SettingsState.customizer-color == col.hex ? 2px : 1px;
-                            border-color: SettingsState.customizer-color == col.hex ? #ffffff : #ffffff26;
+                            border-color: SettingsState.customizer-color == col.hex ? Theme.setting-selected : #ffffff26;
                             TouchArea {
                                 mouse-cursor: pointer;
                                 clicked => { SettingsActions.pick-swatch(col.hex); }

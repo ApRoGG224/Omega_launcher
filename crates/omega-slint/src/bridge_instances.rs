@@ -193,17 +193,8 @@ pub fn refresh_instances_list(ui: &MainWindow, data_dir: &std::path::Path) {
 
     sync_instance_folders(ui, data_dir, &instances, Lang::from_code(&settings.lang));
     let folder = st.get_selected_folder_id().to_string();
-    let rows: Vec<InstanceEntry> = instances
+    let targets: Vec<InstanceEntry> = instances
         .into_iter()
-        .filter(|i| {
-            let folder_ok = folder == "all"
-                || i.group_name.as_deref().unwrap_or("") == folder;
-            let q_ok = query.is_empty()
-                || i.name.to_lowercase().contains(&query)
-                || i.mc_version.to_lowercase().contains(&query)
-                || i.loader.to_lowercase().contains(&query);
-            folder_ok && q_ok
-        })
         .map(|i| InstanceEntry {
             selected: i.id == settings.active_instance_id,
             id: i.id.into(),
@@ -216,6 +207,18 @@ pub fn refresh_instances_list(ui: &MainWindow, data_dir: &std::path::Path) {
         })
         .collect();
 
+    let rows: Vec<_> = targets
+        .iter()
+        .filter(|i| {
+            (folder == "all" || i.group_name == folder)
+                && (query.is_empty()
+                    || i.name.to_lowercase().contains(&query)
+                    || i.mc_version.to_lowercase().contains(&query)
+                    || i.loader.to_lowercase().contains(&query))
+        })
+        .cloned()
+        .collect();
+    st.set_catalog_targets(ModelRc::new(VecModel::from(targets)));
     st.set_instances(ModelRc::new(VecModel::from(rows)));
     sync_hud_accounts_and_shortcuts(
         ui,

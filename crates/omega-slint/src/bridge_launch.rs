@@ -543,6 +543,11 @@ pub fn wire_launch_and_console(
 
                     let close_after_play = settings.launch_window_mode == LaunchWindowMode::CloseOnLaunch;
                     let hide_win = settings.launch_window_mode != LaunchWindowMode::KeepOpen;
+                    let frame = if hide_win {
+                        crate::window_geometry::frame_before_hide().await
+                    } else {
+                        None
+                    };
                     let lang = Lang::from_code(&settings.lang);
                     let ui_run = ui_async.clone();
                     let dir_run = dir_u.clone();
@@ -560,6 +565,7 @@ pub fn wire_launch_and_console(
                                 let _ = crate::window_geometry::hide_for_game(
                                     &win,
                                     close_after_play.then_some(dir_run.as_path()),
+                                    frame,
                                 );
                             }
                         }

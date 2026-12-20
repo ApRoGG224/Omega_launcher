@@ -283,12 +283,12 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
+    window_geometry::wire(&ui);
     let geometry = window_geometry::WindowGeometry::load(&data_dir);
     if let Some(geometry) = geometry { geometry.apply(ui.window()); }
     ui.show()?;
     if let Some(geometry) = geometry {
-        geometry.apply_mode(ui.window());
-        geometry.restore_in_niri();
+        geometry.restore(ui.window());
     }
     if let Some(link) = template_link {
         open_template_import(&ui, link);
@@ -401,6 +401,32 @@ mod tests {
 
                 // 1) Modrinth screen + Loader dropdown open (checks opaque non-home backdrop + compact dropdown)
                 w.set_active_screen("modrinth".into());
+                let catalog_targets = slint::ModelRc::new(slint::VecModel::from(vec![
+                    InstanceEntry {
+                        id: "survival".into(),
+                        name: "Выживание с длинным названием для узкого окна".into(),
+                        mc_version: "1.21.4".into(),
+                        loader: "Fabric".into(),
+                        icon: "diamond_sword".into(),
+                        ..Default::default()
+                    },
+                    InstanceEntry {
+                        id: "creative".into(),
+                        name: "Творческая сборка".into(),
+                        mc_version: "1.20.1".into(),
+                        loader: "Forge".into(),
+                        icon: "diamond_pickaxe".into(),
+                        ..Default::default()
+                    },
+                ]));
+                w.global::<InstancesState>().set_catalog_targets(catalog_targets);
+                let hud = w.global::<HudState>();
+                hud.set_active_instance_id("survival".into());
+                hud.set_active_instance_name("Выживание с длинным названием для узкого окна".into());
+                save("verify_catalog_header.png");
+                w.global::<CatalogState>().set_target_open(true);
+                save("verify_catalog_targets.png");
+                w.global::<CatalogState>().set_target_open(false);
                 w.global::<CatalogState>().set_loader_dropdown_open(true);
                 save("verify_modrinth_dropdown.png");
                 w.global::<CatalogState>().set_loader_dropdown_open(false);
@@ -461,6 +487,10 @@ mod tests {
                 let catalog = w.global::<CatalogState>();
                 catalog.set_cart(slint::ModelRc::new(slint::VecModel::from(vec![
                     CartItemEntry {
+                        instance_id: "survival".into(),
+                        instance_name: "Выживание".into(),
+                        mc_version: "1.21.4".into(),
+                        loader: "Fabric".into(),
                         id: "mod_0".into(),
                         title: "Sodium Optimization".into(),
                         project_type: "mods".into(),

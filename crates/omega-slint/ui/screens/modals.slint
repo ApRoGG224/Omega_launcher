@@ -1266,12 +1266,7 @@ export component CartQueueModal inherits ModalShell {
                     font-size: 16px;
                     font-weight: 800;
                 }
-                Text {
-                    text: I18n.cart-target + " " + HudState.active-instance-name + " (" + HudState.active-instance-loader + " " + HudState.active-instance-version + ")";
-                    color: #94a3b8;
-                    font-family: Theme.font-ui;
-                    font-size: 11.5px;
-                }
+
             }
             ObsidianIconButton {
                 width: 32px;
@@ -1295,7 +1290,7 @@ export component CartQueueModal inherits ModalShell {
                 }
 
                 for item[idx] in CatalogState.cart : Rectangle {
-                    height: 56px;
+                    height: 68px;
                     border-radius: 10px;
                     background: Theme.control-bg;
                     border-width: 1px;
@@ -1360,6 +1355,12 @@ export component CartQueueModal inherits ModalShell {
                                 font-family: Theme.font-ui;
                                 font-size: 13px;
                                 font-weight: 700;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: I18n.cart-target + " " + item.instance-name + " · " + item.mc-version + " " + item.loader;
+                                color: #b7c3d2;
+                                font-size: 11px;
                                 overflow: elide;
                             }
                             Text {
@@ -2018,10 +2019,15 @@ export component CatalogDetailModal inherits ModalShell {
                         vertical-stretch: 1;
                         VerticalLayout {
                             spacing: 6px;
-                            if CatalogState.detail-versions.length == 0 : Text {
-                                text: I18n.detail-no-versions;
-                                color: #64748b;
+                            if !CatalogState.detail-loading && CatalogState.detail-versions.length == 0 : Text {
+                                text: CatalogState.detail-project-type == "mods"
+                                    ? I18n.localize("Для вибраної збірки немає сумісних версій.",
+                                        "Для выбранной сборки нет совместимых версий.",
+                                        "No versions are compatible with the selected instance.")
+                                    : I18n.detail-no-versions;
+                                color: Theme.text-muted;
                                 font-size: 12px;
+                                wrap: word-wrap;
                             }
                             for ver in CatalogState.detail-versions : Rectangle {
                                 height: 54px;

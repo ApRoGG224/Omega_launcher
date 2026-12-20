@@ -769,7 +769,9 @@ pub fn sync_hud_accounts_and_shortcuts(
     hud.set_shortcuts(ModelRc::new(VecModel::from(shortcuts)));
 
     if let Some(inst) = instances.iter().find(|i| i.id == active_instance_id) {
-        let changed = hud.get_active_instance_id() != inst.id;
+        let changed = hud.get_active_instance_id() != inst.id
+            || hud.get_active_instance_version() != inst.mc_version
+            || hud.get_active_instance_loader() != inst.loader;
         hud.set_active_instance_id(inst.id.clone().into());
         hud.set_active_instance_name(inst.name.clone().into());
         hud.set_active_instance_loader(inst.loader.clone().into());

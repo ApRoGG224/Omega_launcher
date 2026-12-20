@@ -1,5 +1,6 @@
-use crate::{ConsoleActions, ConsoleState, GeminiActions, GeminiState, MainWindow};
+use crate::{ConsoleActions, ConsoleState, GeminiActions, GeminiState, I18n, MainWindow};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use omega_core::i18n::{tr, Lang};
 use reqwest::{Client, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -14,6 +15,7 @@ use tokio::task::AbortHandle;
 const SIGNUP_URL: &str = "https://accounts.google.com/signup";
 const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 const SCOPE: &str = "openid email https://www.googleapis.com/auth/generative-language.retriever https://www.googleapis.com/auth/cloud-platform";
+const MAX_CLIENT_BYTES: usize = 16_384;
 
 #[derive(Deserialize)]
 struct DesktopConfig {
@@ -27,21 +29,75 @@ struct OAuthClient {
     project_id: String,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum OAuthConfigError {
+    Missing,
+    Unreadable,
+    Invalid,
+}
+
+impl OAuthConfigError {
+    fn message(self, lang: Lang) -> &'static str {
+        match self {
+            Self::Missing => tr(lang,
+                "Вхід до Google для Gemini ще не налаштовано в цій збірці Omega. Спробуйте в оновленій версії лаунчера.",
+                "Вход в Google для Gemini ещё не настроен в этой сборке Omega. Попробуйте в обновлённой версии лаунчера.",
+                "Google sign-in for Gemini is not configured in this Omega build. Try an updated launcher.",
+            ),
+            Self::Unreadable => tr(lang,
+                "Не вдалося прочитати налаштування входу до Google. Перевірте доступ до файлу та повторіть вхід.",
+                "Не удалось прочитать настройки входа в Google. Проверьте доступ к файлу и повторите вход.",
+                "Could not read the Google sign-in configuration. Check file access and try signing in again.",
+            ),
+            Self::Invalid => tr(lang,
+                "Налаштування входу до Google пошкоджені або неповні. Оновіть конфігурацію та повторіть вхід.",
+                "Настройки входа в Google повреждены или неполны. Обновите конфигурацию и повторите вход.",
+                "The Google sign-in configuration is invalid or incomplete. Update it and try signing in again.",
+            ),
+        }
+    }
+}
+
 impl OAuthClient {
-    fn load(data_dir: &Path) -> Result<Self, String> {
-        let path = std::env::var_os("OMEGA_GEMINI_OAUTH_CLIENT_FILE")
-            .map(PathBuf::from)
+    fn load(data_dir: &Path) -> Result<Self, OAuthConfigError> {
+        let override_path = std::env::var_os("OMEGA_GEMINI_OAUTH_CLIENT_FILE").map(PathBuf::from);
+        let path = override_path
+            .clone()
             .unwrap_or_else(|| data_dir.join("gemini_oauth_client.json"));
-        let file = std::fs::File::open(path)
-            .map_err(|_| "Configure the Gemini Desktop OAuth client (gemini_oauth_client.json).")?;
-        let config: DesktopConfig = serde_json::from_reader(std::io::Read::take(file, 16_384))
-            .map_err(|_| "Invalid Gemini Desktop OAuth client configuration.")?;
+        match std::fs::File::open(path) {
+            Ok(file) => {
+                use std::io::Read;
+                let mut raw = Vec::new();
+                file.take((MAX_CLIENT_BYTES + 1) as u64)
+                    .read_to_end(&mut raw)
+                    .map_err(|_| OAuthConfigError::Unreadable)?;
+                Self::parse(&raw)
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if override_path.is_some() {
+                    return Err(OAuthConfigError::Unreadable);
+                }
+                let raw = option_env!("OMEGA_GEMINI_OAUTH_CLIENT_JSON")
+                    .filter(|raw| !raw.trim().is_empty())
+                    .ok_or(OAuthConfigError::Missing)?;
+                Self::parse(raw.as_bytes())
+            }
+            Err(_) => Err(OAuthConfigError::Unreadable),
+        }
+    }
+
+    fn parse(raw: &[u8]) -> Result<Self, OAuthConfigError> {
+        if raw.len() > MAX_CLIENT_BYTES {
+            return Err(OAuthConfigError::Invalid);
+        }
+        let config: DesktopConfig =
+            serde_json::from_slice(raw).map_err(|_| OAuthConfigError::Invalid)?;
         let client = config.installed;
         if !client.client_id.ends_with(".apps.googleusercontent.com")
-            || client.client_secret.is_empty()
-            || client.project_id.is_empty()
+            || client.client_secret.trim().is_empty()
+            || client.project_id.trim().is_empty()
         {
-            return Err("Incomplete Gemini Desktop OAuth client configuration.".into());
+            return Err(OAuthConfigError::Invalid);
         }
         Ok(client)
     }
@@ -50,6 +106,17 @@ impl OAuthClient {
         keyring::Entry::new("Omega Launcher Gemini", &self.client_id)
             .map_err(|_| "The system credential store is unavailable.".into())
     }
+}
+
+fn open_google_page(url: &str) -> Result<(), ()> {
+    #[cfg(target_os = "windows")]
+    return std::process::Command::new("rundll32.exe")
+        .args(["url.dll,FileProtocolHandler", url])
+        .spawn()
+        .map(|_| ())
+        .map_err(|_| ());
+    #[cfg(not(target_os = "windows"))]
+    omega_core::util::open_url_in_os(url).map_err(|_| ())
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -224,14 +291,7 @@ async fn sign_in(config: &OAuthClient) -> Result<Session, String> {
         ("code_challenge", &challenge),
         ("code_challenge_method", "S256"),
     ]);
-    #[cfg(target_os = "windows")]
-    std::process::Command::new("rundll32.exe")
-        .args(["url.dll,FileProtocolHandler", browser.as_str()])
-        .spawn()
-        .map_err(|_| "Could not open the browser.")?;
-    #[cfg(not(target_os = "windows"))]
-    omega_core::util::open_url_in_os(browser.as_str())
-        .map_err(|_| "Could not open the browser.")?;
+    open_google_page(browser.as_str()).map_err(|_| "Could not open the browser.")?;
     let code = tokio::time::timeout(
         Duration::from_secs(180),
         receive_code(listener, &redirect, &state),
@@ -320,7 +380,8 @@ impl GeminiAccount {
     }
 
     pub async fn credentials(&self, data_dir: &Path) -> Result<(String, String), String> {
-        let config = OAuthClient::load(data_dir)?;
+        let config = OAuthClient::load(data_dir)
+            .map_err(|error| error.message(crate::state::active_lang(data_dir)))?;
         let (account, generation) = {
             let state = self.0.lock().unwrap();
             let session = state.session.as_ref().ok_or("Sign in to Google first.")?;
@@ -343,7 +404,6 @@ impl GeminiAccount {
         let token = tokens.access_token.clone();
         let storage = self.clone();
         let project = config.project_id.clone();
-        let data_dir = data_dir.to_owned();
         tokio::task::spawn_blocking(move || {
             let _store_guard = storage.1.lock().unwrap();
             let updated = {
@@ -360,7 +420,7 @@ impl GeminiAccount {
                 rotated
             };
             if let Some(updated) = updated {
-                save_session(&OAuthClient::load(&data_dir)?, &updated)?;
+                save_session(&config, &updated)?;
             }
             Ok((token, project))
         })
@@ -422,11 +482,13 @@ pub fn wire(ui: &MainWindow, data_dir: &Path) -> GeminiAccount {
             win.global::<GeminiState>().set_error("".into());
             let ui = win.as_weak();
             let dir = dir.clone();
+            let lang = Lang::from_code(win.global::<I18n>().get_lang_code().as_str());
             let worker = account.clone();
             state.login_task = Some(
                 tokio::spawn(async move {
                     let result = async {
-                        let config = OAuthClient::load(&dir)?;
+                        let config =
+                            OAuthClient::load(&dir).map_err(|error| error.message(lang))?;
                         let session = sign_in(&config).await?;
                         let storage = worker.clone();
                         tokio::task::spawn_blocking(move || {
@@ -472,10 +534,19 @@ pub fn wire(ui: &MainWindow, data_dir: &Path) -> GeminiAccount {
     {
         let ui = ui.as_weak();
         actions.on_sign_up(move || {
-            if let Err(error) = omega_core::util::open_url_in_os(SIGNUP_URL) {
-                if let Some(win) = ui.upgrade() {
-                    win.global::<GeminiState>().set_error(error.into());
-                }
+            if let Some(win) = ui.upgrade() {
+                let lang = Lang::from_code(win.global::<I18n>().get_lang_code().as_str());
+                let error = if open_google_page(SIGNUP_URL).is_ok() {
+                    ""
+                } else {
+                    tr(
+                        lang,
+                        "Не вдалося відкрити браузер.",
+                        "Не удалось открыть браузер.",
+                        "Could not open the browser.",
+                    )
+                };
+                win.global::<GeminiState>().set_error(error.into());
             }
         });
     }
@@ -507,7 +578,8 @@ pub fn wire(ui: &MainWindow, data_dir: &Path) -> GeminiAccount {
             tokio::spawn(async move {
                 let result = tokio::task::spawn_blocking(move || {
                     let _store_guard = storage.1.lock().unwrap();
-                    let config = OAuthClient::load(&dir)?;
+                    let config = OAuthClient::load(&dir)
+                        .map_err(|error| error.message(crate::state::active_lang(&dir)))?;
                     match config.entry()?.delete_credential() {
                         Ok(()) | Err(keyring::Error::NoEntry) => Ok::<(), String>(()),
                         Err(_) => Err("Could not remove the saved Google session.".into()),
@@ -562,7 +634,9 @@ pub fn wire(ui: &MainWindow, data_dir: &Path) -> GeminiAccount {
                             .map(|session| session.account.clone())
                     };
                     if let Some(snapshot) = snapshot {
-                        save_session(&OAuthClient::load(&dir)?, &snapshot)?;
+                        let config = OAuthClient::load(&dir)
+                            .map_err(|error| error.message(crate::state::active_lang(&dir)))?;
+                        save_session(&config, &snapshot)?;
                     }
                     Ok::<(), String>(())
                 })
@@ -585,6 +659,23 @@ pub fn wire(ui: &MainWindow, data_dir: &Path) -> GeminiAccount {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_configuration_requires_credentials_and_respects_the_size_limit() {
+        let valid = br#"{"installed":{"client_id":"desktop.apps.googleusercontent.com","client_secret":"public-desktop-client","project_id":"omega-test"}}"#;
+        let client = OAuthClient::parse(valid).unwrap();
+        assert_eq!(client.project_id, "omega-test");
+        assert_eq!(
+            OAuthClient::parse(b"{}").err(),
+            Some(OAuthConfigError::Invalid)
+        );
+        let mut oversized = valid.to_vec();
+        oversized.resize(MAX_CLIENT_BYTES + 1, b' ');
+        assert_eq!(
+            OAuthClient::parse(&oversized).err(),
+            Some(OAuthConfigError::Invalid)
+        );
+    }
 
     #[tokio::test]
     async fn callback_rejects_a_different_state_before_accepting_the_code() {
