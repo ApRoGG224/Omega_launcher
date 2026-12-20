@@ -101,7 +101,7 @@ pub(super) async fn platform(c: &Client, t: &InstanceTemplate) -> Result<String>
     Ok(format!("{} {loader} · Java {java}", t.loader))
 }
 
-fn valid_id(s: &str) -> bool {
+pub(super) fn valid_id(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 64
         && s.bytes()
@@ -247,6 +247,39 @@ fn curseforge(f: &Value, project: &str, kind: &str, t: &InstanceTemplate) -> Loo
         }
     }
     checked_release(r, kind)
+}
+
+pub(super) async fn exact_release(
+    client: &Client,
+    key: &str,
+    version: &str,
+    kind: &str,
+    target: &InstanceTemplate,
+) -> Lookup<Release> {
+    let (provider, id) = key.split_once(':').ok_or(Reason::Unknown)?;
+    if !valid_id(id) || !valid_id(version) {
+        return Err(Reason::Unknown);
+    }
+    let release = match provider {
+        "mr" => {
+            let doc = json(client.get(format!("{MR}/version/{version}"))).await?;
+            modrinth(&doc, id, kind, target)?
+        }
+        "cf" => {
+            let doc = json(
+                client
+                    .get(format!("{CF}/mods/{id}/files/{version}"))
+                    .header("x-api-key", crate::download::CURSEFORGE_KEY),
+            )
+            .await?;
+            curseforge(&doc["data"], id, kind, target)?
+        }
+        _ => return Err(Reason::Unknown),
+    };
+    if release.id != version || release.project != key {
+        return Err(Reason::Conflict);
+    }
+    Ok(release)
 }
 
 async fn candidates(

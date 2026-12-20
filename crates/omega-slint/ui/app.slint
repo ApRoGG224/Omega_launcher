@@ -7,6 +7,7 @@
 
 import { Theme, I18n, HudState, HudActions, AccountEntry, DockShortcutEntry, ThemeGradient } from "globals.slint";
 import { TopBar, GitHubButton, SoundButton, TopBarAccountDropdown } from "topbar.slint";
+import { ShareModal, ShareState, ShareActions, ShareLinkEntry } from "screens/share.slint";
 import { TransferReview } from "screens/transfer.slint";
 import { PlayDock } from "dock.slint";
 import {
@@ -53,7 +54,7 @@ export {
     InstancesState, InstancesActions, InstanceEntry, FolderEntry, VersionCatalogEntry,
     EditorModRow, EditorWorldRow, EditorScreenshotRow, TransferRow,
     CatalogState, CatalogActions, CatalogCardEntry, CatalogRow, CartItemEntry, CatalogDetailVersionEntry,
-    AccountsActions, ModalState, ModalActions,
+    AccountsActions, ModalState, ModalActions, ShareState, ShareActions, ShareLinkEntry,
     ServersState, ServersActions, ServerEntry, MotdSpanEntry,
     FriendsState, FriendsActions, FriendRow, FriendRequestRow, SearchUserRow, ChatMessageRow,
     ConsoleState, ConsoleActions, ConsoleLogLine, GeminiState, GeminiActions,
@@ -77,6 +78,7 @@ export component MainWindow inherits Window {
     }
     in-out property <bool> is-game-running: false;
     property <bool> any-modal-open: InstancesState.create-modal-open || InstancesState.transfer-review
+        || ShareState.open
         || InstancesState.import-modal-open
         || InstancesState.export-modal-open
         || InstancesState.editor-open
@@ -104,6 +106,10 @@ export component MainWindow inherits Window {
                 return accept;
             }
             if (ev.text == Key.Escape) {
+                if (ShareState.open) {
+                    ShareActions.close();
+                    return accept;
+                }
                 if (CatalogState.target-open) {
                     CatalogState.target-open = false;
                     return accept;
@@ -341,6 +347,7 @@ export component MainWindow inherits Window {
     if InstancesState.import-modal-open : ImportArchiveModal {}
     if InstancesState.export-modal-open : ExportInstanceModal {}
     if InstancesState.editor-open : InstanceEditorModal {}
+    if ShareState.open : ShareModal {}
     if CatalogState.cart-open : CartQueueModal {}
     if CatalogState.detail-open : CatalogDetailModal {}
     if ModalState.omega-login-open : OmegaLoginModal {}

@@ -4,6 +4,7 @@ mod bridge_catalog;
 mod bridge_crash;
 mod gemini_account;
 mod bridge_instances;
+mod bridge_share;
 mod bridge_transfer;
 mod bridge_launch;
 mod bridge_settings;
@@ -80,8 +81,10 @@ fn bind_single_instance_listener(sock_path: &Path) -> Option<UnixListener> {
 }
 
 fn open_template_import(ui: &MainWindow, link: String) {
+    if !bridge_share::is_link(&link) || ui.global::<ShareState>().get_open() { return; }
     let st = ui.global::<InstancesState>();
     if st.get_create_busy() || st.get_import_busy() || st.get_transfer_review() { return; }
+    if st.get_editor_open() { ui.global::<InstancesActions>().invoke_close_editor(); }
     if st.get_create_modal_open() { ui.global::<InstancesActions>().invoke_close_create_modal(); }
     let actions = ui.global::<InstancesActions>();
     actions.invoke_open_import_modal();
@@ -183,8 +186,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     let launch_target = parse_launch_arg(std::env::args());
     let template_link = std::env::args().skip(1).find(|arg| {
-        arg.len() <= 2100 && arg.starts_with(omega_core::instance_creation::TEMPLATE_PREFIX)
-            && !arg.chars().any(char::is_control)
+        bridge_share::is_link(arg)
     });
     let data_dir = omega_core::util::app_data_dir();
     let sock_path = data_dir.join("omega-slint.sock");
@@ -354,6 +356,15 @@ mod tests {
         std::env::set_var("SLINT_BACKEND", "winit-software");
         let ui = MainWindow::new().expect("create MainWindow");
         let out_dir = std::env::temp_dir().join("omega_slint_snapshots");
+        let language = std::env::var("OMEGA_SNAPSHOT_LANG").unwrap_or_else(|_| "ru".into());
+        state::apply_settings_to_ui(&ui, &omega_core::customization::LauncherSettings {
+            lang: language, ..Default::default()
+        });
+        ui.global::<InstancesState>().on_trim_name(|name| name.trim().into());
+        if let Ok(width) = std::env::var("OMEGA_SNAPSHOT_WIDTH") {
+            let width = width.parse::<f32>().unwrap();
+            ui.window().set_size(slint::LogicalSize::new(width, if width <= 820. { 520. } else { 640. }));
+        }
         let _ = std::fs::create_dir_all(&out_dir);
 
         // Populate mock catalog items so Modrinth view + Loader dropdown renders realistically
@@ -468,6 +479,18 @@ mod tests {
                 ])));
                 instances.set_total_filtered_versions(1);
                 save("verify_transfer_form.png");
+                instances.set_transfer_source("".into());
+                instances.set_create_name(" Выживание с длинным названием для проверки переноса имени и переключения единиц ".into());
+                instances.set_create_ram_mb(3500);
+                instances.set_create_ram_gb(false);
+                bridge_instances::format_ram(&instances);
+                save("verify_create.png");
+                instances.set_create_ram_invalid(true);
+                instances.set_create_ram_input("511".into());
+                save("verify_create_invalid.png");
+                instances.set_create_ram_invalid(false);
+                instances.set_transfer_source("source".into());
+                instances.set_create_name("".into());
                 instances.set_transfer_ready(true);
                 instances.set_transfer_count(1);
                 instances.set_transfer_total(2);
@@ -481,6 +504,16 @@ mod tests {
                 save("verify_transfer_review.png");
                 instances.set_transfer_review(false);
                 instances.set_create_modal_open(false);
+                let share = w.global::<ShareState>();
+                share.set_open(true);
+                share.set_name("Выживание".into());
+                share.set_prepared(true);
+                share.set_files(slint::ModelRc::new(slint::VecModel::from(vec![
+                    "+ mods/sodium.jar · mr:AANobbMI".into(),
+                    "– resourcepacks/Local.zip".into(),
+                ])));
+                save("verify_share.png");
+                share.set_open(false);
 
                 // 3) Catalog installation queue with a fallback thumbnail
                 w.set_active_screen("modrinth".into());

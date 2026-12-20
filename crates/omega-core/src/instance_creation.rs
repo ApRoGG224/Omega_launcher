@@ -48,6 +48,9 @@ pub fn parse_ram_mb(text: &str, gb: bool, limit: u32) -> Option<u32> {
         let value: f64 = text.replace(',', ".").parse().ok()?;
         (value * 1024.0).round() as u32
     } else {
+        if !text.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
         text.parse().ok()?
     };
     (MIN_RAM_MB..=limit).contains(&mb).then_some(mb)
@@ -61,18 +64,59 @@ fn numeric_release(id: &str) -> Option<(u32, u32, u32)> {
     Some((major, minor, patch))
 }
 
+#[derive(Debug)]
+pub struct CreatedInstance {
+    pub id: String,
+    pub selected: bool,
+}
+
+pub fn select_instance(data: &Path, id: &str) -> Result<(), String> {
+    let mut conn = db::init_db(data)?;
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    if !db::load_instances(&tx)?
+        .iter()
+        .any(|instance| instance.id == id)
+    {
+        return Err("Instance no longer exists".into());
+    }
+    // Preserve settings written by another window while the instance was being created.
+    let mut settings = db::kv_get(&tx, "launcher_settings_v1")?
+        .map(|raw| serde_json::from_str::<customization::LauncherSettings>(&raw))
+        .transpose()
+        .map_err(|e| e.to_string())?
+        .unwrap_or_default();
+    settings.active_instance_id = id.to_owned();
+    customization::save_settings(&tx, &settings)?;
+    tx.commit().map_err(|e| e.to_string())
+}
+
 impl InstanceTemplate {
-    pub fn validate(&self, catalog: &versions::VersionCatalog) -> Result<(), String> {
-        use versions::VersionType::*;
+    pub(crate) fn validate_fields(&self) -> Result<(), String> {
         if self.schema != 1
             || self.name.trim().is_empty()
             || self.name.len() > 240
             || self.name.chars().any(char::is_control)
+            || self.version.is_empty()
+            || self.version.len() > 96
+            || self.version.contains(['/', '\\', ':'])
+            || self.version.chars().any(char::is_control)
+            || !matches!(
+                self.loader.as_str(),
+                "Vanilla" | "Fabric" | "Quilt" | "Forge" | "NeoForge"
+            )
             || !ICONS.contains(&self.icon.as_str())
             || !(MIN_RAM_MB..=32768).contains(&self.ram_mb)
         {
             return Err("Invalid instance template".into());
         }
+        Ok(())
+    }
+
+    pub fn validate(&self, catalog: &versions::VersionCatalog) -> Result<(), String> {
+        use versions::VersionType::*;
+        self.validate_fields()?;
         let version = catalog
             .all_versions
             .iter()
@@ -98,6 +142,7 @@ impl InstanceTemplate {
     }
 
     pub fn link(&self) -> Result<String, String> {
+        self.validate_fields()?;
         let data = serde_json::to_vec(self).map_err(|err| err.to_string())?;
         Ok(format!("{TEMPLATE_PREFIX}{}", URL_SAFE_NO_PAD.encode(data)))
     }
@@ -113,11 +158,17 @@ impl InstanceTemplate {
         let bytes = URL_SAFE_NO_PAD
             .decode(encoded)
             .map_err(|_| "Invalid template encoding")?;
-        serde_json::from_slice(&bytes).map_err(|_| "Invalid template data".into())
+        let template: Self = serde_json::from_slice(&bytes).map_err(|_| "Invalid template data")?;
+        template.validate_fields()?;
+        Ok(template)
     }
 
-    /// Returns whether selecting the new instance succeeded after creation.
-    pub fn create(&self, data_dir: &Path, folder: Option<String>) -> Result<bool, String> {
+    pub fn create(
+        &self,
+        data_dir: &Path,
+        folder: Option<String>,
+    ) -> Result<CreatedInstance, String> {
+        self.validate_fields()?;
         let limit = ram_limit(cache::get_system_memory_info().total_ram_mb);
         if !(MIN_RAM_MB..=limit).contains(&self.ram_mb) {
             return Err(format!("RAM must be between {MIN_RAM_MB} and {limit} MB"));
@@ -163,9 +214,10 @@ impl InstanceTemplate {
             let _ = fs::remove_dir(root);
             return Err(error);
         }
-        let mut settings = customization::load_settings(&conn);
-        settings.active_instance_id = instance.id;
-        Ok(customization::save_settings(&conn, &settings).is_ok())
+        Ok(CreatedInstance {
+            selected: select_instance(data_dir, &instance.id).is_ok(),
+            id: instance.id,
+        })
     }
 }
 
@@ -180,6 +232,75 @@ mod tests {
         assert_eq!(parse_ram_mb("512.5", false, 8192), None);
         assert_eq!(parse_ram_mb("511", false, 8192), None);
         assert_eq!(parse_ram_mb("9", true, 8192), None);
+    }
+
+    fn sample() -> InstanceTemplate {
+        InstanceTemplate {
+            schema: 1,
+            name: "A".into(),
+            icon: ICONS[0].into(),
+            version: "1.21.4".into(),
+            loader: "Fabric".into(),
+            ram_mb: 512,
+        }
+    }
+
+    #[test]
+    fn invalid_schema_and_injected_fields_are_rejected_before_preview() {
+        let mut value = serde_json::to_value(sample()).unwrap();
+        for (key, field) in [
+            ("schema", serde_json::json!(2)),
+            ("ram_mb", serde_json::json!(511)),
+            ("command", serde_json::json!("test")),
+            ("version", serde_json::json!("../outside")),
+        ] {
+            value[key] = field;
+            let link = format!(
+                "{TEMPLATE_PREFIX}{}",
+                URL_SAFE_NO_PAD.encode(value.to_string())
+            );
+            assert!(InstanceTemplate::from_link(&link).is_err());
+            value = serde_json::to_value(sample()).unwrap();
+        }
+        assert!(
+            InstanceTemplate::from_link(&format!("{TEMPLATE_PREFIX}{}", "a".repeat(2049))).is_err()
+        );
+        assert_eq!(ram_limit(0), 32768);
+        assert_eq!(ram_limit(48000), 32768);
+        assert_eq!(parse_ram_mb("+512", false, 4096), None);
+        for mb in [512, 3500, 4069, 32768] {
+            assert_eq!(
+                parse_ram_mb(&(mb as f64 / 1024.).to_string(), true, 32768),
+                Some(mb)
+            );
+        }
+    }
+
+    #[test]
+    fn creation_rolls_back_and_selection_can_be_retried_separately() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let conn = db::init_db(dir).unwrap();
+        let instances = dir.join("instances");
+        assert!(sample().create(dir, Some("deleted-folder".into())).is_err());
+        fs::write(&instances, "existing file").unwrap();
+        assert!(sample().create(dir, None).is_err());
+        assert_eq!(fs::read_to_string(&instances).unwrap(), "existing file");
+        fs::remove_file(&instances).unwrap();
+        conn.execute_batch("CREATE TRIGGER fail_create BEFORE INSERT ON instances BEGIN SELECT RAISE(ABORT, 'full'); END;").unwrap();
+        assert!(sample().create(dir, None).is_err());
+        assert_eq!(fs::read_dir(instances).unwrap().count(), 0);
+        assert!(db::load_instances(&conn).unwrap().is_empty());
+        conn.execute_batch("DROP TRIGGER fail_create; CREATE TRIGGER fail_selection BEFORE INSERT ON app_kv WHEN NEW.key='launcher_settings_v1' BEGIN SELECT RAISE(ABORT, 'full'); END;").unwrap();
+        let created = sample().create(dir, None).unwrap();
+        assert!(!created.selected);
+        conn.execute_batch("DROP TRIGGER fail_selection;").unwrap();
+        select_instance(dir, &created.id).unwrap();
+        assert_eq!(db::load_instances(&conn).unwrap().len(), 1);
+        assert_eq!(
+            customization::load_settings(&conn).active_instance_id,
+            created.id
+        );
     }
 
     #[test]
@@ -197,7 +318,7 @@ mod tests {
         from_link
             .validate(&versions::build_fallback_catalog("en"))
             .unwrap();
-        assert!(from_link.create(&root, None).unwrap());
+        assert!(from_link.create(&root, None).unwrap().selected);
         let conn = db::init_db(&root).unwrap();
         let settings = customization::load_settings(&conn);
         let config =

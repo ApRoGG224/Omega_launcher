@@ -1,0 +1,192 @@
+import { ListView } from "std-widgets.slint";
+import { Theme, I18n } from "../globals.slint";
+import { ModalShell, ObsidianButton, PixelSpinner } from "../components.slint";
+
+export struct ShareLinkEntry { name: string, link: string, date: string }
+export global ShareState {
+    in-out property <bool> open;
+    in-out property <bool> busy;
+    in-out property <bool> writing;
+    in-out property <bool> prepared;
+    in-out property <bool> managing;
+    in-out property <int> days: 7;
+    in-out property <string> name;
+    in-out property <string> error;
+    in-out property <string> link;
+    in-out property <[string]> files;
+    in-out property <[ShareLinkEntry]> links;
+    in-out property <[string]> import-files;
+    in-out property <bool> can-register;
+}
+
+export global ShareActions {
+    callback open();
+    callback close();
+    callback prepare();
+    callback publish();
+    callback manage();
+    callback revoke(string);
+    callback copy(string);
+    callback register();
+}
+
+export component SharedFiles inherits Rectangle {
+    in property <[string]> rows;
+    background: Theme.bg-deep;
+    border-radius: Theme.button-radius;
+    border-width: 1px;
+    border-color: Theme.panel-border;
+    ListView {
+        x: 10px;
+        y: 6px;
+        width: parent.width - 20px;
+        height: parent.height - 12px;
+        for row in root.rows : TextInput {
+            height: 26px;
+            read-only: true;
+            single-line: true;
+            vertical-alignment: center;
+            font-size: 12px;
+            text: row;
+            color: row.starts-with("–") ? Theme.danger-red : Theme.text-primary;
+        }
+    }
+}
+
+export component ShareModal inherits ModalShell {
+    dialog-width: 650px;
+    dialog-height: 466px;
+    property <string> confirming;
+    backdrop-clicked => { ShareActions.close(); }
+
+    VerticalLayout {
+        padding: 20px;
+        spacing: 12px;
+        HorizontalLayout {
+            spacing: 10px;
+            Text {
+                horizontal-stretch: 1;
+                overflow: elide;
+                color: Theme.text-primary;
+                vertical-alignment: center;
+                font-size: 17px;
+                font-weight: 700;
+                text: ShareState.managing ? I18n.localize("Мої посилання", "Мои ссылки", "My links") : ShareState.name;
+            }
+            if !ShareState.managing : ObsidianButton {
+                keyboard: true;
+                width: 142px;
+                enabled: !ShareState.busy;
+                text: I18n.localize("Мої посилання", "Мои ссылки", "My links");
+                clicked => { ShareActions.manage(); }
+            }
+            ObsidianButton {
+                keyboard: true;
+                width: 100px;
+                enabled: !ShareState.writing;
+                text: I18n.localize("Закрити", "Закрыть", "Close");
+                clicked => { ShareActions.close(); }
+            }
+        }
+        if !ShareState.managing : Text {
+            text: I18n.localize(
+                "Перевірка передає хеші файлів Modrinth та CurseForge. Після публікації кожен з посиланням побачить назву, версії та список доступних файлів. Світи й налаштування залишаться тут.",
+                "Для проверки Omega передаст хеши файлов в Modrinth и CurseForge. После публикации любой по ссылке увидит название, версии и список доступных файлов. Миры и настройки останутся на компьютере.",
+                "Checks send file hashes to Modrinth and CurseForge. Once published, anyone with the link can see the name, versions and available files. Worlds and settings stay on this computer.");
+            wrap: word-wrap;
+            color: Theme.text-muted;
+            font-size: 13px;
+        }
+        if ShareState.error != "" : Text {
+            text: ShareState.error;
+            wrap: word-wrap;
+            color: Theme.danger-red;
+            font-size: 12px;
+        }
+        if ShareState.busy : VerticalLayout {
+            vertical-stretch: 1;
+            alignment: center;
+            PixelSpinner { size: 30px; x: (parent.width - self.width)/2; }
+        }
+        if ShareState.managing && !ShareState.busy : ListView {
+            vertical-stretch: 1;
+            for entry in ShareState.links : HorizontalLayout {
+                height: 52px;
+                spacing: 8px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    Text { text: entry.name; overflow: elide; color: Theme.text-primary; font-size: 13px; }
+                    Text { text: entry.date; color: Theme.text-muted; font-size: 11px; }
+                }
+                ObsidianButton {
+                    keyboard: true;
+                    width: 110px;
+                    text: I18n.localize("Копіювати", "Копировать", "Copy");
+                    clicked => { ShareActions.copy(entry.link); }
+                }
+                ObsidianButton {
+                    keyboard: true;
+                    width: 125px;
+                    danger: true;
+                    text: root.confirming == entry.link ? I18n.localize("Підтвердити", "Подтвердить", "Confirm")
+                        : I18n.localize("Відкликати", "Отозвать", "Revoke");
+                    clicked => {
+                        if (root.confirming == entry.link) { ShareActions.revoke(entry.link); root.confirming = ""; }
+                        else { root.confirming = entry.link; }
+                    }
+                }
+            }
+        }
+        if ShareState.managing && !ShareState.busy && ShareState.links.length == 0 && ShareState.error == "" : Text {
+            text: I18n.localize("Немає активних посилань", "Нет активных ссылок", "No active links");
+            color: Theme.text-muted;
+            horizontal-alignment: center;
+        }
+        if !ShareState.managing && !ShareState.busy && ShareState.prepared : SharedFiles {
+            vertical-stretch: 1;
+            rows: ShareState.files;
+        }
+        if !ShareState.managing && !ShareState.busy && !ShareState.prepared : Rectangle { vertical-stretch: 1; }
+        if ShareState.link != "" : TextInput {
+            height: 32px;
+            text: ShareState.link;
+            read-only: true;
+            color: Theme.accent-sky;
+            font-size: 13px;
+            single-line: true;
+        }
+        if !ShareState.managing && !ShareState.busy : HorizontalLayout {
+            spacing: 8px;
+            alignment: end;
+            if ShareState.prepared && ShareState.link == "" : HorizontalLayout {
+                spacing: 6px;
+                Text {
+                    text: I18n.localize("Днів", "Дней", "Days");
+                    vertical-alignment: center;
+                    color: Theme.text-muted;
+                    width: 48px;
+                }
+                for duration in [1,7,30] : ObsidianButton {
+                    setting: true;
+                    width: 46px;
+                    text: duration;
+                    active: ShareState.days == duration;
+                    clicked => { ShareState.days = duration; }
+                }
+            }
+            ObsidianButton {
+                primary: true;
+                keyboard: true;
+                width: 200px;
+                text: ShareState.link != "" ? I18n.localize("Копіювати", "Копировать", "Copy")
+                    : ShareState.prepared ? I18n.localize("Опублікувати", "Опубликовать", "Publish")
+                    : I18n.localize("Перевірити файли", "Проверить файлы", "Check files");
+                clicked => {
+                    if (ShareState.link != "") { ShareActions.copy(ShareState.link); }
+                    else if (ShareState.prepared) { ShareActions.publish(); }
+                    else { ShareActions.prepare(); }
+                }
+            }
+        }
+    }
+}

@@ -5,6 +5,7 @@ mod fingerprint;
 mod history;
 mod install;
 mod recovery;
+pub mod share;
 mod worlds;
 pub use worlds::World;
 

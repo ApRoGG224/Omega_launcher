@@ -2,6 +2,7 @@
 import { ComboBox, ScrollView } from "std-widgets.slint";
 import { Theme, I18n, HudState } from "../globals.slint";
 import { ObsidianButton, ObsidianIconButton, ModalShell, InstanceIconBadge, PixelSpinner } from "../components.slint";
+import { ShareState, ShareActions, SharedFiles } from "share.slint";
 import { InstancesState, InstancesActions } from "instances.slint";
 import { CatalogState, CatalogActions } from "modrinth.slint";
 
@@ -150,7 +151,25 @@ export component CreateInstanceModal inherits ModalShell {
                                 icon-size: 22px;
                                 corner-radius: 8px;
                             }
+                            FocusScope {
+                                enabled: !InstancesState.create-busy;
+                                accessible-role: button;
+                                accessible-label: ic;
+                                border := Rectangle {
+                                    border-radius: 8px;
+                                    border-width: parent.has-focus ? 2px : 0px;
+                                    border-color: Theme.accent-focus;
+                                }
+                                key-pressed(event) => {
+                                    if (event.text == Key.Return || event.text == " ") {
+                                        InstancesState.create-icon = ic;
+                                        return accept;
+                                    }
+                                    return reject;
+                                }
+                            }
                             TouchArea {
+                                enabled: !InstancesState.create-busy;
                                 mouse-cursor: pointer;
                                 clicked => { InstancesState.create-icon = ic; }
                             }
@@ -180,6 +199,7 @@ export component CreateInstanceModal inherits ModalShell {
                             height: 34px;
                             text: ld;
                             active: InstancesState.create-loader == ld;
+                            enabled: !InstancesState.create-busy;
                             clicked => { InstancesState.create-loader = ld; }
                         }
                     }
@@ -196,9 +216,9 @@ export component CreateInstanceModal inherits ModalShell {
                             font-size: 12px;
                             vertical-alignment: center;
                         }
-                        ObsidianButton {
+                        unit-switch := ObsidianButton {
                             keyboard: true;
-                            width: 42px;
+                            width: 46px;
                             height: 24px;
                             text: InstancesState.create-ram-gb ? "⇄ MB" : "⇄ GB";
                             font-size: 11px;
@@ -226,7 +246,7 @@ export component CreateInstanceModal inherits ModalShell {
                                 : ram-input.has-focus ? Theme.accent-focus : Theme.panel-border;
                             ram-input := TextInput {
                                 x: 6px;
-                                width: parent.width - 12px;
+                                width: parent.width - 31px;
                                 height: parent.height;
                                 text <=> InstancesState.create-ram-input;
                                 enabled: !InstancesState.create-busy;
@@ -237,6 +257,20 @@ export component CreateInstanceModal inherits ModalShell {
                                 horizontal-alignment: center;
                                 vertical-alignment: center;
                                 edited => { InstancesActions.edit-create-ram(self.text); }
+                                accepted => { InstancesActions.edit-create-ram(self.text); }
+                                changed has-focus => {
+                                    if (!self.has-focus && InstancesState.create-ram-invalid && InstancesState.create-modal-open && !InstancesState.transfer-review) {
+                                        self.focus();
+                                    }
+                                }
+                            }
+                            Text {
+                                x: parent.width - 23px;
+                                width: 21px;
+                                text: InstancesState.create-ram-gb ? "GB" : "MB";
+                                color: Theme.text-muted;
+                                font-size: 11px;
+                                vertical-alignment: center;
                             }
                         }
                         ObsidianButton {
@@ -263,9 +297,17 @@ export component CreateInstanceModal inherits ModalShell {
                     width: 180px;
                     model: InstancesState.folder-labels;
                     current-index: InstancesState.create-folder-index;
+                    enabled: !InstancesState.create-busy;
                     selected(_) => { InstancesActions.select-create-folder(self.current-index); }
                 }
-                if root.transferring : Text {
+                if unit-switch.hovered || InstancesState.create-ram-invalid : Text {
+                    text: InstancesState.create-ram-invalid ? "512–" + InstancesState.create-ram-limit + " MB"
+                        : I18n.localize("Змінити одиниці", "Сменить единицы", "Switch units") + " · 1 GB = 1024 MB";
+                    color: InstancesState.create-ram-invalid ? Theme.danger-red : Theme.text-muted;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                }
+                if root.transferring && !unit-switch.hovered && !InstancesState.create-ram-invalid : Text {
                     text: I18n.localize("Перевірка хешів", "Проверка хешей", "Hash lookup") + " · Modrinth, CurseForge";
                     font-size: 11px;
                     color: Theme.text-muted;
@@ -374,7 +416,7 @@ export component CreateInstanceModal inherits ModalShell {
                         border-radius: 8px;
                         background: InstancesState.create-version == ver.id ? #18202d : (vt.has-hover ? #161c28 : #0d1117);
                         border-width: 1px;
-                        border-color: InstancesState.create-version == ver.id ? #38bdf873 : #ffffff14;
+                        border-color: version-focus.has-focus ? Theme.accent-focus : InstancesState.create-version == ver.id ? #38bdf873 : #ffffff14;
 
                         HorizontalLayout {
                             padding-left: 12px;
@@ -412,9 +454,30 @@ export component CreateInstanceModal inherits ModalShell {
                             }
                         }
 
+                        version-focus := FocusScope {
+                            enabled: !InstancesState.create-busy;
+                            accessible-label: ver.id;
+                            accessible-role: button;
+                            key-pressed(event) => {
+                                if (event.text == Key.Return || event.text == " ") {
+                                    InstancesState.create-version = ver.id;
+                                    InstancesState.selected-version-available = true;
+                                    InstancesState.selected-version-visible = true;
+                                    InstancesState.create-error = "";
+                                    return accept;
+                                }
+                                return reject;
+                            }
+                        }
                         vt := TouchArea {
+                            enabled: !InstancesState.create-busy;
                             mouse-cursor: pointer;
-                            clicked => { InstancesState.create-version = ver.id; }
+                            clicked => {
+                                InstancesState.create-version = ver.id;
+                                InstancesState.selected-version-available = true;
+                                InstancesState.selected-version-visible = true;
+                                InstancesState.create-error = "";
+                            }
                         }
                     }
 
@@ -427,9 +490,9 @@ export component CreateInstanceModal inherits ModalShell {
                 }
             }
 
-            if InstancesState.create-ram-invalid || InstancesState.create-error != "" : Text {
-                text: InstancesState.create-ram-invalid
-                    ? I18n.localize("Введіть від ", "Введите от ", "Enter from ") + "512–" + InstancesState.create-ram-limit + " MB"
+            if !InstancesState.selected-version-available || InstancesState.create-error != "" : Text {
+                text: !InstancesState.selected-version-available
+                    ? I18n.localize("Версія зникла з каталогу. Оберіть іншу.", "Версия исчезла из каталога. Выберите другую.", "Version unavailable. Choose another one.")
                     : InstancesState.create-error;
                 color: Theme.danger-red;
                 wrap: word-wrap;
@@ -442,7 +505,7 @@ export component CreateInstanceModal inherits ModalShell {
                 font-size: 12px;
                 height: 24px;
             }
-            if !InstancesState.selected-version-visible : ObsidianButton {
+            if !InstancesState.selected-version-visible && InstancesState.selected-version-available : ObsidianButton {
                 keyboard: true;
                 height: 27px;
                 text: I18n.localize("Показати обрану версію", "Показать выбранную версию", "Show selected version");
@@ -490,7 +553,7 @@ export component CreateInstanceModal inherits ModalShell {
                     if !body.wide && !root.transferring : ObsidianButton {
                         keyboard: true;
                         text: I18n.localize("Поділитися", "Поделиться", "Share");
-                        enabled: !InstancesState.create-busy && !InstancesState.create-ram-invalid;
+                        enabled: !InstancesState.create-busy && !InstancesState.create-ram-invalid && InstancesState.selected-version-available;
                         clicked => { InstancesActions.share-create-template(); }
                     }
                     ObsidianButton {
@@ -504,7 +567,7 @@ export component CreateInstanceModal inherits ModalShell {
                         keyboard: true;
                         width: root.transferring ? 188px : 132px;
                         primary: true;
-                        enabled: !InstancesState.create-busy && !InstancesState.create-ram-invalid;
+                        enabled: !InstancesState.create-busy && !InstancesState.create-ram-invalid && InstancesState.selected-version-available;
                         text: InstancesState.create-busy ? I18n.localize("Збереження…", "Сохранение…", "Saving…") : root.transferring
                             ? I18n.localize("Перевірити сумісність", "Проверить совместимость", "Check compatibility") : I18n.create-submit;
                         clicked => { InstancesActions.submit-create-instance(); }
@@ -533,12 +596,15 @@ export component CreateInstanceModal inherits ModalShell {
                     icon-size: 34px;
                     corner-radius: 12px;
                 }
-                Text {
+                TextInput {
                     text: root.display-name;
+                    read-only: true;
+                    wrap: word-wrap;
                     color: Theme.text-primary;
                     font-size: 16px;
                     font-weight: 700;
-                    overflow: elide;
+                    min-height: 26px;
+                    max-height: 116px;
                 }
                 Text {
                     text: InstancesState.create-loader + " · " + InstancesState.create-version;
@@ -562,7 +628,7 @@ export component CreateInstanceModal inherits ModalShell {
                 if !root.transferring : ObsidianButton {
                     keyboard: true;
                     text: I18n.localize("Поділитися", "Поделиться", "Share");
-                    enabled: !InstancesState.create-busy && !InstancesState.create-ram-invalid;
+                    enabled: !InstancesState.create-busy && !InstancesState.create-ram-invalid && InstancesState.selected-version-available;
                     clicked => { InstancesActions.share-create-template(); }
                 }
             }
@@ -571,8 +637,8 @@ export component CreateInstanceModal inherits ModalShell {
 }
 
 export component ImportArchiveModal inherits ModalShell {
-    dialog-width: 540px;
-    dialog-height: 390px;
+    dialog-width: 630px;
+    dialog-height: 480px;
     backdrop-clicked => { InstancesActions.close-import-modal(); }
 
     VerticalLayout {
@@ -582,7 +648,7 @@ export component ImportArchiveModal inherits ModalShell {
         HorizontalLayout {
             alignment: space-between;
             Text {
-                text: I18n.import-modal-title;
+                text: I18n.localize("Імпорт архіву або посилання", "Импорт архива или ссылки", "Import archive or link");
                 color: #ffffff;
                 font-family: Theme.font-ui;
                 font-size: 16px;
@@ -611,6 +677,7 @@ export component ImportArchiveModal inherits ModalShell {
                     height: 38px;
                     enabled: !InstancesState.import-busy;
                     text <=> InstancesState.import-path;
+                    edited => { InstancesActions.reset-import(); }
                     color: #ffffff;
                     font-family: Theme.font-ui;
                     font-size: 12.5px;
@@ -724,10 +791,23 @@ export component ImportArchiveModal inherits ModalShell {
             }
         }
 
+        if ShareState.import-files.length > 0 && InstancesState.import-has-summary : SharedFiles {
+            rows: ShareState.import-files;
+            height: 132px;
+        }
+
         HorizontalLayout {
             alignment: end;
             spacing: 8px;
+            if ShareState.can-register && !InstancesState.import-has-summary : ObsidianButton {
+                width: 212px;
+                keyboard: true;
+                enabled: !InstancesState.import-busy;
+                text: I18n.localize("Увімкнути посилання omega://", "Включить ссылки omega://", "Enable omega:// links");
+                clicked => { ShareActions.register(); }
+            }
             ObsidianButton {
+                keyboard: true;
                 width: 110px;
                 text: I18n.cancel;
                 enabled: !InstancesState.import-busy;
@@ -736,6 +816,7 @@ export component ImportArchiveModal inherits ModalShell {
             ObsidianButton {
                 width: 150px;
                 primary: true;
+                keyboard: true;
                 text: InstancesState.import-busy ? I18n.importing-dot : I18n.import-submit;
                 enabled: InstancesState.import-has-summary && !InstancesState.import-busy
                     && !InstancesState.import-inspecting && InstancesState.import-inspected-path == InstancesState.import-path;
@@ -770,6 +851,7 @@ export component InstanceEditorModal inherits ModalShell {
                     alignment: center;
                     Text {
                         text: InstancesState.editor-instance-name;
+                        overflow: elide;
                         color: #ffffff;
                         font-family: Theme.font-ui;
                         font-size: 16px;
@@ -785,6 +867,14 @@ export component InstanceEditorModal inherits ModalShell {
             }
             HorizontalLayout {
                 spacing: 6px;
+                ObsidianButton {
+                    height: 32px;
+                    width: 94px;
+                    keyboard: true;
+                    font-size: 11.5px;
+                    text: I18n.localize("Поділитися", "Поделиться", "Share");
+                    clicked => { ShareActions.open(); }
+                }
                 if InstancesState.editor-has-history : ObsidianButton {
                     height: 32px;
                     width: 84px;

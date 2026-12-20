@@ -657,6 +657,7 @@ pub fn wire_social(
                 *rt_c.session.lock().unwrap() = None;
                 *rt_c.profile.lock().unwrap() = None;
                 if let Ok(conn) = omega_core::db::init_db(&rt_c.data_dir) {
+                    let _ = SupabaseClient::save_session(&conn, None);
                     let _ = omega_core::db::kv_delete(&conn, "supabase_session_v1");
                     let _ = omega_core::db::kv_delete(&conn, "supabase_profile_v1");
                 }

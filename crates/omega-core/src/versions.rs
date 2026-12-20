@@ -230,6 +230,22 @@ fn finalize_catalog(
     }
 }
 
+impl VersionCatalog {
+    /// Results retain the stable release-time order established by finalize_catalog.
+    pub fn filtered(&self, query: &str, releases: bool, snapshots: bool, legacy: bool) -> Vec<&UiVersionItem> {
+        let query = query.trim().to_lowercase();
+        self.all_versions.iter()
+            .filter(|item| match item.version_type {
+                VersionType::Release => releases,
+                VersionType::Snapshot => snapshots,
+                VersionType::OldAlpha | VersionType::OldBeta => legacy,
+            })
+            .filter(|item| query.is_empty() || item.version.to_lowercase().contains(&query)
+                || item.tag.to_lowercase().contains(&query))
+            .collect()
+    }
+}
+
 pub async fn fetch_version_catalog(cache_dir: &Path, lang: &str) -> VersionCatalog {
     let Ok(manifest) = crate::cache::get_cached_version_manifest(cache_dir).await else {
         return build_fallback_catalog(lang);
@@ -276,6 +292,31 @@ pub async fn fetch_version_catalog(cache_dir: &Path, lang: &str) -> VersionCatal
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn all_filter_combinations_use_utc_and_keep_undated_order() {
+        use VersionType::*;
+        let item = |id: &str, kind, time: &str| UiVersionItem {
+            version: id.into(),
+            version_type: kind,
+            tag: if kind == OldAlpha { "Alpha".into() } else { "".into() },
+            is_snapshot: kind == Snapshot,
+            release_time: (!time.is_empty()).then(|| time.to_owned()),
+        };
+        let cat = finalize_catalog(vec![
+            item("b", OldBeta, ""),
+            item("s", Snapshot, "2026-05-01T01:00:00+03:00"),
+            item("a", OldAlpha, "unknown"),
+            item("r", Release, "2026-04-30T23:00:00Z"),
+            item("r", Release, ""),
+        ], "r".into(), "s".into(), "en");
+        for (mask, ids) in (1..=7).zip(["r", "s", "rs", "ba", "rba", "sba", "rsba"]) {
+            let actual: String = cat.filtered("", mask & 1 > 0, mask & 2 > 0, mask & 4 > 0)
+                .iter().map(|v| v.version.as_str()).collect();
+            assert_eq!(actual, ids);
+        }
+        assert_eq!(cat.filtered(" ALPHA ", false, false, true)[0].version, "a");
+    }
 
     #[test]
     fn fallback_has_103_releases_and_popular() {

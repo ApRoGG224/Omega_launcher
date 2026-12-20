@@ -221,6 +221,35 @@ impl SupabaseClient {
         }
     }
 
+    pub(crate) async fn call_pack_rpc(
+        &self, method: &str, payload: Value, token: Option<&str>,
+    ) -> Result<Value, String> {
+        let mut req = self.http
+            .post(format!("{}/rest/v1/rpc/omega_{method}", self.config.url))
+            .header("apikey", &self.config.anon_key)
+            .json(&payload);
+        if let Some(token) = token {
+            req = req.bearer_auth(token);
+        }
+        let mut res = req.send().await.map_err(|_| "Supabase connection failed")?;
+        match res.status().as_u16() {
+            200..=299 => (),
+            401 | 403 => return Err("Sign in to Omega again".into()),
+            404 => return Err("Instance sharing is not enabled on this server".into()),
+            429 => return Err("Too many requests. Try again later.".into()),
+            code => return Err(format!("Supabase · HTTP {code}")),
+        }
+        let mut bytes = vec![];
+        while let Some(chunk) = res.chunk().await.map_err(|_| "Incomplete response")? {
+            if bytes.len() + chunk.len() > 524288 {
+                return Err("Manifest too large".into());
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        if bytes.is_empty() { return Ok(Value::Null); }
+        serde_json::from_slice(&bytes).map_err(|_| "Invalid server response".into())
+    }
+
     pub async fn sign_up(
         &self,
         email: &str,

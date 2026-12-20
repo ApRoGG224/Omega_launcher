@@ -99,6 +99,9 @@ export global InstancesState {
 
     // Create Modal State & moj-v2 Version Catalog
     in-out property <bool> create-modal-open: false;
+    in-out property <int> create-generation;
+    in-out property <string> retry-select-id;
+    in-out property <bool> selected-version-available: true;
     in-out property <string> create-name: "";
     in-out property <string> create-icon: "diamond_sword";
     in-out property <string> create-loader: "Fabric";
@@ -214,6 +217,7 @@ export global InstancesActions {
     callback show-more-versions();
     callback submit-create-instance();
 
+    callback reset-import();
     callback open-import-modal();
     callback close-import-modal();
     callback pick-import-file();
@@ -239,6 +243,12 @@ export global InstancesActions {
 
 export component InstancesScreenView inherits Rectangle {
     background: transparent;
+    property <bool> creating: InstancesState.create-modal-open;
+    changed creating => {
+        if (!self.creating && !InstancesState.transfer-review && !InstancesState.import-modal-open) {
+            create-button.focus();
+        }
+    }
 
     VerticalLayout {
         spacing: 14px;
@@ -295,9 +305,18 @@ export component InstancesScreenView inherits Rectangle {
                 clicked => { InstancesActions.open-import-modal(); }
             }
 
-            ObsidianButton {
+            if InstancesState.retry-select-id != "" : ObsidianButton {
                 width: 150px;
                 height: 38px;
+                keyboard: true;
+                text: I18n.localize("Повторити вибір", "Повторить выбор", "Retry selection");
+                clicked => { InstancesActions.select-instance(InstancesState.retry-select-id); }
+            }
+
+            create-button := ObsidianButton {
+                width: 150px;
+                height: 38px;
+                keyboard: true;
                 primary: true;
                 text: I18n.create-instance;
                 clicked => { InstancesActions.open-create-modal(); }

@@ -32,9 +32,11 @@ build-frontend:
 
 # Поднять patch-версию и закоммитить: just version [major|minor|patch]
 version PART='patch':
-    ver := `node scripts/bump-version.mjs {{PART}}`
+    #!/usr/bin/env bash
+    set -eu
+    ver="$(node scripts/bump-version.mjs '{{PART}}')"
     git add -A
-    git commit -m "chore: bump version to {{ver}}"
+    git commit -m "chore: bump version to $ver"
 
 # Релиз: бамп версии, коммит, пуш + тег (GitHub Actions соберёт и выложит релиз)
 release PART='patch':

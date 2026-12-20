@@ -600,6 +600,31 @@ pub fn resolve_version_and_loader(version_spec: &str, db_loader: Option<&str>) -
     (spec.to_string(), db_clean)
 }
 
+struct Heap {
+    min: u32,
+    max: u32,
+    explicit: bool,
+}
+
+impl Heap {
+    fn new(global: u32, config: Option<&crate::instances_edit::InstanceConfigData>) -> Self {
+        let local = config.and_then(|c| c.max_memory_mb).filter(|&mb| mb > 0);
+        let max = local.unwrap_or(global.max(512));
+        let min = config.and_then(|c| c.min_memory_mb).filter(|&mb| mb > 0)
+            .unwrap_or(1024).min(max);
+        Self { min, max, explicit: local.is_some() }
+    }
+
+    fn args(&self) -> [String; 2] {
+        [format!("-Xmx{}M", self.max), format!("-Xms{}M", self.min)]
+    }
+
+    fn accepts(&self, arg: &str) -> bool {
+        !self.explicit || !["-Xmx", "-Xms", "-XX:MaxHeapSize=", "-XX:InitialHeapSize="]
+            .iter().any(|prefix| arg.starts_with(prefix))
+    }
+}
+
 pub async fn launch_game(
     data_dir: &Path,
     opts: LaunchOptions,
@@ -884,22 +909,8 @@ pub async fn launch_game(
     };
 
     // 8. Build OS Command with GameMode, GPU offload, MangoHud, custom commands
-    let instance_heap_limit = inst_cfg
-        .as_ref()
-        .and_then(|c| c.max_memory_mb)
-        .filter(|&mb| mb > 0);
-    let max_ram_mb = instance_heap_limit.unwrap_or_else(|| opts.ram_mb.max(512));
-    let min_ram_mb = inst_cfg
-        .as_ref()
-        .and_then(|c| c.min_memory_mb)
-        .filter(|&mb| mb > 0)
-        .unwrap_or_else(|| max_ram_mb.min(1024))
-        .min(max_ram_mb);
-    let include_jvm_arg = |arg: &str| {
-        instance_heap_limit.is_none() || !["-Xmx", "-Xms", "-XX:MaxHeapSize=", "-XX:InitialHeapSize="]
-            .iter().any(|prefix| arg.starts_with(prefix))
-    };
-
+    let heap = Heap::new(opts.ram_mb, inst_cfg.as_ref());
+    let include_jvm_arg = |arg: &str| heap.accepts(arg);
     let use_gamemode = opts
         .enable_gamemode
         .unwrap_or_else(|| inst_cfg.as_ref().and_then(|c| c.enable_gamemode).unwrap_or(false));
@@ -916,8 +927,7 @@ pub async fn launch_game(
 
     command
         .current_dir(&game_dir)
-        .arg(format!("-Xmx{max_ram_mb}M"))
-        .arg(format!("-Xms{min_ram_mb}M"))
+        .args(heap.args())
         .arg(format!("-Djava.library.path={}", launch_cfg.natives_dir.to_string_lossy()))
         .arg("-Dminecraft.launcher.brand=Omega Launcher")
         .arg("-Dminecraft.launcher.version=2.0.0");
@@ -1081,7 +1091,7 @@ pub async fn launch_game(
     command.stdout(std::process::Stdio::piped());
     command.stderr(std::process::Stdio::piped());
 
-    emit_log(on_log, &format!("[launcher/INFO] Spawning Minecraft ({final_version}, RAM: {max_ram_mb} MB)..."));
+    emit_log(on_log, &format!("[launcher/INFO] Spawning Minecraft ({final_version}, RAM: {} MB)...", heap.max));
     let child = command.spawn().map_err(|e| format!("Failed to launch Minecraft: {e}"))?;
     let pid = child.id();
 
@@ -1150,6 +1160,23 @@ pub fn kill_minecraft(data_dir: &Path, instance_id: &str) -> Result<String, Stri
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn instance_memory_wins_over_every_source_of_heap_flags() {
+        let config = crate::instances_edit::InstanceConfigData {
+            max_memory_mb: Some(3500), min_memory_mb: Some(4000), ..Default::default()
+        };
+        let heap = Heap::new(8192, Some(&config));
+        let mut cmd = std::process::Command::new("java");
+        cmd.args(heap.args());
+        for arg in ["-Xmx2G", "-Xms1G", "-XX:MaxHeapSize=100", "-XX:InitialHeapSize=100", "-Ddemo=true"] {
+            if heap.accepts(arg) { cmd.arg(arg); }
+        }
+        assert_eq!(cmd.get_args().collect::<Vec<_>>(), ["-Xmx3500M", "-Xms3500M", "-Ddemo=true"]);
+        let inherited = Heap::new(8192, None);
+        assert_eq!(inherited.args(), ["-Xmx8192M", "-Xms1024M"]);
+        assert!(inherited.accepts("-Xmx2G"));
+    }
 
     #[test]
     fn plain_rules_match() {

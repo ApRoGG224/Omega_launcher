@@ -34,7 +34,7 @@ fn lang(w: &MainWindow) -> Lang {
     Lang::from_code(w.global::<I18n>().get_lang_code().as_str())
 }
 
-fn reason(l: Lang, r: Reason) -> &'static str {
+pub(crate) fn reason(l: Lang, r: Reason) -> &'static str {
     match r {
         Reason::Unknown => tr(
             l,

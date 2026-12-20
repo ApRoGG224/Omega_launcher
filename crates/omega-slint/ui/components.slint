@@ -34,6 +34,8 @@ export component ObsidianButton inherits Rectangle {
     in property <bool> enabled: true;
     in property <bool> setting: false;
     in property <bool> keyboard: setting;
+    forward-focus: key-target;
+    out property <bool> hovered: touch.has-hover;
     private property <bool> highlighted: setting && active && enabled && !primary && !danger;
     in property <length> corner-radius: Theme.button-radius;
     in property <length> font-size: 13px;

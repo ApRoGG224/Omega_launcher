@@ -26,16 +26,10 @@ fn filter_versions_into_ui(
     display_limit: usize,
 ) {
     let st = ui.global::<InstancesState>();
-    let query = st.get_version_search().trim().to_lowercase();
     let selected = st.get_create_version();
-    let filtered: Vec<_> = catalog.all_versions.iter()
-        .filter(|item| match item.version_type {
-            VersionType::Release => st.get_filter_releases(),
-            VersionType::Snapshot => st.get_filter_snapshots(),
-            VersionType::OldAlpha | VersionType::OldBeta => st.get_filter_legacy(),
-        })
-        .filter(|item| item.version.to_lowercase().contains(&query) || item.tag.to_lowercase().contains(&query))
-        .collect();
+    let filtered = catalog.filtered(&st.get_version_search(), st.get_filter_releases(),
+        st.get_filter_snapshots(), st.get_filter_legacy());
+    st.set_selected_version_available(catalog.all_versions.iter().any(|item| selected.as_str() == item.version));
     st.set_selected_version_visible(filtered.iter().take(display_limit)
         .any(|item| selected.as_str() == item.version));
 
@@ -387,13 +381,15 @@ fn submit_template(
             let st = win.global::<InstancesState>();
             if importing { st.set_import_busy(false); } else { st.set_create_busy(false); }
             match result {
-                Ok(selected) => {
+                Ok(created) => {
+                    let selected = created.selected;
+                    st.set_retry_select_id(if selected { "".into() } else { created.id.into() });
                     if importing { st.set_import_modal_open(false); } else { st.set_create_modal_open(false); }
                     refresh_instances_list(&win, &data_dir);
                     let label = if selected {
                         tr(lang, "Збірку створено", "Сборка создана", "Instance created")
                     } else {
-                        tr(lang, "Збірку створено, але не вибрано", "Сборка создана, но не выбрана", "Instance created but could not be selected")
+                        tr(lang, "Збірку створено, але не вибрано", "Сборка создана, но выбрать её не удалось", "Instance created but could not be selected")
                     };
                     show_toast(&win, format!("{label} · {name}"), !selected);
                 }
@@ -408,6 +404,7 @@ fn submit_template(
 pub fn wire_instances(ui: &MainWindow, data_dir: PathBuf) {
     let settings = load_or_init_settings(&data_dir);
     let catalog_state = Arc::new(StdMutex::new(build_fallback_catalog(&settings.lang)));
+    crate::bridge_share::wire(ui, data_dir.clone(), catalog_state.clone());
     let version_limit = Arc::new(StdMutex::new(60usize));
 
     let limit = instance_creation::ram_limit(omega_core::cache::get_system_memory_info().total_ram_mb);
@@ -629,10 +626,13 @@ pub fn wire_instances(ui: &MainWindow, data_dir: PathBuf) {
         let dir_c = data_dir.clone();
         actions.on_select_instance(move |id| {
             if let Some(w) = ui_w.upgrade() {
-                mutate_and_save_settings(&dir_c, None, |cfg| {
-                    cfg.active_instance_id = id.to_string();
-                });
-                refresh_instances_list(&w, &dir_c);
+                match instance_creation::select_instance(&dir_c, &id) {
+                    Ok(()) => {
+                        w.global::<InstancesState>().set_retry_select_id("".into());
+                        refresh_instances_list(&w, &dir_c);
+                    }
+                    Err(error) => show_toast(&w, error, true),
+                }
             }
         });
     }
@@ -724,6 +724,7 @@ pub fn wire_instances(ui: &MainWindow, data_dir: PathBuf) {
                 st.set_create_folder_index(index as i32);
                 st.set_create_folder_id(folder);
                 st.set_create_error("".into());
+                st.set_create_generation(st.get_create_generation().wrapping_add(1));
                 st.set_create_link("".into());
                 st.set_transfer_source("".into());
                 st.set_create_modal_open(true);
@@ -830,7 +831,7 @@ pub fn wire_instances(ui: &MainWindow, data_dir: PathBuf) {
                 filter_versions_into_ui(&w, &catalog, 60);
                 st.set_version_scroll_reset(st.get_version_scroll_reset().wrapping_add(1));
             } else {
-                st.set_create_error("Choose a version from the current catalog".into());
+                st.set_selected_version_available(false);
             }
         });
     }
@@ -884,6 +885,7 @@ pub fn wire_instances(ui: &MainWindow, data_dir: PathBuf) {
             };
             st.set_create_error("".into());
             let lang = active_lang(&dir_c);
+            let generation = st.get_create_generation();
             let ui = w.as_weak();
             tokio::spawn(async move {
                 let (link, copied) = tokio::task::spawn_blocking(move || {
@@ -892,6 +894,7 @@ pub fn wire_instances(ui: &MainWindow, data_dir: PathBuf) {
                 }).await.unwrap_or_default();
                 let _ = slint::invoke_from_event_loop(move || {
                     let Some(win) = ui.upgrade() else { return };
+                    if generation != win.global::<InstancesState>().get_create_generation() { return; }
                     if copied {
                         show_toast(&win, tr(lang, "Посилання скопійовано", "Ссылка скопирована", "Link copied"), false);
                     } else if win.global::<InstancesState>().get_create_modal_open() {
@@ -1029,8 +1032,7 @@ pub fn wire_instances(ui: &MainWindow, data_dir: PathBuf) {
                 let st = w.global::<InstancesState>();
                 st.set_import_error("".into());
                 if st.get_import_busy() { return; }
-                st.set_import_has_summary(false);
-                st.set_import_inspected_path("".into());
+                w.global::<InstancesActions>().invoke_reset_import();
                 st.set_import_modal_open(true);
             }
         });
@@ -1042,8 +1044,7 @@ pub fn wire_instances(ui: &MainWindow, data_dir: PathBuf) {
                 let st = w.global::<InstancesState>();
                 if !st.get_import_busy() {
                     st.set_import_modal_open(false);
-                    st.set_import_inspecting(false);
-                    st.set_import_inspected_path("".into());
+                    w.global::<InstancesActions>().invoke_reset_import();
                 }
             }
         });
@@ -1086,10 +1087,15 @@ pub fn wire_instances(ui: &MainWindow, data_dir: PathBuf) {
             let Some(w) = ui_w.upgrade() else { return };
             let st = w.global::<InstancesState>();
             if st.get_import_busy() { return; }
+            w.global::<InstancesActions>().invoke_reset_import();
             st.set_import_inspected_path(path_str.clone());
             st.set_import_has_summary(false);
             st.set_import_error("".into());
             st.set_import_summary_ram(0);
+            if path_str.trim().starts_with(omega_core::instance_transfer::share::PREFIX) {
+                crate::bridge_share::inspect(&w, path_str.to_string(), cat_ref.clone());
+                return;
+            }
             if path_str.trim().starts_with(TEMPLATE_PREFIX) {
                 st.set_import_inspecting(false);
                 match InstanceTemplate::from_link(&path_str).and_then(|template| {
@@ -1153,6 +1159,10 @@ pub fn wire_instances(ui: &MainWindow, data_dir: PathBuf) {
             let path_s = st.get_import_path().to_string();
             if st.get_import_busy() || st.get_import_inspecting() || !st.get_import_has_summary()
                 || st.get_import_inspected_path() != path_s { return; }
+            if path_s.trim().starts_with(omega_core::instance_transfer::share::PREFIX) {
+                crate::bridge_share::install(&w, dir_c.clone(), path_s);
+                return;
+            }
             if path_s.trim().starts_with(TEMPLATE_PREFIX) {
                 match InstanceTemplate::from_link(&path_s).and_then(|mut template| {
                     template.validate(&cat_ref.lock().unwrap())?;
