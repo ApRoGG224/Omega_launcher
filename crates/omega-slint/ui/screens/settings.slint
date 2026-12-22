@@ -52,6 +52,8 @@ export global SettingsState {
     in-out property <[LayoutItemRow]> topbar-items: [];
     in-out property <[LayoutItemRow]> hidden-topbar-items: [];
     in-out property <int> selected-topbar-item: -1;
+    in-out property <int> drag-source: -1;
+    in-out property <length> drag-x;
     in-out property <[LayoutItemRow]> bottombar-items: [];
 
     // Optimization & RSS Stats
@@ -681,7 +683,12 @@ export component SettingsScreenView inherits Rectangle {
                                             height: 44px;
                                             border-radius: 9px;
                                             border-width: 1px;
-                                            border-color: SettingsState.selected-topbar-item == idx ? Theme.setting-selected : transparent;
+                                            private property <bool> drop-target: SettingsState.drag-source >= 0
+                                                && SettingsState.drag-x >= self.x && SettingsState.drag-x < self.x + self.width;
+                                            border-color: drop-target || SettingsState.selected-topbar-item == idx ? Theme.setting-selected : transparent;
+                                            changed drop-target => {
+                                                if (self.drop-target) { SettingsState.selected-topbar-item = idx; }
+                                            }
                                             background: preview-touch.has-hover ? #ffffff12 : transparent;
                                             preview := TopBarSlot {
                                                 x: 3px;
@@ -695,7 +702,25 @@ export component SettingsScreenView inherits Rectangle {
                                             accessible-action-default => { SettingsState.selected-topbar-item = idx; }
                                             preview-touch := TouchArea {
                                                 mouse-cursor: pointer;
-                                                clicked => { SettingsState.selected-topbar-item = idx; }
+                                                pointer-event(event) => {
+                                                    if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                                                        SettingsState.drag-x = parent.x + self.mouse-x;
+                                                        SettingsState.selected-topbar-item = idx;
+                                                        SettingsState.drag-source = idx;
+                                                    } else if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
+                                                        if (SettingsState.drag-source == idx) {
+                                                            SettingsState.drag-source = -1;
+                                                            if (event.kind == PointerEventKind.up && SettingsState.selected-topbar-item != idx) {
+                                                                SettingsActions.move-topbar-item(idx, SettingsState.selected-topbar-item - idx);
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                moved => {
+                                                    if (self.pressed && SettingsState.drag-source == idx) {
+                                                        SettingsState.drag-x = parent.x + self.mouse-x;
+                                                    }
+                                                }
                                             }
                                         }
                                     }

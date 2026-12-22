@@ -671,7 +671,8 @@ pub fn wire_settings(ui: &MainWindow, data_dir: PathBuf) {
                     let i = idx as isize;
                     let j = i + delta as isize;
                     if i >= 0 && j >= 0 && (i as usize) < c.topbar_layout.len() && (j as usize) < c.topbar_layout.len() {
-                        c.topbar_layout.swap(i as usize, j as usize);
+                        let item = c.topbar_layout.remove(i as usize);
+                        c.topbar_layout.insert(j as usize, item);
                     }
                 });
                 let index = idx + delta;
