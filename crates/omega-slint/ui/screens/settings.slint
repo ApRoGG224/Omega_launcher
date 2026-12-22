@@ -1,7 +1,7 @@
 // Settings Screen & Menu Customizer Modal: RAM, Java, GC, Launch Mode, Lang, Backgrounds, Bar Customizers, Cleanup.
 import { GeminiAccountControls } from "console.slint";
 import { ScrollView } from "std-widgets.slint";
-import { Theme, I18n, HudState } from "../globals.slint";
+import { Theme, I18n, HudState, ThemeGradient } from "../globals.slint";
 import { TopBarSlot } from "../topbar.slint";
 import { ObsidianButton, ObsidianIconButton, ModalShell } from "../components.slint";
 
@@ -67,6 +67,7 @@ export global SettingsState {
     in-out property <bool> customizer-enabled: false;
     in-out property <string> customizer-color: "#2f3822";
     in-out property <string> customizer-gradient: "";
+    in-out property <ThemeGradient> customizer-gradient-draft;
     in-out property <float> zen-dot-x: 80;
     in-out property <float> zen-dot-y: 80;
     in-out property <color> customizer-preview-color: #2f3822;
@@ -112,6 +113,7 @@ export global SettingsActions {
     callback toggle-customizer-enabled();
     callback pick-swatch(string);
     callback zen-wheel-move(float, float);
+    callback preview-customizer-gradient(string);
     callback apply-customizer-gradient(string);
     callback set-customizer-intensity(int);
     callback set-customizer-pattern(int);
@@ -1205,6 +1207,7 @@ export component MenuCustomizerModal inherits ModalShell {
                         font-size: 12px;
                         vertical-alignment: center;
                         accessible-label: I18n.gradient-label;
+                        edited => { SettingsActions.preview-customizer-gradient(self.text); }
                         accepted => { SettingsActions.apply-customizer-gradient(self.text); }
                     }
                     if gradient-input.text == "" : Text {
@@ -1216,12 +1219,15 @@ export component MenuCustomizerModal inherits ModalShell {
                     }
                 }
                 Rectangle {
-                    width: 28px;
+                    width: 56px;
                     height: 34px;
                     border-radius: 8px;
                     border-width: 1px;
                     border-color: #ffffff26;
-                    background: SettingsState.customizer-zone == "background" ? Theme.wallpaper-tint-brush
+                    property <ThemeGradient> draft: SettingsState.customizer-gradient-draft;
+                    background: draft.active
+                        ? @linear-gradient(draft.angle * 1deg, draft.start 0%, draft.middle 50%, draft.end 100%)
+                        : SettingsState.customizer-zone == "background" ? Theme.wallpaper-tint-brush
                         : SettingsState.customizer-zone == "catalog" ? Theme.catalog-card-brush : Theme.topbar-bg-brush;
                 }
                 ObsidianButton {

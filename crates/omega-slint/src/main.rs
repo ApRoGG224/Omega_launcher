@@ -566,6 +566,56 @@ mod tests {
                 // 4) Store search bar below the tabs
                 w.set_active_screen("store".into());
                 save("verify_store_search.png");
+                let store = w.global::<StoreState>();
+                store.set_skins_first_page(2);
+                store.set_skins_last_page(3);
+                store.set_skins_first_page_size(5);
+                store.set_inside_skins(slint::ModelRc::new(slint::VecModel::from(
+                    (1..=8).map(|index| InsideSkinEntry {
+                        nickname: format!("Skin_{index}").into(),
+                        ..Default::default()
+                    }).collect::<Vec<_>>(),
+                )));
+                save("verify_store_first_page.png");
+                let page_request = std::rc::Rc::new(std::cell::Cell::new(0));
+                let forward = page_request.clone();
+                w.global::<StoreActions>().on_load_more_skins(move || forward.set(1));
+                let backward = page_request.clone();
+                w.global::<StoreActions>().on_load_previous_skins(move || backward.set(-1));
+                for (delta_y, expected) in [(-1300.0, 1), (1300.0, -1)] {
+                    w.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+                        position: slint::LogicalPosition::new(360.0, 265.0),
+                        delta_x: 0.0,
+                        delta_y,
+                    });
+                    assert_eq!(page_request.get(), expected);
+                    if expected == 1 { save("verify_store_second_page.png"); }
+                }
+
+                w.set_active_screen("settings".into());
+                let settings = w.global::<SettingsState>();
+                settings.set_active_tab("appearance".into());
+                settings.set_appearance_subtab("topbar".into());
+                settings.set_topbar_items(slint::ModelRc::new(slint::VecModel::from(vec![
+                    LayoutItemRow { id: "play".into(), label: "Play".into() },
+                    LayoutItemRow { id: "settings".into(), label: "Settings".into() },
+                ])));
+                save("verify_topbar_editor.png");
+                if w.window().size().width == 820 && w.window().scale_factor() == 1.0 {
+                    use slint::platform::{PointerEventButton, WindowEvent};
+                    let moved = std::rc::Rc::new(std::cell::Cell::new(None));
+                    let captured = moved.clone();
+                    w.global::<SettingsActions>().on_move_topbar_item(move |from, offset| {
+                        captured.set(Some((from, offset)));
+                    });
+                    let start = slint::LogicalPosition::new(297.0, 215.0);
+                    let end = slint::LogicalPosition::new(341.0, 215.0);
+                    let button = PointerEventButton::Left;
+                    w.window().dispatch_event(WindowEvent::PointerPressed { position: start, button });
+                    w.window().dispatch_event(WindowEvent::PointerMoved { position: end });
+                    w.window().dispatch_event(WindowEvent::PointerReleased { position: end, button });
+                    assert_eq!(moved.get(), Some((0, 1)));
+                }
 
                 w.set_active_screen("console".into());
                 let console = w.global::<ConsoleState>();

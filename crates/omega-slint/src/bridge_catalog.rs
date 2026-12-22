@@ -939,8 +939,11 @@ pub fn wire_catalog(ui: &MainWindow, data_dir: PathBuf) {
                 });
                 card.in_cart = true;
             }
-            items_model.set_row_data(slot, card);
             st.set_cart(ModelRc::new(VecModel::from(cart)));
+            if !card.in_cart {
+                crate::memory::trim_later();
+            }
+            items_model.set_row_data(slot, card);
         });
     }
 
@@ -991,6 +994,8 @@ pub fn wire_catalog(ui: &MainWindow, data_dir: PathBuf) {
                     if removed.instance_id == active && removed.status != "done" {
                         update_catalog_card(&st, removed.id.as_str(), |card| card.in_cart = false);
                     }
+                    drop(removed);
+                    crate::memory::trim_later();
                 }
             }
         });

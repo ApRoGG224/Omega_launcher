@@ -718,7 +718,7 @@ pub fn render_player_into(
     // Optional Cape (10x16x1 attached at back shoulders)
     if let Some(cape_img) = cape {
         let cape_xf = body_xf
-            .mul(Mat4::translation(0.0, 11.8, -2.6))
+            .mul(Mat4::translation(0.0, 11.8, -2.8))
             .mul(Mat4::rot_x(pose.cape_rot_x.clamp(0.10, 1.35)));
         r.draw_mc_box(
             cape_xf, cape_img, 0.0, -8.0, -0.5, 10.0, 16.0, 1.0, 0.0, 0.0, 10.0, 16.0, 1.0, true,

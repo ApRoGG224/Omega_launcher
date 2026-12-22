@@ -23,10 +23,14 @@ pub fn sync_cos_timer(ui: &MainWindow) {
         st.set_capes(ModelRc::default());
     }
     if ui.get_active_screen() != "store" || st.get_active_tab() != "skins" {
+        let had_skins = st.get_inside_skins().row_count() > 0;
         st.set_inside_skins(ModelRc::default());
         st.set_skins_last_page(0);
         st.set_skins_loading(false);
         st.set_skins_loading_more(false);
+        if had_skins {
+            crate::memory::trim_later();
+        }
     }
     STORE_COS_TIMER.with(|cell| {
         if let Some(timer) = cell.borrow().as_ref() {
@@ -238,7 +242,6 @@ fn load_inside_skins_page(
     page: i32,
     request_sequence: Arc<AtomicU64>,
 ) {
-    const SKIN_ROW_PITCH: f32 = 234.0;
     let st = ui.global::<StoreState>();
     let search = page == 1 && st.get_skins_loading();
     let query = st.get_skins_applied_query().trim().to_owned();
@@ -319,6 +322,8 @@ fn load_inside_skins_page(
                 })
                 .collect();
             let added_count = rows.len();
+            let columns = st.get_skin_columns() as usize;
+            let row_pitch = st.get_skin_card_height() + st.get_skin_row_spacing();
             let mut scroll_y = st.get_skins_scroll_y();
             let first_page = st.get_skins_first_page();
             let last_page = st.get_skins_last_page();
@@ -342,7 +347,7 @@ fn load_inside_skins_page(
                     st.set_skins_first_page(last_page);
                     st.set_skins_first_page_size(previous.len() as i32);
                     scroll_y =
-                        (scroll_y + dropped_count.div_ceil(4) as f32 * SKIN_ROW_PITCH).min(0.0);
+                        (scroll_y + dropped_count.div_ceil(columns) as f32 * row_pitch).min(0.0);
                 }
                 previous.append(&mut rows);
                 rows = previous;
@@ -358,20 +363,13 @@ fn load_inside_skins_page(
                 st.set_skins_last_page(first_page);
                 st.set_skins_first_page(page);
                 st.set_skins_first_page_size(added_count as i32);
-                scroll_y -= added_count.div_ceil(4) as f32 * SKIN_ROW_PITCH;
+                scroll_y -= added_count.div_ceil(columns) as f32 * row_pitch;
             }
             st.set_inside_skins(ModelRc::new(VecModel::from(rows)));
             crate::memory::trim_later();
             st.set_skins_scroll_y(scroll_y);
             st.set_skins_loading(false);
             st.set_skins_loading_more(false);
-            #[cfg(all(target_os = "linux", target_env = "gnu"))]
-            {
-                unsafe extern "C" {
-                    fn malloc_trim(pad: usize) -> std::ffi::c_int;
-                }
-                unsafe { malloc_trim(0) };
-            }
         });
     });
 }

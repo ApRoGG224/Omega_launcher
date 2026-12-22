@@ -298,16 +298,20 @@ pub fn active_lang(data_dir: &std::path::Path) -> Lang {
     Lang::from_code(&load_or_init_settings(data_dir).lang)
 }
 
-/// Synchronizes `LauncherSettings`, localized strings, and customizer themes to Slint globals.
 fn theme_gradient(
     config: &ZoneCustomizationConfig,
     color: impl Fn(&str) -> (u8, u8, u8),
 ) -> ThemeGradient {
-    let Some(gradient) = config
-        .gradient
-        .as_ref()
-        .filter(|item| (2..=3).contains(&item.colors.len()))
-    else {
+    let mut gradient = gradient_colors(config.gradient.as_ref(), color);
+    gradient.active &= config.enabled;
+    gradient
+}
+
+pub fn gradient_colors(
+    gradient: Option<&omega_core::customization::ZoneGradient>,
+    color: impl Fn(&str) -> (u8, u8, u8),
+) -> ThemeGradient {
+    let Some(gradient) = gradient.filter(|item| (2..=3).contains(&item.colors.len())) else {
         return ThemeGradient::default();
     };
     let start = color(&gradient.colors[0]);
@@ -323,7 +327,7 @@ fn theme_gradient(
         )
     };
     ThemeGradient {
-        active: config.enabled,
+        active: true,
         angle: gradient.angle,
         start: slint_color(start),
         middle: slint_color(middle),
@@ -331,6 +335,7 @@ fn theme_gradient(
     }
 }
 
+/// Synchronizes `LauncherSettings`, localized strings, and customizer themes to Slint globals.
 pub fn apply_settings_to_ui(ui: &MainWindow, settings: &LauncherSettings) {
     let lang = Lang::from_code(&settings.lang);
     let s = strings(lang);

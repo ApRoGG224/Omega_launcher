@@ -1400,6 +1400,7 @@ export component CartQueueModal inherits ModalShell {
                                 y: (parent.height - self.height) / 2;
                                 text: item.checked ? "✓" : "";
                                 active: item.checked;
+                                keyboard: true;
                                 enabled: !CatalogState.cart-installing;
                                 accessible-role: checkbox;
                                 accessible-label: item.title;
@@ -1475,6 +1476,9 @@ export component CartQueueModal inherits ModalShell {
                                 icon-size: 14px;
                                 icon-source: @image-url("../../assets/svg/trash.svg");
                                 enabled: !CatalogState.cart-installing;
+                                accessible-role: button;
+                                accessible-label: I18n.delete-btn + " · " + item.title;
+                                accessible-action-default => { if (self.enabled) { self.clicked(); } }
                                 clicked => { CatalogActions.remove-cart-item(idx); }
                             }
                         }
@@ -1488,6 +1492,7 @@ export component CartQueueModal inherits ModalShell {
             spacing: 8px;
             ObsidianButton {
                 width: 110px;
+                keyboard: true;
                 text: I18n.close-btn;
                 enabled: !CatalogState.cart-installing;
                 clicked => { CatalogActions.close-cart(); }
@@ -1495,6 +1500,7 @@ export component CartQueueModal inherits ModalShell {
             ObsidianButton {
                 width: 170px;
                 primary: true;
+                keyboard: true;
                 text: CatalogState.cart-installing ? I18n.installing-dot : I18n.install-all;
                 enabled: !CatalogState.cart-installing && CatalogState.cart.length > 0;
                 clicked => { CatalogActions.install-cart-all(); }

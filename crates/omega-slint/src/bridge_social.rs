@@ -773,6 +773,7 @@ pub fn wire_social(
         mod_acts.on_close_ely_login(move || {
             if let Some(w) = ui_w.upgrade() {
                 let ms = w.global::<ModalState>();
+                if ms.get_ely_busy() { return; }
                 ms.set_ely_login_open(false);
                 ms.set_ely_error("".into());
             }
@@ -807,8 +808,16 @@ pub fn wire_social(
                 let cache_path = dir_u
                     .join("skins_cache")
                     .join(format!("{}.png", nick.to_lowercase()));
-                let fetch_res = omega_core::auth::fetch_ely_skin(&nick, &cache_path).await;
-                let has_skin_file = matches!(fetch_res, Ok(true)) && cache_path.exists();
+                let skin_bytes = if let Ok(temporary) = tempfile::tempdir() {
+                    let path = temporary.path().join("skin.png");
+                    if matches!(omega_core::auth::fetch_ely_skin(&nick, &path).await, Ok(true)) {
+                        std::fs::read(path).ok()
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
                 let lang = active_lang(&dir_u);
 
                 let _ = slint::invoke_from_event_loop(move || {
@@ -819,17 +828,28 @@ pub fn wire_social(
                             ms.set_ely_login_open(false);
                             return;
                         }
-                        {
-                            if let Ok(conn) = omega_core::db::init_db(&dir_u) {
-                                let _ = omega_core::db::add_account(
-                                    &conn,
-                                    &omega_core::db::DbAccount {
-                                        name: nick.clone(),
-                                        account_type: "ely".to_string(),
-                                    },
-                                );
+                        let ms = win.global::<ModalState>();
+                        ms.set_ely_busy(false);
+                        let result = omega_core::db::init_db(&dir_u)
+                            .and_then(|mut conn| omega_core::db::add_ely_account(&mut conn, &nick));
+                        let nick = match result {
+                            Ok(Some(name)) => name,
+                            Ok(None) => {
+                                ms.set_ely_error(win.global::<I18n>().get_ely_offline_only());
+                                return;
                             }
-                        }
+                            Err(error) => {
+                                ms.set_ely_error(error.into());
+                                return;
+                            }
+                        };
+                        let has_skin_file = skin_bytes
+                            .filter(|bytes| extract_skin_head_avatar(bytes).is_some())
+                            .is_some_and(|bytes| {
+                                std::fs::create_dir_all(dir_u.join("skins_cache"))
+                                    .and_then(|()| std::fs::write(cache_path, bytes))
+                                    .is_ok()
+                            });
 
                         let s = mutate_and_save_settings(&dir_u, None, |cfg| {
                             cfg.select_skin_account(&nick);
@@ -841,8 +861,6 @@ pub fn wire_social(
                             &s.active_instance_id,
                             &s.active_account_name,
                         );
-                        let ms = win.global::<ModalState>();
-                        ms.set_ely_busy(false);
                         ms.set_ely_login_open(false);
 
                         let msg = if has_skin_file {

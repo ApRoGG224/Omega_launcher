@@ -43,6 +43,9 @@ export global StoreState {
     in-out property <int> skins-last-page: 0;
     in-out property <int> skins-first-page-size: 0;
     in-out property <length> skins-scroll-y: 0px;
+    out property <int> skin-columns: 4;
+    out property <length> skin-card-height: 222px;
+    out property <length> skin-row-spacing: 12px;
     in-out property <string> skins-error: "";
     in-out property <[InsideSkinEntry]> inside-skins: [];
     in-out property <[RecentSkinEntry]> recent-skins: [];
@@ -65,7 +68,6 @@ export global StoreState {
     in-out property <string> search-placeholder: "Какой скин ты ищешь?";
     in-out property <string> upload-png-label: "Загрузить PNG";
     in-out property <string> login-ely-label: "Войти в Ely.by";
-    in-out property <string> load-more-label: "Загрузить ещё";
     in-out property <string> try-on-label: "Примерить";
     in-out property <string> equipped-label: "✓ Надет";
     in-out property <string> ms-guard-title: "Не зарегистрирован аккаунт Microsoft";
@@ -260,6 +262,10 @@ export component StoreScreenView inherits Rectangle {
         if StoreState.active-tab == "skins" : Rectangle {
             vertical-stretch: 1;
             background: transparent;
+            property <int> columns: StoreState.skin-columns;
+            property <int> first-page-slots: Math.ceil(StoreState.skins-first-page-size / columns) * columns;
+            property <int> page-padding: first-page-slots - StoreState.skins-first-page-size;
+            property <int> grid-rows: Math.ceil((StoreState.inside-skins.length + page-padding) / columns);
 
             if StoreState.skins-loading : VerticalLayout {
                 alignment: center;
@@ -278,16 +284,18 @@ export component StoreScreenView inherits Rectangle {
                 }
             }
 
-            if !StoreState.skins-loading && StoreState.skins-error != "" && StoreState.inside-skins.length == 0 : Text {
-                text: StoreState.skins-error;
-                color: #f87171;
+            if !StoreState.skins-loading && StoreState.inside-skins.length == 0
+                && (StoreState.skins-last-page > 0 || StoreState.skins-error != "") : Text {
+                text: StoreState.skins-error != "" ? StoreState.skins-error
+                    : I18n.localize("Скінів не знайдено", "Скины не найдены", "No skins found");
+                color: StoreState.skins-error != "" ? #f87171 : Theme.text-muted;
                 font-family: Theme.font-ui;
                 font-size: 13px;
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }
 
-            if !StoreState.skins-loading : skins-scroll := ScrollView {
+            if !StoreState.skins-loading && StoreState.inside-skins.length > 0 : skins-scroll := ScrollView {
                 content-y <=> StoreState.skins-scroll-y;
 
                 scrolled => {
@@ -301,24 +309,26 @@ export component StoreScreenView inherits Rectangle {
                 }
 
                 VerticalLayout {
-                    spacing: 12px;
+                    spacing: StoreState.skin-row-spacing;
                     padding-bottom: 12px;
 
-                    // 4-column responsive rows rendered cleanly
-                    for row-idx in Math.ceil(StoreState.inside-skins.length / 4) : HorizontalLayout {
+                    for row-idx in grid-rows : HorizontalLayout {
                         spacing: 12px;
 
-                        for col-idx in 4 : Rectangle {
-                            property <int> item-idx: row-idx * 4 + col-idx;
+                        for col-idx in StoreState.skin-columns : Rectangle {
+                            property <int> slot: row-idx * StoreState.skin-columns + col-idx;
+                            property <int> item-idx: slot < StoreState.skins-first-page-size ? slot
+                                : slot < first-page-slots ? -1 : slot - page-padding;
+                            property <bool> occupied: item-idx >= 0 && item-idx < StoreState.inside-skins.length;
                             horizontal-stretch: 1;
-                            height: 222px;
-                            background: item-idx < StoreState.inside-skins.length ? #0d1117eb : transparent;
+                            height: StoreState.skin-card-height;
+                            background: occupied ? #0d1117eb : transparent;
                             border-radius: 12px;
-                            border-width: item-idx < StoreState.inside-skins.length ? 1px : 0px;
-                            border-color: item-idx < StoreState.inside-skins.length && StoreState.inside-skins[item-idx].equipped
+                            border-width: occupied ? 1px : 0px;
+                            border-color: occupied && StoreState.inside-skins[item-idx].equipped
                                 ? #ffffff47 : #ffffff14;
 
-                            if item-idx < StoreState.inside-skins.length : VerticalLayout {
+                            if occupied : VerticalLayout {
                                 padding: 10px;
                                 spacing: 8px;
 

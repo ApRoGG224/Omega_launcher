@@ -362,6 +362,28 @@ pub fn add_account(conn: &Connection, acc: &DbAccount) -> Result<(), String> {
     Ok(())
 }
 
+pub fn add_ely_account(conn: &mut Connection, name: &str) -> Result<Option<String>, String> {
+    let transaction = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|error| error.to_string())?;
+    let accounts = load_accounts(&transaction)?;
+    let mut name = name.to_owned();
+    for account in accounts {
+        if account.name.eq_ignore_ascii_case(&name) {
+            if !matches!(account.account_type.as_str(), "offline" | "ely") {
+                return Ok(None);
+            }
+            name = account.name;
+        }
+    }
+    add_account(&transaction, &DbAccount {
+        name: name.clone(),
+        account_type: "ely".to_owned(),
+    })?;
+    transaction.commit().map_err(|error| error.to_string())?;
+    Ok(Some(name))
+}
+
 pub fn delete_account(conn: &Connection, name: &str) -> Result<(), String> {
     conn.execute("DELETE FROM accounts WHERE name = ?1", [name])
         .map_err(|e| e.to_string())?;
@@ -517,6 +539,30 @@ mod tests {
             load_recent_instance_ids(&conn, 4).unwrap(),
             ["new", "iso", "old", "never-a"],
         );
+    }
+
+    #[test]
+    fn ely_link_preserves_a_microsoft_account_and_reuses_an_offline_name() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE accounts (name TEXT PRIMARY KEY, account_type TEXT NOT NULL);
+             INSERT INTO accounts VALUES ('LicensedPlayer', 'microsoft'), ('OfflinePlayer', 'offline');",
+        )
+        .unwrap();
+
+        assert_eq!(add_ely_account(&mut conn, "licensedplayer").unwrap(), None);
+        assert_eq!(
+            add_ely_account(&mut conn, "offlineplayer").unwrap().as_deref(),
+            Some("OfflinePlayer"),
+        );
+        let accounts = load_accounts(&conn).unwrap();
+        assert_eq!(accounts.len(), 2);
+        assert!(accounts.iter().any(|account| {
+            account.name == "LicensedPlayer" && account.account_type == "microsoft"
+        }));
+        assert!(accounts.iter().any(|account| {
+            account.name == "OfflinePlayer" && account.account_type == "ely"
+        }));
     }
 
     #[test]

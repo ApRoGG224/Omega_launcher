@@ -6,14 +6,14 @@ use omega_core::customization::{
     CustomizerMode, LaunchWindowMode, LauncherSettings,
     DEFAULT_BOTTOMBAR_LAYOUT, DEFAULT_TOPBAR_LAYOUT,
 };
-use slint::{Color, ComponentHandle, Image as SlintImage, ModelRc, VecModel};
+use slint::{Color, ComponentHandle, Image as SlintImage, Model, ModelRc, VecModel};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::wallpapers;
 
 use crate::state::{
-    active_lang, apply_settings_to_ui, format_bytes_human, load_or_init_settings,
+    active_lang, apply_settings_to_ui, format_bytes_human, gradient_colors, load_or_init_settings,
     mutate_and_save_settings, pick_file_native, rgb_to_slint_image, rgba_to_slint_image, show_toast,
 };
 use crate::{
@@ -21,22 +21,22 @@ use crate::{
 };
 use omega_core::i18n::{tr, Lang};
 
+const WHEEL_SIZE: u32 = 160;
+const WHEEL_CENTER: f32 = WHEEL_SIZE as f32 * 0.5;
+const MARKER_RADIUS: f32 = WHEEL_CENTER - 6.0;
+
 fn build_zen_wheel_image() -> SlintImage {
-    const SZ: u32 = 160;
-    let mut img = RgbaImage::new(SZ, SZ);
-    let c = (SZ as f32) * 0.5;
-    let max_r = c;
-    for y in 0..SZ {
-        for x in 0..SZ {
-            let dx = x as f32 - c;
-            let dy = y as f32 - c;
+    let mut img = RgbaImage::new(WHEEL_SIZE, WHEEL_SIZE);
+    for y in 0..WHEEL_SIZE {
+        for x in 0..WHEEL_SIZE {
+            let dx = x as f32 + 0.5 - WHEEL_CENTER;
+            let dy = y as f32 + 0.5 - WHEEL_CENTER;
             let dist = (dx * dx + dy * dy).sqrt();
-            if dist > max_r {
-                img.put_pixel(x, y, Rgba([0, 0, 0, 0]));
+            if dist > WHEEL_CENTER {
                 continue;
             }
             let hue = dy.atan2(dx).to_degrees().rem_euclid(360.0);
-            let hex = hsl_to_hex(hue, (dist / max_r) * 100.0, 45.0);
+            let hex = hsl_to_hex(hue, (dist / MARKER_RADIUS).min(1.0) * 100.0, 45.0);
             let (r, g, b) = parse_hex_rgb(&hex);
             img.put_pixel(x, y, Rgba([r, g, b, 255]));
         }
@@ -70,8 +70,8 @@ fn sync_color_preview(ui: &MainWindow, hex: &str) {
     };
     st.set_customizer_color(hex.into());
     st.set_customizer_preview_color(Color::from_rgb_u8(r, g, b));
-    st.set_zen_dot_x(80.0 + 74.0 * saturation * hue.cos());
-    st.set_zen_dot_y(80.0 + 74.0 * saturation * hue.sin());
+    st.set_zen_dot_x(WHEEL_CENTER + MARKER_RADIUS * saturation * hue.cos());
+    st.set_zen_dot_y(WHEEL_CENTER + MARKER_RADIUS * saturation * hue.sin());
 }
 
 fn friendly_item_label(id: &str, lang: Lang) -> &'static str {
@@ -158,6 +158,7 @@ fn sync_settings_ui(ui: &MainWindow, s: &LauncherSettings) {
         _ => &s.menus_customization.topbar,
     };
     st.set_customizer_enabled(zcfg.enabled);
+    st.set_customizer_gradient_draft(Default::default());
     st.set_customizer_gradient(
         zcfg.gradient
             .as_ref()
@@ -228,7 +229,10 @@ fn refresh_background_previews(ui: &MainWindow, data_dir: PathBuf) {
         || st.get_active_tab() != "appearance"
         || st.get_appearance_subtab() != "background"
     {
-        st.set_backgrounds(ModelRc::default());
+        if st.get_backgrounds().row_count() > 0 {
+            st.set_backgrounds(ModelRc::default());
+            crate::memory::trim_later();
+        }
         return;
     }
     let ui_weak = ui.as_weak();
@@ -276,6 +280,7 @@ fn refresh_background_previews(ui: &MainWindow, data_dir: PathBuf) {
                     })
                     .collect::<Vec<_>>(),
             )));
+            crate::memory::trim_later();
         });
     });
 }
@@ -869,16 +874,26 @@ pub fn wire_settings(ui: &MainWindow, data_dir: PathBuf) {
         acts.on_zen_wheel_move(move |mx, my| {
             let Some(w) = ui_w.upgrade() else { return };
             let st = w.global::<SettingsState>();
-            let dx = mx - 80.0;
-            let dy = my - 80.0;
+            let dx = mx - WHEEL_CENTER;
+            let dy = my - WHEEL_CENTER;
             let hue = dy.atan2(dx).to_degrees().rem_euclid(360.0);
-            let saturation = ((dx * dx + dy * dy).sqrt() / 74.0).clamp(0.0, 1.0);
+            let saturation = ((dx * dx + dy * dy).sqrt() / MARKER_RADIUS).min(1.0);
             let light = match st.get_customizer_mode().as_str() {
                 "light" => 32.0,
                 "dark" => 22.0,
                 _ => 28.0,
             };
             sync_color_preview(&w, &hsl_to_hex(hue, saturation * 100.0, light));
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        acts.on_preview_customizer_gradient(move |input| {
+            if let Some(w) = ui_w.upgrade() {
+                let gradient = parse_zone_gradient(&input);
+                w.global::<SettingsState>()
+                    .set_customizer_gradient_draft(gradient_colors(gradient.as_ref(), parse_hex_rgb));
+            }
         });
     }
     {

@@ -810,6 +810,8 @@ export component ModrinthScreenView inherits Rectangle {
                 y: parent.height - self.height - 8px;
                 width: max(58px, self.preferred-width);
                 primary: true;
+                solid: true;
+                keyboard: true;
                 has-icon: true;
                 icon-source: @image-url("../../assets/svg/cart.svg");
                 text: "\{CatalogState.cart.length}";
