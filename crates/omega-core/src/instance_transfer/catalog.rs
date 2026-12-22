@@ -7,11 +7,40 @@ type Lookup<T> = std::result::Result<T, Reason>;
 const MR: &str = "https://api.modrinth.com/v2";
 const CF: &str = "https://api.curseforge.com/v1";
 
+// Only file servers may redirect. API calls can carry provider credentials.
+fn provider(url: &reqwest::Url) -> Option<&'static str> {
+    if url.scheme() != "https"
+        || url.port().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return None;
+    }
+    match url.host_str()? {
+        "cdn.modrinth.com" => Some("mr"),
+        "edge.forgecdn.net" | "mediafilez.forgecdn.net" | "media.forgecdn.net" => Some("cf"),
+        _ => None,
+    }
+}
+
+fn allowed_redirect(previous: &[reqwest::Url], dest: &reqwest::Url) -> bool {
+    let Some(source) = previous.first().and_then(provider) else {
+        return false;
+    };
+    previous.len() <= 4 && !previous.contains(dest) && provider(dest) == Some(source)
+}
+
 pub(super) fn client() -> Result<Client> {
     Client::builder()
         .user_agent("OmegaLauncher/instance-transfer")
         .timeout(Duration::from_secs(60))
-        .redirect(reqwest::redirect::Policy::none())
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if allowed_redirect(attempt.previous(), attempt.url()) {
+                attempt.follow()
+            } else {
+                attempt.stop()
+            }
+        }))
         .build()
         .map_err(err)
 }
@@ -144,14 +173,8 @@ fn portable_filename(name: &str) -> bool {
 fn checked_release(r: Release, kind: &str) -> Lookup<Release> {
     let name = r.filename.to_lowercase();
     let cf = r.project.starts_with("cf:");
-    let trusted = reqwest::Url::parse(&r.url).ok().is_some_and(|u| {
-        u.scheme() == "https"
-            && match u.host_str() {
-                Some("cdn.modrinth.com") => !cf,
-                Some("edge.forgecdn.net" | "mediafilez.forgecdn.net" | "media.forgecdn.net") => cf,
-                _ => false,
-            }
-    });
+    let trusted = reqwest::Url::parse(&r.url).ok().and_then(|u| provider(&u))
+        == Some(if cf { "cf" } else { "mr" });
     if !trusted
         || r.hash.len() != if cf { 40 } else { 128 }
         || !r.hash.bytes().all(|b| b.is_ascii_hexdigit())
@@ -730,6 +753,63 @@ pub(super) async fn honor_pins(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_follow_bounded_redirects_inside_the_file_provider() {
+        let url = |s: &str| reqwest::Url::parse(s).unwrap();
+        let edge = url("https://edge.forgecdn.net/files/a.jar");
+        let media = url("https://mediafilez.forgecdn.net/files/a.jar");
+        assert!(allowed_redirect(std::slice::from_ref(&edge), &media));
+        for invalid in [
+            "http://mediafilez.forgecdn.net/file",
+            "https://mediafilez.forgecdn.net.example.org/file",
+            "https://cdn.modrinth.com/file",
+            "https://user@mediafilez.forgecdn.net/file",
+            "https://mediafilez.forgecdn.net:9000/file",
+        ] {
+            assert!(!allowed_redirect(
+                std::slice::from_ref(&edge),
+                &url(invalid)
+            ));
+        }
+        assert!(!allowed_redirect(
+            &[url("https://api.curseforge.com/v1")],
+            &media
+        ));
+        assert!(!allowed_redirect(&[edge.clone(), media.clone()], &edge));
+        assert!(!allowed_redirect(&vec![edge; 5], &media));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires CurseForge CDN"]
+    async fn live_clay_soldiers_redirect() {
+        let client = client().unwrap();
+        let file = json(
+            client
+                .get(format!("{CF}/mods/1675412/files/10516049"))
+                .header("x-api-key", crate::download::CURSEFORGE_KEY),
+        )
+        .await
+        .unwrap();
+        let data = &file["data"];
+        let game = data["gameVersions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .find(|v| v.starts_with("26.4"))
+            .unwrap();
+        let mut release = curseforge(data, "1675412", "mods", &target(game)).unwrap();
+        assert_eq!(release.filename, "clay-soldiers-1.6.4.jar");
+        release.url = "https://edge.forgecdn.net/files/10516/49/clay-soldiers-1.6.4.jar".into();
+        let temp = tempfile::tempdir().unwrap();
+        let dest = temp.path().join(&release.filename);
+        install::write_release(&client, &release, None, &dest, &AtomicBool::new(false))
+            .await
+            .unwrap();
+        let mut jar = zip::ZipArchive::new(fs::File::open(dest).unwrap()).unwrap();
+        assert!(jar.by_name("fabric.mod.json").is_ok());
+    }
 
     fn target(version: &str) -> InstanceTemplate {
         InstanceTemplate {

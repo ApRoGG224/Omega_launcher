@@ -492,24 +492,39 @@ mod tests {
                 instances.set_transfer_source("source".into());
                 instances.set_create_name("".into());
                 instances.set_transfer_ready(true);
-                instances.set_transfer_count(1);
-                instances.set_transfer_total(2);
-                instances.set_transfer_platform("Fabric 0.16.14 · Java 17".into());
-                instances.set_transfer_size("Скачать 1 MB · На диске 1 MB".into());
-                instances.set_transfer_rows(slint::ModelRc::new(slint::VecModel::from(vec![
-                    TransferRow { path: "mods/sodium.jar.disabled".into(), description: "Скачать · sodium-fabric.jar · 1 MB".into(), ..Default::default() },
-                    TransferRow { path: "resourcepacks/Мои текстуры".into(), description: "Нужна ручная проверка".into(), skipped: true, ..Default::default() }
-                ])));
+                instances.set_transfer_from("26.4".into());
+                instances.set_create_version("26.4.1".into());
+                instances.set_transfer_count(2);
+                instances.set_transfer_total(3);
+                instances.set_transfer_platform("Fabric".into());
+                instances.set_transfer_size("Скачать 2.6 MB · На диске 2.6 MB".into());
+                let rows = std::rc::Rc::new(slint::VecModel::from(vec![
+                    TransferRow { path: "fabric-api 0.170.0 26.4.1".into(), kind: "Mod".into(), description: "Скачать · 1.8 MB".into(), ..Default::default() },
+                    TransferRow { index: 1, path: "clay-soldiers 1.6.4 26.4.1".into(), kind: "Mod".into(), description: "Скачать · 786.3 KB".into(), ..Default::default() },
+                    TransferRow { index: 2, kind: "Ресурспак".into(), path: "Мои текстуры для выживания с очень длинным названием для проверки ширины карточки".into(), description: "Исключено".into(), skipped: true, excluded: true, ..Default::default() }
+                ]));
+                instances.set_transfer_rows(rows.clone().into());
                 instances.set_transfer_review(true);
-                instances.set_original_count(2);
+                instances.set_original_count(3);
                 save("verify_transfer_review.png");
+                if w.window().size().width == 820 && w.window().scale_factor() == 1.0 {
+                    use slint::platform::{PointerEventButton,WindowEvent};
+                    let clicked = std::rc::Rc::new(std::cell::Cell::new(-1));
+                    let captured=clicked.clone();
+                    w.global::<InstancesActions>().on_transfer_toggle(move |i| captured.set(i));
+                    let position = slint::LogicalPosition::new(81.,244.);
+                    let button = PointerEventButton::Left;
+                    w.window().dispatch_event(WindowEvent::PointerPressed{position,button});
+                    w.window().dispatch_event(WindowEvent::PointerReleased{position,button});
+                    assert_eq!(clicked.get(),0);
+                }
                 instances.set_release_index(0);
-                instances.set_release_project("mr:AANobbMI".into());
-                instances.set_release_info("mr:AANobbMI · Fabric".into());
+                instances.set_release_project("mr:P7dR8mSH".into());
+                instances.set_release_info("fabric-api 0.170.0 26.4.1".into());
                 instances.set_beta_releases(true);
                 instances.set_release_options(slint::ModelRc::new(slint::VecModel::from(vec![
-                    "release · sodium-fabric.jar · 1 MB".into(),
-                    "beta · sodium-preview.jar · 1 MB".into(),
+                    "release · fabric-api 0.170.0 26.4.1 · 1.8 MB".into(),
+                    "beta · fabric-api 0.171.0 26.4.1 · 1.8 MB".into(),
                 ])));
                 save("verify_transfer_choices.png");
                 instances.set_release_index(-1);

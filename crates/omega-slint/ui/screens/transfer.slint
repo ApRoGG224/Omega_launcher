@@ -1,12 +1,13 @@
-import { ComboBox, ListView } from "std-widgets.slint";
+import { ListView } from "std-widgets.slint";
 import { Theme, I18n } from "../globals.slint";
 import { ModalShell, ObsidianButton } from "../components.slint";
 import { InstancesState, InstancesActions } from "instances.slint";
 
 export component TransferReview inherits ModalShell {
+    property <bool> manual: false;
     property <bool> choosing: InstancesState.release-index >= 0;
     dialog-width: 760px;
-    dialog-height: 546px;
+    dialog-height: 630px;
     backdrop-clicked => { if (!InstancesState.create-busy) { InstancesActions.transfer-back(); } }
     VerticalLayout {
         padding: 22px;
@@ -92,15 +93,28 @@ export component TransferReview inherits ModalShell {
         }
         if !root.choosing && !InstancesState.transfer-history && InstancesState.transfer-ready && !InstancesState.create-busy : HorizontalLayout {
             spacing: 8px;
-            category := ComboBox {
-                width: 190px;
-                model: [I18n.localize("Усі файли","Все файлы","All files"), "mods", "resourcepacks", "shaderpacks", "saves"];
+            height: 32px;
+            for item in [
+                {key:"", label:I18n.localize("Усі файли","Все файлы","All files")},
+                {key:"mods", label:I18n.localize("Моди","Моды","Mods")},
+                {key:"resourcepacks", label:I18n.localize("Ресурспаки","Ресурспаки","Resource packs")},
+                {key:"shaderpacks", label:I18n.localize("Шейдери","Шейдеры","Shaders")},
+                {key:"saves", label:I18n.localize("Світи","Миры","Worlds")}
+            ] : ObsidianButton {
+                setting: true;
+                height: 32px;
+                font-size: 12px;
+                text: item.label;
+                active: InstancesState.transfer-category == item.key;
+                clicked => { InstancesState.transfer-category = item.key; InstancesActions.transfer-refresh(); }
             }
+            Rectangle { horizontal-stretch: 1; }
             for include in [true, false] : ObsidianButton {
                 keyboard: true;
-                height: 30px;
-                text: include ? I18n.localize("Вибрати","Выбрать","Select") : I18n.localize("Виключити","Исключить","Exclude");
-                clicked => { InstancesActions.select-category(category.current-index == 0 ? "" : category.current-value, include); }
+                height: 32px;
+                font-size: 12px;
+                text: include ? I18n.localize("Вибрати всі","Выбрать все","Select all") : I18n.localize("Зняти всі","Снять все","Clear all");
+                clicked => { InstancesActions.select-category(InstancesState.transfer-category, include); }
             }
         }
         if root.choosing && !InstancesState.create-busy : VerticalLayout {
@@ -113,14 +127,22 @@ export component TransferReview inherits ModalShell {
                 color: Theme.text-muted;
                 font-size: 13px;
             }
-            Text {
+            if root.manual : Text {
                 text: "Modrinth · mr:ID     /     CurseForge · cf:ID";
                 color: Theme.text-primary;
                 font-size: 13px;
             }
             HorizontalLayout {
                 spacing: 8px;
-                Rectangle {
+                ObsidianButton {
+                    keyboard: true;
+                    width: 138px;
+                    text: I18n.localize("ID проєкту", "ID проекта", "Project ID");
+                    active: root.manual;
+                    clicked => { root.manual = !root.manual; }
+                }
+                if !root.manual : Rectangle { horizontal-stretch: 1; }
+                if root.manual : Rectangle {
                     horizontal-stretch: 1;
                     background: Theme.bg-deep;
                     border-width: 1px;
@@ -192,47 +214,111 @@ export component TransferReview inherits ModalShell {
         if !root.choosing && !InstancesState.create-busy && InstancesState.transfer-rows.length > 0 : ListView {
             vertical-stretch: 1;
             for row in InstancesState.transfer-rows : Rectangle {
-                height: 56px;
-                HorizontalLayout {
-                    padding-left: 8px;
-                    padding-right: 8px;
-                    spacing: 10px;
-                    VerticalLayout {
-                        alignment: center;
-                        spacing: 4px;
-                        horizontal-stretch: 1;
-                        Text {
-                            text: row.path;
-                            font-size: 13px;
-                            font-weight: 600;
-                            color: Theme.text-primary;
-                            overflow: elide;
+                height: 72px;
+                card := Rectangle {
+                    x: 1px;
+                    y: 1px;
+                    width: parent.width - 13px;
+                    height: 64px;
+                    background: row.excluded ? #10131a : #151922;
+                    border-width: 1px;
+                    border-color: #ffffff29;
+                    border-radius: 12px;
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 14px;
+                        spacing: 12px;
+                        if !InstancesState.transfer-history : Rectangle {
+                            width: 32px;
+                            box := Rectangle {
+                                width: 21px;
+                                height: 21px;
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                border-radius: 6px;
+                                background: !row.skipped ? (row.dependency ? #454e5f : Theme.setting-selected) : Theme.bg-deep;
+                                border-width: 1px;
+                                border-color: check-focus.has-focus || check-touch.has-hover ? Theme.accent-focus : row.skipped ? #ffffff50 : transparent;
+                                if !row.skipped : Image {
+                                    width: 15px;
+                                    height: 15px;
+                                    x: 3px;
+                                    y: 3px;
+                                    source: @image-url("../../assets/svg/check.svg");
+                                    colorize: row.dependency ? Theme.text-primary : Theme.bg-deep;
+                                }
+                            }
+                            check-focus := FocusScope {
+                                enabled: !row.dependency && (!row.skipped || row.excluded);
+                                accessible-role: checkbox;
+                                accessible-label: row.path;
+                                accessible-checked: !row.skipped;
+                                key-pressed(event) => {
+                                    if (event.text == " " || event.text == Key.Return) {
+                                        InstancesActions.transfer-toggle(row.index);
+                                        return accept;
+                                    }
+                                    return reject;
+                                }
+                            }
+                            check-touch := TouchArea {
+                                enabled: check-focus.enabled;
+                                mouse-cursor: pointer;
+                                clicked => { InstancesActions.transfer-toggle(row.index); }
+                            }
                         }
-                        Text {
-                            text: row.description;
-                            font-size: 12px;
-                            color: row.excluded ? Theme.text-muted : row.skipped ? Theme.danger-text : Theme.accent-sky;
-                            overflow: elide;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 5px;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                height: 20px;
+                                Text {
+                                    text: row.path;
+                                    color: row.excluded ? Theme.text-muted : Theme.text-primary;
+                                    font-size: 14px;
+                                    font-weight: 700;
+                                    overflow: elide;
+                                    vertical-alignment: center;
+                                }
+                                Rectangle {
+                                    width: type-label.preferred-width + 14px;
+                                    height: 20px;
+                                    border-radius: 6px;
+                                    background: #ffffff10;
+                                    type-label := Text {
+                                        text: row.kind;
+                                        color: #c9d1de;
+                                        font-size: 11px;
+                                        font-weight: 600;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                            Text {
+                                text: row.description;
+                                font-size: 12px;
+                                color: row.skipped && !row.excluded ? Theme.danger-text : Theme.text-muted;
+                                overflow: elide;
+                            }
                         }
-                    }
-                    if row.index < InstancesState.original-count && !row.dependency && !InstancesState.transfer-history : ObsidianButton {
-                        width: 90px;
-                        height: 30px;
-                        keyboard: true;
-                        font-size: 12px;
-                        text: I18n.localize("Випуски","Выпуски","Releases");
-                        clicked => { InstancesActions.inspect-releases(row.index); }
-                    }
-                    if !row.dependency && !InstancesState.transfer-history : ObsidianButton {
-                        width: 104px;
-                        height: 30px;
-                        keyboard: true;
-                        font-size: 12px;
-                        text: row.excluded ? I18n.localize("Повернути", "Вернуть", "Restore") : I18n.localize("Виключити", "Исключить", "Exclude");
-                        clicked => { InstancesActions.transfer-toggle(row.index); }
+                        if row.index < InstancesState.original-count && !row.dependency && !InstancesState.transfer-history : Rectangle {
+                            width: 100px;
+                            ObsidianButton {
+                                width: parent.width;
+                                height: 32px;
+                                y: (parent.height - self.height) / 2;
+                                keyboard: true;
+                                font-size: 12px;
+                                text: I18n.localize("Випуски","Выпуски","Releases");
+                                clicked => { root.manual = false; InstancesActions.inspect-releases(row.index); root.manual = InstancesState.release-project == ""; }
+                            }
+                        }
                     }
                 }
-                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.panel-border; }
             }
         }
         if !root.choosing && !InstancesState.create-busy && InstancesState.transfer-rows.length == 0 : Text {

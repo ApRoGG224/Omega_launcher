@@ -381,6 +381,10 @@ struct Choices {
 }
 
 impl Plan {
+    pub fn target_version(&self) -> &str {
+        &self.target.version
+    }
+
     pub fn rows(&self) -> &[Row] {
         &self.rows
     }

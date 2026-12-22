@@ -41,7 +41,7 @@ impl Plan {
                 }
             }
         }
-        if kind == "saves" {
+        if kind.is_empty() || kind == "saves" {
             for world in &mut self.worlds {
                 world.selected = include;
             }

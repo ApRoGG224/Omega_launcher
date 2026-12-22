@@ -49,6 +49,7 @@ export struct EditorScreenshotRow {
 }
 
 export struct TransferRow {
+    kind: string,
     index: int,
     path: string,
     description: string,
@@ -87,6 +88,7 @@ export global InstancesState {
     in-out property <int> transfer-deps;
     in-out property <[TransferRow]> transfer-rows;
     in-out property <string> transfer-query;
+    in-out property <string> transfer-category;
     in-out property <int> transfer-filter;
     pure callback trim-name(string) -> string;
     out property <string> preview-name: self.trim-name(self.create-name);

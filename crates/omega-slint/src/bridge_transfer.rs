@@ -92,11 +92,86 @@ pub(crate) fn reason(l: Lang, r: Reason) -> &'static str {
     }
 }
 
+fn display_name(path: &str, game: &str) -> String {
+    let file = path.rsplit('/').next().unwrap_or(path);
+    let file = file.strip_suffix(".disabled").unwrap_or(file);
+    let stem = file
+        .strip_suffix(".jar")
+        .or_else(|| file.strip_suffix(".zip"))
+        .unwrap_or(file);
+    let mut parts = Vec::new();
+    for part in stem.split(['-', '_', '+', ' ']).filter(|v| !v.is_empty()) {
+        let version = part.strip_prefix("mc").unwrap_or(part);
+        if !game.is_empty() && version == game {
+            continue;
+        }
+        if !parts.is_empty()
+            && matches!(
+                part.to_ascii_lowercase().as_str(),
+                "fabric" | "forge" | "neoforge" | "quilt"
+            )
+        {
+            continue;
+        }
+        parts.push(part);
+    }
+    let split = parts
+        .iter()
+        .position(|v| {
+            v.trim_start_matches('v')
+                .starts_with(|c: char| c.is_ascii_digit())
+        })
+        .unwrap_or(parts.len());
+    let mut title = parts[..split].join("-");
+    for part in &parts[split..] {
+        if !title.is_empty() {
+            title.push(' ');
+        }
+        title.push_str(part);
+    }
+    if title.is_empty() {
+        title = stem.to_owned();
+    }
+    if !game.is_empty() && title != game {
+        title.push(' ');
+        title.push_str(game);
+    }
+    title
+}
+
+fn kind_label(l: Lang, kind: &str) -> &'static str {
+    match kind {
+        "mods" => "Mod",
+        "resourcepacks" | "texturepacks" => tr(l, "Ресурспак", "Ресурспак", "Resource pack"),
+        "shaderpacks" => tr(l, "Шейдер", "Шейдер", "Shader"),
+        "saves" => tr(l, "Світ", "Мир", "World"),
+        _ => tr(l, "Файл", "Файл", "File"),
+    }
+}
+
+#[test]
+fn transfer_titles_hide_paths_and_preserve_versions() {
+    assert_eq!(
+        display_name("mods/fabric-api-0.170.0+26.4.1.jar", "26.4.1"),
+        "fabric-api 0.170.0 26.4.1"
+    );
+    assert_eq!(
+        display_name("collective-26.4.1-9.7.jar", "26.4.1"),
+        "collective 9.7 26.4.1"
+    );
+    assert_eq!(
+        display_name("mods/clay-soldiers-1.6.4.jar.disabled", "26.4.1"),
+        "clay-soldiers 1.6.4 26.4.1"
+    );
+    assert_eq!(display_name("shaderpacks/Soft_Light.zip", ""), "Soft-Light");
+}
+
 fn refresh(w: &MainWindow, plan: &Plan) {
     let st = w.global::<InstancesState>();
     let l = lang(w);
     let q = st.get_transfer_query().trim().to_lowercase();
     let filter = st.get_transfer_filter();
+    let category = st.get_transfer_category();
     st.set_original_count(plan.original_count() as i32);
     st.set_transfer_new(plan.additions() as i32);
     let mut rows = vec![];
@@ -108,6 +183,10 @@ fn refresh(w: &MainWindow, plan: &Plan) {
             deps += 1;
         } else if !skipped {
             count += 1;
+        }
+        let kind = r.path.split('/').next().unwrap_or_default();
+        if !category.is_empty() && category.as_str() != kind {
+            continue;
         }
         if match filter {
             1 => skipped || r.dependency,
@@ -127,25 +206,38 @@ fn refresh(w: &MainWindow, plan: &Plan) {
             } else {
                 tr(l, "Завантажити", "Скачать", "Download")
             };
-            format!(
-                "{label} · {} · {} · {} · {}",
-                file.filename,
-                file.project,
-                file.id,
-                format_bytes_human(file.size)
-            )
+            let mut desc = format!("{label} · {}", format_bytes_human(file.size));
+            if file.channel == "beta" || file.channel == "alpha" {
+                desc.push_str(&format!(" · {}", file.channel));
+            }
+            desc
         } else {
-            format!("{} {}", reason(l, r.reason.unwrap()), r.detail)
+            reason(l, r.reason.unwrap()).to_owned()
         };
+        let mut description = description;
+        if r.path.ends_with(".disabled") {
+            description.push_str(tr(l, " · Вимкнено", " · Отключён", " · Disabled"));
+        }
+        let title = r.release.as_ref().map_or_else(
+            || display_name(&r.path, ""),
+            |f| display_name(&f.filename, plan.target_version()),
+        );
         if !q.is_empty()
-            && !r.path.to_lowercase().contains(&q)
-            && !description.to_lowercase().contains(&q)
+            && ![&r.path, &title, &description, &r.detail]
+                .iter()
+                .any(|v| v.to_lowercase().contains(&q))
+            && !r.release.as_ref().is_some_and(|f| {
+                [&f.filename, &f.project, &f.id]
+                    .iter()
+                    .any(|v| v.to_lowercase().contains(&q))
+            })
         {
             continue;
         }
         rows.push(TransferRow {
             index: i as i32,
-            path: r.path.clone().into(),
+            path: title.into(),
+            kind: kind_label(l, kind).into(),
             description: description.into(),
             skipped,
             dependency: r.dependency,
@@ -155,7 +247,8 @@ fn refresh(w: &MainWindow, plan: &Plan) {
     let originals = plan.rows().len() - deps as usize;
     for (i, world) in plan.worlds().iter().enumerate() {
         count += i32::from(world.selected);
-        if filter == 3
+        if (!category.is_empty() && category != "saves")
+            || filter == 3
             || (filter == 1 && !world.selected)
             || (filter == 2 && world.selected)
             || !world.name.to_lowercase().contains(&q)
@@ -164,8 +257,8 @@ fn refresh(w: &MainWindow, plan: &Plan) {
         }
         let description = if world.selected {
             format!(
-                "world-backups/{}.zip · {}",
-                world.name,
+                "{} · {}",
+                tr(l, "Архів", "Архив", "Archive"),
                 format_bytes_human(world.size)
             )
         } else {
@@ -173,7 +266,8 @@ fn refresh(w: &MainWindow, plan: &Plan) {
         };
         rows.push(TransferRow {
             index: (originals + i) as i32,
-            path: format!("saves/{}", world.name).into(),
+            path: world.name.as_str().into(),
+            kind: kind_label(l, "saves").into(),
             description: description.into(),
             skipped: !world.selected,
             excluded: !world.selected,
@@ -230,6 +324,7 @@ pub fn analyze(w: &MainWindow, data: PathBuf, t: InstanceTemplate, folder: Optio
     st.set_transfer_history(false);
     st.set_transfer_rechecked(false);
     st.set_transfer_review(true);
+    st.set_transfer_category("".into());
     st.set_transfer_filter(0);
     st.set_transfer_query("".into());
     st.set_transfer_ready(false);
@@ -363,11 +458,9 @@ fn run(w: &MainWindow, data: PathBuf, request: Request) {
                         .iter()
                         .map(|r| {
                             format!(
-                                "{} · {} · {} · {} · {}",
+                                "{} · {} · {}",
                                 r.channel,
-                                r.version_number,
-                                r.filename,
-                                r.id,
+                                display_name(&r.filename, &st.get_create_version()),
                                 format_bytes_human(r.size)
                             )
                             .into()
@@ -573,6 +666,7 @@ pub fn wire(ui: &MainWindow, data: PathBuf) {
         st.set_transfer_rechecked(false);
         st.set_transfer_ready(false);
         st.set_transfer_query("".into());
+        st.set_transfer_category("".into());
         st.set_transfer_filter(0);
         st.set_transfer_rows(ModelRc::default());
         w.global::<InstancesActions>().invoke_close_editor();
@@ -634,7 +728,12 @@ pub fn wire(ui: &MainWindow, data: PathBuf) {
             s.alternatives = None;
             if let Some(plan) = &s.plan {
                 st.set_release_project(plan.project_id(index as usize).unwrap_or_default().into());
-                st.set_release_info(plan.dependency_description(index as usize).into());
+                let title = plan
+                    .rows()
+                    .get(index as usize)
+                    .map(|row| display_name(&row.path, ""))
+                    .unwrap_or_default();
+                st.set_release_info(title.into());
             }
         });
     });
