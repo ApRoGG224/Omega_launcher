@@ -727,6 +727,7 @@ pub fn wire_instances(ui: &MainWindow, data_dir: PathBuf) {
                 st.set_create_generation(st.get_create_generation().wrapping_add(1));
                 st.set_create_link("".into());
                 st.set_transfer_source("".into());
+                st.set_resuming_transfer("".into());
                 st.set_create_modal_open(true);
             }
         });

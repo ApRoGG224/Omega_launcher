@@ -16,6 +16,9 @@ fn release(name: &str, dep: &str) -> Release {
     Release {
         project: format!("mr:{name}"),
         id: "v2".into(),
+        channel: "release".into(),
+        version_number: "2.0".into(),
+        loaders: vec!["fabric".into()],
         filename: format!("{name}.jar"),
         size: 7,
         hash: "a".repeat(128),
@@ -96,7 +99,7 @@ fn nine_items_with_a_new_library_then_two_more_releases() {
     );
 }
 
-fn fixture() -> (tempfile::TempDir, Plan) {
+pub(super) fn fixture() -> (tempfile::TempDir, Plan) {
     let dir = tempfile::tempdir().unwrap();
     let conn = db::init_db(dir.path()).unwrap();
     db::create_instance(
@@ -141,6 +144,7 @@ fn fixture() -> (tempfile::TempDir, Plan) {
         target: template(),
         folder: None,
         platform: "Fabric".into(),
+        overrides: Default::default(),
         fingerprints: Default::default(),
         snapshot,
         rows,
@@ -440,4 +444,84 @@ async fn unsafe_archive_paths_fail_even_when_the_checksum_is_correct() {
             .contains("Unsafe archive")
     );
     assert!(!dest.exists());
+}
+
+#[tokio::test]
+async fn interrupted_partial_uses_if_range_then_verifies_all_bytes() {
+    use std::{io::BufRead, net::TcpListener};
+    let (dir, mut plan) = fixture();
+    let stop = AtomicBool::new(false);
+    let bytes = fs::read(
+        dir.path()
+            .join("instances/source/minecraft/mods/карта.jar.disabled"),
+    )
+    .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    plan.rows[0].reuse = false;
+    let r = plan.rows[0].release.as_mut().unwrap();
+    r.url = format!("http://{}/download", listener.local_addr().unwrap());
+    let stage = tempfile::Builder::new()
+        .prefix("inst_transfer_")
+        .rand_bytes(24)
+        .tempdir_in(dir.path().join("instances"))
+        .unwrap()
+        .keep();
+    let lock = recovery::Pending::begin(dir.path(), &stage, &plan, &stop).unwrap();
+    let path = stage
+        .join("minecraft")
+        .join(plan.rows[0].destination().unwrap());
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let (part, tag) = recovery::checkpoint(&path, plan.rows[0].release.as_ref().unwrap());
+    fs::write(&part, &bytes[..10]).unwrap();
+    fs::write(&tag, b"\"stable\"").unwrap();
+    drop(lock);
+    let drafts = pending_transfers(dir.path()).unwrap();
+    assert_eq!(drafts.len(), 1);
+    assert_eq!(drafts[0].source, "source");
+    let original = bytes.clone();
+    let worker = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let headers = std::io::BufReader::new(&socket)
+            .lines()
+            .map(|line| line.unwrap().to_lowercase())
+            .take_while(|line| !line.is_empty())
+            .collect::<Vec<_>>();
+        assert!(headers.iter().any(|h| h == "range: bytes=10-"));
+        assert!(headers.iter().any(|h| h == "if-range: \"stable\""));
+        write!(socket, "HTTP/1.1 206 Partial Content\r\nETag: \"stable\"\r\nContent-Range: bytes 10-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", bytes.len()-1,bytes.len(),bytes.len()-10).unwrap();
+        socket.write_all(&bytes[10..]).unwrap();
+    });
+    let dest = plan.install(dir.path(), &stop).await.unwrap();
+    worker.join().unwrap();
+    assert_eq!(
+        fs::read(
+            validate::instance_minecraft_dir(dir.path(), &dest.id)
+                .unwrap()
+                .join(plan.rows[0].destination().unwrap())
+        )
+        .unwrap(),
+        original
+    );
+    assert!(!part.exists() && !tag.exists());
+    assert!(pending_transfers(dir.path()).unwrap().is_empty());
+    assert!(discard_pending(dir.path(), &dest.id).is_err());
+}
+
+#[test]
+fn abandoning_a_draft_leaves_unrecognized_files_and_other_instances_alone() {
+    let (dir, plan) = fixture();
+    let stage = tempfile::Builder::new()
+        .prefix("inst_transfer_")
+        .rand_bytes(24)
+        .tempdir_in(dir.path().join("instances"))
+        .unwrap()
+        .keep();
+    drop(recovery::Pending::begin(dir.path(), &stage, &plan, &AtomicBool::new(false)).unwrap());
+    let note = stage.join("manual.txt");
+    fs::write(&note, b"abc").unwrap();
+    let id = &pending_transfers(dir.path()).unwrap()[0].id;
+    assert!(discard_pending(dir.path(), "../source").is_err());
+    discard_pending(dir.path(), id).unwrap();
+    assert!(pending_transfers(dir.path()).unwrap().is_empty());
+    assert_eq!(fs::read(&note).unwrap(), b"abc");
 }

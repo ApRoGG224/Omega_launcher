@@ -501,7 +501,18 @@ mod tests {
                     TransferRow { path: "resourcepacks/Мои текстуры".into(), description: "Нужна ручная проверка".into(), skipped: true, ..Default::default() }
                 ])));
                 instances.set_transfer_review(true);
+                instances.set_original_count(2);
                 save("verify_transfer_review.png");
+                instances.set_release_index(0);
+                instances.set_release_project("mr:AANobbMI".into());
+                instances.set_release_info("mr:AANobbMI · Fabric".into());
+                instances.set_beta_releases(true);
+                instances.set_release_options(slint::ModelRc::new(slint::VecModel::from(vec![
+                    "release · sodium-fabric.jar · 1 MB".into(),
+                    "beta · sodium-preview.jar · 1 MB".into(),
+                ])));
+                save("verify_transfer_choices.png");
+                instances.set_release_index(-1);
                 instances.set_transfer_review(false);
                 instances.set_create_modal_open(false);
                 let share = w.global::<ShareState>();

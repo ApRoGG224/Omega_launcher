@@ -1,12 +1,15 @@
 //! Version transfers are planned against immutable source hashes. Only a
 //! confirmed plan may populate a fresh directory or register a new instance.
 mod catalog;
+mod decisions;
 mod fingerprint;
 mod history;
 mod install;
 mod recovery;
 pub mod share;
 mod worlds;
+pub use decisions::Alternatives;
+pub use recovery::{discard_pending, pending_transfers, PendingTransfer};
 pub use worlds::World;
 
 use crate::{db, instance_creation::InstanceTemplate, validate};
@@ -44,6 +47,12 @@ pub struct Release {
     pub project: String,
     pub id: String,
     pub filename: String,
+    #[serde(default)]
+    pub channel: String,
+    #[serde(default)]
+    pub version_number: String,
+    #[serde(default)]
+    pub loaders: Vec<String>,
     pub size: u64,
     hash: String,
     #[serde(skip)]
@@ -72,7 +81,7 @@ pub struct Row {
     pub reuse: bool,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct Plan {
     schema: u8,
     source_id: String,
@@ -87,6 +96,8 @@ pub struct Plan {
     mode: Mode,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     fingerprints: BTreeMap<String, u32>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    overrides: BTreeMap<usize, (String, String)>,
     snapshot: Vec<Source>,
     #[serde(skip)]
     choices: Choices,
@@ -241,6 +252,18 @@ fn resolve(
             }
         }
     }
+    // Drop libraries reachable only from removed choices before checking conflicts.
+    let mut reachable = BTreeSet::new();
+    let mut queue = roots.keys().cloned().collect::<Vec<_>>();
+    while let Some(key) = queue.pop() {
+        if !reachable.insert(key.clone()) || roots.get(&key).is_some_and(|s| s.disabled()) {
+            continue;
+        }
+        if let Some(Ok(file)) = projects.get(&key) {
+            queue.extend(file.required.keys().cloned());
+        }
+    }
+    projects.retain(|id, _| reachable.contains(id));
     let mut details = BTreeMap::new();
     let mut failed = BTreeMap::new();
     for (id, release) in &projects {
@@ -338,7 +361,7 @@ fn resolve(
     rows
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 enum Mode {
     #[default]
     Untrusted,
@@ -350,7 +373,7 @@ enum Mode {
     },
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 struct Choices {
     ids: Vec<std::result::Result<String, Reason>>,
     projects: Projects,
@@ -386,11 +409,19 @@ impl Plan {
         if !self.choices.excluded.remove(&index) {
             self.choices.excluded.insert(index);
         }
+        self.rebuild();
+    }
+
+    fn rebuild(&mut self) {
         let mut projects = self.choices.projects.clone();
         let mut ids = self.choices.ids.clone();
         for &i in &self.choices.excluded {
             if let Ok(id) = &ids[i] {
-                projects.insert(id.clone(), Err(Reason::Excluded));
+                if !self.choices.ids.iter().enumerate().any(|(j, other)| {
+                    j != i && !self.choices.excluded.contains(&j) && other.as_ref().ok() == Some(id)
+                }) {
+                    projects.insert(id.clone(), Err(Reason::Excluded));
+                }
             }
             ids[i] = Err(Reason::Excluded);
         }
@@ -451,6 +482,7 @@ impl Plan {
             folder,
             platform,
             rows,
+            overrides: Default::default(),
             fingerprints: fingerprints.values,
             snapshot,
         })

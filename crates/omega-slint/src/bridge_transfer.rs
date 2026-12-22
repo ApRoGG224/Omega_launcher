@@ -7,7 +7,7 @@ use crate::{
 use omega_core::{
     i18n::{tr, Lang},
     instance_creation::{InstanceTemplate, ICONS},
-    instance_transfer::{Plan, Reason},
+    instance_transfer::{self, Alternatives, PendingTransfer, Plan, Reason},
 };
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::{
@@ -23,10 +23,12 @@ use std::{
 #[derive(Default)]
 struct Session {
     plan: Option<Arc<Plan>>,
+    alternatives: Option<Arc<Alternatives>>,
     stop: Arc<AtomicBool>,
 }
 
 thread_local! {
+    static PENDING: RefCell<Option<PendingTransfer>> = const { RefCell::new(None) };
     static SESSION: RefCell<Session> = RefCell::default();
 }
 
@@ -95,6 +97,7 @@ fn refresh(w: &MainWindow, plan: &Plan) {
     let l = lang(w);
     let q = st.get_transfer_query().trim().to_lowercase();
     let filter = st.get_transfer_filter();
+    st.set_original_count(plan.original_count() as i32);
     st.set_transfer_new(plan.additions() as i32);
     let mut rows = vec![];
     let mut count = 0;
@@ -235,6 +238,8 @@ pub fn analyze(w: &MainWindow, data: PathBuf, t: InstanceTemplate, folder: Optio
 }
 
 enum Request {
+    Find(usize, String, bool, bool),
+    Choose(Arc<Alternatives>, usize),
     Analyze(String, InstanceTemplate, Option<String>),
     History(String),
     Recheck,
@@ -242,6 +247,7 @@ enum Request {
 }
 
 enum Outcome {
+    Options(Alternatives),
     Ready(Plan),
     Installed(String),
 }
@@ -262,6 +268,7 @@ fn run(w: &MainWindow, data: PathBuf, request: Request) {
     st.set_create_error("".into());
     st.set_create_busy(true);
     let archive_worlds = st.get_archive_worlds();
+    let pending_id = st.get_resuming_transfer().to_string();
     let recheck = matches!(request, Request::Recheck);
     st.set_transfer_installing(matches!(request, Request::Install));
     let weak = w.as_weak();
@@ -278,8 +285,21 @@ fn run(w: &MainWindow, data: PathBuf, request: Request) {
                             if archive_worlds {
                                 plan.include_world_archives(&dir, &signal)?;
                             }
+                            if !pending_id.is_empty() {
+                                plan.restore_choices(&dir, &pending_id, &signal).await?;
+                            }
                             Ok(Outcome::Ready(plan))
                         }
+                        Request::Find(i, key, beta, alpha) => previous
+                            .ok_or("Missing plan")?
+                            .alternatives(i, &key, beta, alpha, &signal)
+                            .await
+                            .map(Outcome::Options),
+                        Request::Choose(list, i) => previous
+                            .ok_or("Missing plan")?
+                            .choose(&list, i, &signal)
+                            .await
+                            .map(Outcome::Ready),
                         Request::History(id) => Plan::history(&dir, &id).map(Outcome::Ready),
                         Request::Recheck => previous
                             .ok_or("Missing report")?
@@ -331,18 +351,83 @@ fn run(w: &MainWindow, data: PathBuf, request: Request) {
                     st.set_selected_folder_id("all".into());
                     st.set_search_query("".into());
                     refresh_instances_list(&w, &data);
+                    load_pending(&w, data.clone(), None, false);
                     show_toast(&w, format!("{label} · {name}"), false);
                 }
                 _ if stop.load(Ordering::Acquire) => {
                     w.global::<InstancesActions>().invoke_transfer_back()
                 }
+                Ok(Outcome::Options(options)) => {
+                    let items: Vec<slint::SharedString> = options
+                        .releases()
+                        .iter()
+                        .map(|r| {
+                            format!(
+                                "{} · {} · {} · {} · {}",
+                                r.channel,
+                                r.version_number,
+                                r.filename,
+                                r.id,
+                                format_bytes_human(r.size)
+                            )
+                            .into()
+                        })
+                        .collect();
+                    st.set_release_options(ModelRc::new(VecModel::from(items)));
+                    SESSION.with_borrow_mut(|s| s.alternatives = Some(Arc::new(options)));
+                }
                 Ok(Outcome::Ready(plan)) => {
+                    st.set_release_index(-1);
+                    st.set_release_options(Default::default());
+                    SESSION.with_borrow_mut(|s| s.alternatives = None);
                     st.set_transfer_rechecked(recheck);
                     refresh(&w, &plan);
                     SESSION.with_borrow_mut(|s| s.plan = Some(Arc::new(plan)));
                     st.set_transfer_ready(true);
                 }
-                Err(e) => st.set_create_error(e.into()),
+                Err(e) => {
+                    st.set_create_error(e.into());
+                    load_pending(&w, data.clone(), None, false);
+                }
+            }
+        });
+    });
+}
+
+fn load_pending(ui: &MainWindow, data: PathBuf, remove: Option<String>, notify: bool) {
+    let weak = ui.as_weak();
+    ui.global::<InstancesState>().set_checking_draft(true);
+    tokio::task::spawn_blocking(move || {
+        let result = remove
+            .map_or(Ok(()), |id| instance_transfer::discard_pending(&data, &id))
+            .and_then(|()| instance_transfer::pending_transfers(&data));
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(w) = weak.upgrade() else { return };
+            let st = w.global::<InstancesState>();
+            st.set_checking_draft(false);
+            match result {
+                Ok(drafts) => {
+                    let draft = drafts.into_iter().next();
+                    if notify && draft.is_some() {
+                        show_toast(
+                            &w,
+                            tr(
+                                lang(&w),
+                                "У «Збірках» є незавершене перенесення",
+                                "В «Сборках» есть незавершённый перенос",
+                                "Unfinished transfer in Instances",
+                            ),
+                            false,
+                        );
+                    }
+                    st.set_pending_transfer(
+                        draft
+                            .as_ref()
+                            .map_or_else(Default::default, |d| d.template.name.as_str().into()),
+                    );
+                    PENDING.set(draft);
+                }
+                Err(error) => show_toast(&w, error, true),
             }
         });
     });
@@ -350,6 +435,66 @@ fn run(w: &MainWindow, data: PathBuf, request: Request) {
 
 pub fn wire(ui: &MainWindow, data: PathBuf) {
     let actions = ui.global::<InstancesActions>();
+    load_pending(ui, data.clone(), None, true);
+    let dir = data.clone();
+    let weak = ui.as_weak();
+    actions.on_pending_action(move |remove| {
+        let Some(w) = weak.upgrade() else { return };
+        let Some(draft) = PENDING.with_borrow(Clone::clone) else {
+            return;
+        };
+        let st = w.global::<InstancesState>();
+        if blocked(&w) || st.get_checking_draft() || st.get_create_busy() {
+            return;
+        }
+        if remove {
+            load_pending(&w, dir.clone(), Some(draft.id), false);
+            return;
+        }
+        st.set_search_query("".into());
+        st.set_selected_folder_id("all".into());
+        refresh_instances_list(&w, &dir);
+        let actions = w.global::<InstancesActions>();
+        actions.invoke_open_transfer(draft.source.clone().into());
+        if !st.get_create_modal_open() || st.get_transfer_source() != draft.source {
+            show_toast(
+                &w,
+                tr(
+                    lang(&w),
+                    "Джерело не знайдено",
+                    "Исходная сборка не найдена",
+                    "Source instance missing",
+                ),
+                true,
+            );
+            return;
+        }
+        st.set_resuming_transfer(draft.id.into());
+        st.set_create_name(draft.template.name.into());
+        st.set_create_version(draft.template.version.into());
+        st.set_create_loader(draft.template.loader.into());
+        st.set_create_icon(draft.template.icon.into());
+        st.set_create_ram_mb(draft.template.ram_mb as i32);
+        st.set_archive_worlds(draft.archives);
+        format_ram(&st);
+        let folder = draft.folder.unwrap_or_else(|| "all".into());
+        if let Some(i) = st.get_folders().iter().position(|f| f.id == folder) {
+            actions.invoke_select_create_folder(i as i32);
+        } else {
+            st.set_create_error(
+                tr(
+                    lang(&w),
+                    "Виберіть папку",
+                    "Выберите папку",
+                    "Choose a folder",
+                )
+                .into(),
+            );
+            return;
+        }
+        actions.invoke_reveal_create_version();
+        actions.invoke_submit_create_instance();
+    });
     ui.global::<InstancesState>()
         .on_trim_name(|text| text.trim().into());
     let weak = ui.as_weak();
@@ -401,6 +546,8 @@ pub fn wire(ui: &MainWindow, data: PathBuf) {
                 let Some(w) = weak.upgrade() else { return };
                 let st = w.global::<InstancesState>();
                 if st.get_create_modal_open()
+                    && !st.get_create_busy()
+                    && st.get_resuming_transfer().is_empty()
                     && st.get_create_ram_input() == initial_ram
                     && st.get_transfer_source() == id
                     && SESSION.with_borrow(|s| Arc::ptr_eq(&s.stop, &generation))
@@ -439,6 +586,8 @@ pub fn wire(ui: &MainWindow, data: PathBuf) {
         if st.get_create_busy() {
             return;
         }
+        st.set_release_index(-1);
+        st.set_release_options(Default::default());
         SESSION.with_borrow_mut(|s| *s = Session::default());
         st.set_transfer_review(false);
         st.set_transfer_ready(false);
@@ -465,6 +614,66 @@ pub fn wire(ui: &MainWindow, data: PathBuf) {
         SESSION.with_borrow_mut(|s| {
             if let Some(plan) = s.plan.as_mut().and_then(Arc::get_mut) {
                 plan.toggle(index as usize);
+                refresh(&w, plan);
+            }
+        });
+    });
+    let weak = ui.as_weak();
+    actions.on_inspect_releases(move |index| {
+        let Some(w) = weak.upgrade() else { return };
+        let st = w.global::<InstancesState>();
+        if st.get_create_busy() {
+            return;
+        }
+        st.set_release_index(index);
+        st.set_create_error("".into());
+        st.set_release_options(Default::default());
+        st.set_beta_releases(false);
+        st.set_alpha_releases(false);
+        SESSION.with_borrow_mut(|s| {
+            s.alternatives = None;
+            if let Some(plan) = &s.plan {
+                st.set_release_project(plan.project_id(index as usize).unwrap_or_default().into());
+                st.set_release_info(plan.dependency_description(index as usize).into());
+            }
+        });
+    });
+    let weak = ui.as_weak();
+    let dir = data.clone();
+    actions.on_find_releases(move || {
+        let Some(w) = weak.upgrade() else { return };
+        let st = w.global::<InstancesState>();
+        if st.get_create_busy() {
+            return;
+        }
+        st.set_release_options(Default::default());
+        SESSION.with_borrow_mut(|s| s.alternatives = None);
+        run(
+            &w,
+            dir.clone(),
+            Request::Find(
+                st.get_release_index() as usize,
+                st.get_release_project().to_string(),
+                st.get_beta_releases(),
+                st.get_alpha_releases(),
+            ),
+        );
+    });
+    let weak = ui.as_weak();
+    let dir = data.clone();
+    actions.on_choose_release(move |index| {
+        let Some(w) = weak.upgrade() else { return };
+        let Some(list) = SESSION.with_borrow(|s| s.alternatives.clone()) else {
+            return;
+        };
+        run(&w, dir.clone(), Request::Choose(list, index as usize));
+    });
+    let weak = ui.as_weak();
+    actions.on_select_category(move |kind, include| {
+        let Some(w) = weak.upgrade() else { return };
+        SESSION.with_borrow_mut(|s| {
+            if let Some(plan) = s.plan.as_mut().and_then(Arc::get_mut) {
+                plan.select_group(&kind, include);
                 refresh(&w, plan);
             }
         });

@@ -1,9 +1,10 @@
-import { ListView } from "std-widgets.slint";
+import { ComboBox, ListView } from "std-widgets.slint";
 import { Theme, I18n } from "../globals.slint";
 import { ModalShell, ObsidianButton } from "../components.slint";
 import { InstancesState, InstancesActions } from "instances.slint";
 
 export component TransferReview inherits ModalShell {
+    property <bool> choosing: InstancesState.release-index >= 0;
     dialog-width: 760px;
     dialog-height: 546px;
     backdrop-clicked => { if (!InstancesState.create-busy) { InstancesActions.transfer-back(); } }
@@ -31,7 +32,7 @@ export component TransferReview inherits ModalShell {
             font-size: 13px;
             wrap: word-wrap;
         }
-        if InstancesState.transfer-ready : HorizontalLayout {
+        if InstancesState.transfer-ready && !root.choosing : HorizontalLayout {
             spacing: 12px;
             Text {
                 text: InstancesState.transfer-platform;
@@ -46,7 +47,7 @@ export component TransferReview inherits ModalShell {
                 font-size: 13px;
             }
         }
-        if InstancesState.transfer-ready : HorizontalLayout {
+        if InstancesState.transfer-ready && !root.choosing : HorizontalLayout {
             spacing: 6px;
             height: 32px;
             for title[i] in [
@@ -89,6 +90,96 @@ export component TransferReview inherits ModalShell {
                 }
             }
         }
+        if !root.choosing && !InstancesState.transfer-history && InstancesState.transfer-ready && !InstancesState.create-busy : HorizontalLayout {
+            spacing: 8px;
+            category := ComboBox {
+                width: 190px;
+                model: [I18n.localize("Усі файли","Все файлы","All files"), "mods", "resourcepacks", "shaderpacks", "saves"];
+            }
+            for include in [true, false] : ObsidianButton {
+                keyboard: true;
+                height: 30px;
+                text: include ? I18n.localize("Вибрати","Выбрать","Select") : I18n.localize("Виключити","Исключить","Exclude");
+                clicked => { InstancesActions.select-category(category.current-index == 0 ? "" : category.current-value, include); }
+            }
+        }
+        if root.choosing && !InstancesState.create-busy : VerticalLayout {
+            vertical-stretch: 1;
+            spacing: 8px;
+            TextInput {
+                read-only: true;
+                height: 30px;
+                text: InstancesState.release-info;
+                color: Theme.text-muted;
+                font-size: 13px;
+            }
+            Text {
+                text: "Modrinth · mr:ID     /     CurseForge · cf:ID";
+                color: Theme.text-primary;
+                font-size: 13px;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Rectangle {
+                    horizontal-stretch: 1;
+                    background: Theme.bg-deep;
+                    border-width: 1px;
+                    border-radius: Theme.button-radius;
+                    border-color: project.has-focus ? Theme.accent-focus : Theme.panel-border;
+                    project := TextInput {
+                        x: 10px;
+                        width: parent.width - 20px;
+                        text <=> InstancesState.release-project;
+                        color: Theme.text-primary;
+                        vertical-alignment: center;
+                        edited => { InstancesState.release-options = []; }
+                        accepted => { InstancesActions.find-releases(); }
+                    }
+                }
+                ObsidianButton {
+                    setting: true;
+                    width: 76px;
+                    text: "Beta";
+                    active: InstancesState.beta-releases;
+                    clicked => { InstancesState.beta-releases = !InstancesState.beta-releases; InstancesState.release-options = []; }
+                }
+                ObsidianButton {
+                    setting: true;
+                    width: 76px;
+                    text: "Alpha";
+                    active: InstancesState.alpha-releases;
+                    clicked => { InstancesState.alpha-releases = !InstancesState.alpha-releases; InstancesState.release-options = []; }
+                }
+                ObsidianButton {
+                    primary: true;
+                    keyboard: true;
+                    width: 130px;
+                    text: I18n.localize("Знайти","Найти","Search");
+                    clicked => { InstancesActions.find-releases(); }
+                }
+            }
+            ListView {
+                vertical-stretch: 1;
+                for option[i] in InstancesState.release-options : HorizontalLayout {
+                    spacing: 8px;
+                    height: 44px;
+                    TextInput {
+                        read-only: true;
+                        text: option;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                        color: Theme.text-primary;
+                        font-size: 12px;
+                    }
+                    ObsidianButton {
+                        width: 100px;
+                        keyboard: true;
+                        text: I18n.localize("Вибрати","Выбрать","Select");
+                        clicked => { InstancesActions.choose-release(i); }
+                    }
+                }
+            }
+        }
         if InstancesState.create-busy : Text {
             text: InstancesState.transfer-installing
                 ? I18n.localize("Перевіряємо файли копії…", "Проверяем файлы копии…", "Verifying files…")
@@ -98,7 +189,7 @@ export component TransferReview inherits ModalShell {
             horizontal-alignment: center;
             vertical-alignment: center;
         }
-        if !InstancesState.create-busy && InstancesState.transfer-rows.length > 0 : ListView {
+        if !root.choosing && !InstancesState.create-busy && InstancesState.transfer-rows.length > 0 : ListView {
             vertical-stretch: 1;
             for row in InstancesState.transfer-rows : Rectangle {
                 height: 56px;
@@ -124,6 +215,14 @@ export component TransferReview inherits ModalShell {
                             overflow: elide;
                         }
                     }
+                    if row.index < InstancesState.original-count && !row.dependency && !InstancesState.transfer-history : ObsidianButton {
+                        width: 90px;
+                        height: 30px;
+                        keyboard: true;
+                        font-size: 12px;
+                        text: I18n.localize("Випуски","Выпуски","Releases");
+                        clicked => { InstancesActions.inspect-releases(row.index); }
+                    }
                     if !row.dependency && !InstancesState.transfer-history : ObsidianButton {
                         width: 104px;
                         height: 30px;
@@ -136,7 +235,7 @@ export component TransferReview inherits ModalShell {
                 Rectangle { y: parent.height - 1px; height: 1px; background: Theme.panel-border; }
             }
         }
-        if !InstancesState.create-busy && InstancesState.transfer-rows.length == 0 : Text {
+        if !root.choosing && !InstancesState.create-busy && InstancesState.transfer-rows.length == 0 : Text {
             vertical-stretch: 1;
             color: Theme.text-muted;
             horizontal-alignment: center;
@@ -154,10 +253,10 @@ export component TransferReview inherits ModalShell {
             spacing: 8px;
             if !InstancesState.create-busy : ObsidianButton {
                 keyboard: true;
-                text: InstancesState.transfer-history ? I18n.localize("Закрити", "Закрыть", "Close") : I18n.localize("До версій", "К версиям", "Back to versions");
-                clicked => { InstancesActions.transfer-back(); }
+                text: root.choosing ? I18n.localize("Назад","Назад","Back") : InstancesState.transfer-history ? I18n.localize("Закрити", "Закрыть", "Close") : I18n.localize("До версій", "К версиям", "Back to versions");
+                clicked => { if (root.choosing) { InstancesActions.inspect-releases(-1); } else { InstancesActions.transfer-back(); } }
             }
-            if InstancesState.transfer-ready && !InstancesState.create-busy : ObsidianButton {
+            if !root.choosing && InstancesState.transfer-ready && !InstancesState.create-busy : ObsidianButton {
                 keyboard: true;
                 text: I18n.localize("Звіт", "Отчёт", "Report") + " TXT / JSON";
                 clicked => { InstancesActions.transfer-export(); }
@@ -168,7 +267,7 @@ export component TransferReview inherits ModalShell {
                 text: I18n.cancel;
                 clicked => { InstancesActions.transfer-cancel(); }
             }
-            if InstancesState.transfer-ready && !InstancesState.create-busy : ObsidianButton {
+            if !root.choosing && InstancesState.transfer-ready && !InstancesState.create-busy : ObsidianButton {
                 keyboard: true;
                 primary: true;
                 width: 226px;

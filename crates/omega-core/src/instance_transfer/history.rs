@@ -155,6 +155,7 @@ impl Plan {
             target: self.target.clone(),
             folder: self.folder.clone(),
             platform: self.platform.clone(),
+            overrides: self.overrides.clone(),
             fingerprints: self.fingerprints.clone(),
             snapshot: self.snapshot.clone(),
             rows,

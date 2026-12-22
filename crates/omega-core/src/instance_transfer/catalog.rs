@@ -117,6 +117,30 @@ fn has(items: &Value, value: &str) -> bool {
         .any(|s| s.eq_ignore_ascii_case(value))
 }
 
+fn portable_filename(name: &str) -> bool {
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_uppercase();
+    !stem.is_empty()
+        && name.len() <= 240
+        && !name.contains(['<', '>', '"', '|', '?', '*'])
+        && !matches!(
+            stem.as_str(),
+            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+        )
+        && !["COM", "LPT"].iter().any(|prefix| {
+            stem.strip_prefix(prefix).is_some_and(|v| {
+                matches!(
+                    v,
+                    "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                )
+            })
+        })
+}
+
 fn checked_release(r: Release, kind: &str) -> Lookup<Release> {
     let name = r.filename.to_lowercase();
     let cf = r.project.starts_with("cf:");
@@ -135,6 +159,7 @@ fn checked_release(r: Release, kind: &str) -> Lookup<Release> {
         || r.size > 2 * 1024 * 1024 * 1024
         || !valid_id(&r.id)
         || validate::validate_world_name(&name).is_err()
+        || !portable_filename(&name)
         || name.trim() != name
         || name.contains(':')
         || name.chars().any(char::is_control)
@@ -149,8 +174,19 @@ fn checked_release(r: Release, kind: &str) -> Lookup<Release> {
 }
 
 fn modrinth(v: &Value, project: &str, kind: &str, t: &InstanceTemplate) -> Lookup<Release> {
+    modrinth_channel(v, project, kind, t, false)
+}
+
+fn modrinth_channel(
+    v: &Value,
+    project: &str,
+    kind: &str,
+    t: &InstanceTemplate,
+    preview: bool,
+) -> Lookup<Release> {
+    let channel = v["version_type"].as_str().unwrap_or("");
     if v["project_id"] != project
-        || v["version_type"] != "release"
+        || !(channel == "release" || (preview && matches!(channel, "beta" | "alpha")))
         || v["status"] != "listed"
         || !array(&v["game_versions"]).iter().any(|g| g == &t.version)
     {
@@ -171,6 +207,13 @@ fn modrinth(v: &Value, project: &str, kind: &str, t: &InstanceTemplate) -> Looku
         .ok_or(Reason::Restricted)?;
     let mut r = Release {
         project: format!("mr:{project}"),
+        channel: channel.into(),
+        version_number: v["version_number"].as_str().unwrap_or_default().into(),
+        loaders: array(&v["loaders"])
+            .iter()
+            .filter_map(Value::as_str)
+            .map(String::from)
+            .collect(),
         id: v["id"].as_str().unwrap_or_default().into(),
         filename: file["filename"].as_str().unwrap_or_default().into(),
         size: file["size"].as_u64().unwrap_or_default(),
@@ -212,8 +255,23 @@ fn cf_hash(f: &Value) -> &str {
 }
 
 fn curseforge(f: &Value, project: &str, kind: &str, t: &InstanceTemplate) -> Lookup<Release> {
+    curseforge_channel(f, project, kind, t, false)
+}
+
+fn curseforge_channel(
+    f: &Value,
+    project: &str,
+    kind: &str,
+    t: &InstanceTemplate,
+    preview: bool,
+) -> Lookup<Release> {
+    let channel = match f["releaseType"].as_u64() {
+        Some(1) => "release",
+        Some(2) if preview => "beta",
+        Some(3) if preview => "alpha",
+        _ => return Err(Reason::NoVersion),
+    };
     if f["modId"].as_u64().map(|id| id.to_string()).as_deref() != Some(project)
-        || f["releaseType"] != 1
         || !array(&f["gameVersions"]).iter().any(|g| g == &t.version)
     {
         return Err(Reason::NoVersion);
@@ -226,6 +284,13 @@ fn curseforge(f: &Value, project: &str, kind: &str, t: &InstanceTemplate) -> Loo
     }
     let mut r = Release {
         project: format!("cf:{project}"),
+        channel: channel.into(),
+        version_number: f["displayName"].as_str().unwrap_or_default().into(),
+        loaders: array(&f["gameVersions"])
+            .iter()
+            .filter_map(Value::as_str)
+            .map(String::from)
+            .collect(),
         id: f["id"].as_u64().ok_or(Reason::Restricted)?.to_string(),
         filename: f["fileName"].as_str().unwrap_or_default().into(),
         size: f["fileLength"].as_u64().unwrap_or_default(),
@@ -290,11 +355,30 @@ async fn candidates(
     source: Option<&Source>,
     stop: &AtomicBool,
 ) -> Lookup<Release> {
+    available(c, key, kind, t, source, stop, false)
+        .await?
+        .into_iter()
+        .next()
+        .ok_or(Reason::NoVersion)
+}
+
+pub(super) async fn available(
+    c: &Client,
+    key: &str,
+    kind: &str,
+    t: &InstanceTemplate,
+    source: Option<&Source>,
+    stop: &AtomicBool,
+    preview: bool,
+) -> Lookup<Vec<Release>> {
     let (provider, id) = key.split_once(':').ok_or(Reason::Unknown)?;
-    if !valid_id(id) {
+    if !valid_id(id)
+        || !matches!(provider, "mr" | "cf")
+        || (provider == "cf" && !id.bytes().all(|b| b.is_ascii_digit()))
+    {
         return Err(Reason::Unknown);
     }
-    let mut best = None;
+    let mut matches = Vec::new();
     let mut reason = Reason::NoVersion;
     let mut offset = 0;
     loop {
@@ -323,21 +407,27 @@ async fn candidates(
             .ok_or(Reason::Network)?;
         for f in list {
             let (candidate, date) = if provider == "mr" {
-                (modrinth(f, id, kind, t), &f["date_published"])
+                (
+                    modrinth_channel(f, id, kind, t, preview),
+                    &f["date_published"],
+                )
             } else {
-                (curseforge(f, id, kind, t), &f["fileDate"])
+                (curseforge_channel(f, id, kind, t, preview), &f["fileDate"])
             };
             match candidate {
                 Ok(r) => {
                     let rank = (
                         source.is_some_and(|s| s.matches(&r)),
+                        match r.channel.as_str() {
+                            "release" => 2,
+                            "beta" => 1,
+                            _ => 0,
+                        },
                         date.as_str()
                             .and_then(|d| chrono::DateTime::parse_from_rfc3339(d).ok()),
                         r.id.clone(),
                     );
-                    if best.as_ref().is_none_or(|(k, _)| &rank > k) {
-                        best = Some((rank, r));
-                    }
+                    matches.push((rank, r));
                 }
                 Err(e) if e != Reason::NoVersion => reason = e,
                 _ => (),
@@ -357,7 +447,11 @@ async fn candidates(
             return Err(Reason::Network);
         }
     }
-    best.map(|(_, r)| r).ok_or(reason)
+    if matches.is_empty() {
+        return Err(reason);
+    }
+    matches.sort_by(|a, b| b.0.cmp(&a.0));
+    Ok(matches.into_iter().map(|(_, r)| r).collect())
 }
 
 async fn recorded_project(c: &Client, s: &Source, stop: &AtomicBool) -> Lookup<String> {
@@ -572,7 +666,65 @@ pub(super) async fn search(
         }
         projects.insert(key, release);
     }
+    honor_pins(c, &mut projects, t, stop, &BTreeSet::new()).await?;
     Ok((ids, projects))
+}
+
+// Only change an unpinned, not-yet-installed library when every consumer agrees.
+pub(super) async fn honor_pins(
+    c: &Client,
+    projects: &mut Projects,
+    target: &InstanceTemplate,
+    stop: &AtomicBool,
+    fixed: &BTreeSet<String>,
+) -> Result<()> {
+    let mut seen = BTreeSet::new();
+    let max_count = projects.len() + 512;
+    for _ in 0..32 {
+        let mut todo = BTreeMap::<String, BTreeSet<String>>::new();
+        for file in projects.values().filter_map(|r| r.as_ref().ok()) {
+            for (key, pin) in &file.required {
+                let ids = todo.entry(key.clone()).or_default();
+                if let Some(pin) = pin {
+                    ids.insert(pin.clone());
+                }
+            }
+        }
+        let mut changed = false;
+        for (id, pins) in todo {
+            check(stop)?;
+            if pins.len() > 1 || fixed.contains(&id) {
+                continue;
+            }
+            let pin = pins.into_iter().next();
+            if let Some(existing) = projects.get(&id) {
+                if pin.is_none()
+                    || existing
+                        .as_ref()
+                        .is_ok_and(|r| r.url.is_empty() || Some(&r.id) == pin.as_ref())
+                {
+                    continue;
+                }
+            }
+            if !seen.insert((id.clone(), pin.clone())) {
+                continue;
+            }
+            if projects.len() >= max_count {
+                return Err("Dependency limit exceeded".into());
+            }
+            let result = if let Some(version) = pin {
+                exact_release(c, &id, &version, "mods", target).await
+            } else {
+                candidates(c, &id, "mods", target, None, stop).await
+            };
+            projects.insert(id, result);
+            changed = true;
+        }
+        if !changed {
+            break;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -601,6 +753,21 @@ mod tests {
             Reason::NoVersion
         );
         assert!(modrinth(&mr, "a", "mods", &target("1.20")).is_ok());
+        for channel in ["alpha", "beta"] {
+            mr["version_type"] = json!(channel);
+            assert!(modrinth(&mr, "a", "mods", &target("1.20")).is_err());
+            assert_eq!(
+                modrinth_channel(&mr, "a", "mods", &target("1.20"), true)
+                    .unwrap()
+                    .channel,
+                channel
+            );
+        }
+        mr["version_type"] = json!("release");
+        for name in ["con.jar", "NUL.extra.jar", "LPT1.jar", "bad?.jar"] {
+            mr["files"][0]["filename"] = json!(name);
+            assert!(modrinth(&mr, "a", "mods", &target("1.20")).is_err());
+        }
         mr["files"][0]["filename"] = json!("../outside.jar");
         assert!(modrinth(&mr, "a", "mods", &target("1.20")).is_err());
         let mut cf = json!({"id":2,"modId":1,"releaseType":1,"gameVersions":["1.20","NeoForge"],

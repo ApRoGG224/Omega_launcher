@@ -15,9 +15,13 @@ async fn download(
     r: &Release,
     output: &mut fs::File,
     stop: &AtomicBool,
+    tag_path: &Path,
+    mut etag: Option<HeaderValue>,
 ) -> Result<()> {
-    let mut etag: Option<HeaderValue> = None;
-    let mut offset = 0;
+    let mut offset = output.stream_position().map_err(err)?;
+    if offset == r.size {
+        return Ok(());
+    }
     let mut delay = 0;
     for attempt in 0..4 {
         if delay > 60 {
@@ -53,6 +57,11 @@ async fn download(
                         tag.as_bytes().starts_with(b"\"") && tag.as_bytes().ends_with(b"\"")
                     })
                     .cloned();
+                if let Some(tag) = etag.as_ref().filter(|v| v.as_bytes().len() <= 1024) {
+                    fs::write(tag_path, tag.as_bytes()).map_err(err)?;
+                } else {
+                    let _ = fs::remove_file(tag_path);
+                }
             }
             206 if offset > 0 => {
                 let range = format!("bytes {offset}-{}/{}", r.size - 1, r.size);
@@ -110,10 +119,28 @@ pub(super) async fn write_release(
     path: &Path,
     stop: &AtomicBool,
 ) -> Result<()> {
-    let mut output = tempfile::Builder::new()
-        .suffix(".part")
-        .tempfile_in(path.parent().ok_or("Invalid destination")?)
+    write_with_prefix(c, r, source, path, stop, None).await
+}
+
+pub(super) async fn write_with_prefix(
+    c: &reqwest::Client,
+    r: &Release,
+    source: Option<&Path>,
+    path: &Path,
+    stop: &AtomicBool,
+    prefix: Option<recovery::Prefix>,
+) -> Result<()> {
+    let (partial_path, tag_path) = recovery::checkpoint(path, r);
+    let file = fs::File::options()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&partial_path)
         .map_err(err)?;
+    let mut output = tempfile::NamedTempFile::from_parts(
+        file,
+        tempfile::TempPath::try_from_path(partial_path).map_err(err)?,
+    );
     if let Some(path) = source {
         let mut file = fs::File::open(path).map_err(err)?;
         let mut buf = vec![0; 65536];
@@ -126,13 +153,46 @@ pub(super) async fn write_release(
             output.write_all(&buf[..n]).map_err(err)?;
         }
     } else {
-        download(c, r, output.as_file_mut(), stop).await?;
-        if !verified(output.path(), r, stop)? {
-            check(stop)?;
-            download(c, r, output.as_file_mut(), stop).await?;
+        let tag = if let Some(saved) = prefix {
+            let mut input = fs::File::open(saved.path).map_err(err)?.take(r.size);
+            let mut buf = vec![0; 65536];
+            loop {
+                check(stop)?;
+                let n = input.read(&mut buf).map_err(err)?;
+                if n == 0 {
+                    break;
+                }
+                output.write_all(&buf[..n]).map_err(err)?;
+            }
+            fs::write(&tag_path, saved.tag.as_bytes()).map_err(err)?;
+            Some(saved.tag)
         } else {
-            return finish_release(output, path, r, stop);
+            None
+        };
+        for attempt in 0..2 {
+            let initial = if attempt == 0 {
+                tag.clone()
+            } else {
+                rewind(output.as_file_mut())?;
+                None
+            };
+            if let Err(error) = download(c, r, output.as_file_mut(), stop, &tag_path, initial).await
+            {
+                if !stop.load(Ordering::Acquire)
+                    && tag_path.is_file()
+                    && !error.starts_with("Download changed")
+                {
+                    output.as_file().sync_all().map_err(err)?;
+                    output.keep().map_err(err)?;
+                }
+                return Err(error);
+            }
+            if verified(output.path(), r, stop)? {
+                let _ = fs::remove_file(&tag_path);
+                return finish_release(output, path, r, stop);
+            }
         }
+        return Err(format!("Checksum mismatch · {}", r.filename));
     }
     if !verified(output.path(), r, stop)? {
         return Err(format!("Checksum mismatch · {}", r.filename));
@@ -307,7 +367,12 @@ impl Plan {
             let source = pending
                 .source(row, stop)?
                 .or_else(|| row.reuse.then(|| src.join(&row.path)));
-            jobs.push((r, source, dest));
+            let prefix = if source.is_none() {
+                pending.prefix(row)
+            } else {
+                None
+            };
+            jobs.push((r, source, dest, prefix));
             records.push(db::DbModRecord {
                 instance_id: id.clone(),
                 mod_id: r.project.split_once(':').unwrap().1.into(),
@@ -315,14 +380,27 @@ impl Plan {
                 filename: r.filename.clone(),
             });
         }
-        stream::iter(jobs)
-            .map(|(r, source, dest)| {
-                let client = &client;
-                async move { write_release(client, r, source.as_deref(), &dest, stop).await }
-            })
-            .buffer_unordered(3)
-            .try_collect::<Vec<_>>()
-            .await?;
+        let result =
+            stream::iter(jobs)
+                .map(|(r, source, dest, prefix)| {
+                    let client = &client;
+                    async move {
+                        write_with_prefix(client, r, source.as_deref(), &dest, stop, prefix).await
+                    }
+                })
+                .buffer_unordered(3)
+                .try_collect::<Vec<_>>()
+                .await;
+        if let Err(error) = result {
+            if !stop.load(Ordering::Acquire)
+                && ["Network", "HTTP", "Retry in"]
+                    .iter()
+                    .any(|e| error.starts_with(e))
+            {
+                let _ = temp.keep();
+            }
+            return Err(error);
+        }
         for world in self.worlds.iter().filter(|world| world.selected) {
             worlds::archive(&src, temp.path(), world, stop)?;
         }

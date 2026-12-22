@@ -58,7 +58,18 @@ export struct TransferRow {
 }
 
 export global InstancesState {
+    in-out property <int> release-index: -1;
+    in-out property <string> release-project;
+    in-out property <string> release-info;
+    in-out property <bool> beta-releases;
+    in-out property <bool> alpha-releases;
+    in-out property <[string]> release-options;
+    in-out property <int> original-count;
     in-out property <string> transfer-source;
+    in-out property <string> pending-transfer;
+    in-out property <string> resuming-transfer;
+    in-out property <bool> discarding-transfer;
+    in-out property <bool> checking-draft;
     in-out property <string> transfer-name;
     in-out property <string> transfer-from;
     in-out property <bool> transfer-review;
@@ -199,8 +210,13 @@ export global InstancesActions {
 
     callback open-transfer(string);
     callback transfer-history();
+    callback pending-action(bool);
     callback transfer-back();
     callback transfer-toggle(int);
+    callback inspect-releases(int);
+    callback find-releases();
+    callback choose-release(int);
+    callback select-category(string, bool);
     callback transfer-refresh();
     callback transfer-confirm();
     callback transfer-export();
@@ -253,6 +269,38 @@ export component InstancesScreenView inherits Rectangle {
     VerticalLayout {
         spacing: 14px;
         padding: 4px;
+
+        if InstancesState.pending-transfer != "" : HorizontalLayout {
+            spacing: 10px;
+            Text {
+                text: I18n.localize("Незавершене перенесення", "Незавершённый перенос", "Unfinished transfer") + " · " + InstancesState.pending-transfer;
+                color: Theme.text-primary;
+                font-size: 13px;
+                overflow: elide;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            ObsidianButton {
+                keyboard: true;
+                width: 130px;
+                primary: true;
+                enabled: !InstancesState.checking-draft;
+                text: I18n.localize("Продовжити", "Продолжить", "Resume");
+                clicked => { InstancesState.discarding-transfer = false; InstancesActions.pending-action(false); }
+            }
+            ObsidianButton {
+                keyboard: true;
+                width: 170px;
+                enabled: !InstancesState.checking-draft;
+                danger: true;
+                text: InstancesState.discarding-transfer ? I18n.localize("Підтвердити", "Подтвердить", "Confirm")
+                    : I18n.localize("Видалити чернетку", "Удалить черновик", "Delete draft");
+                clicked => {
+                    if (InstancesState.discarding-transfer) { InstancesActions.pending-action(true); }
+                    InstancesState.discarding-transfer = !InstancesState.discarding-transfer;
+                }
+            }
+        }
 
         // Search and instance actions
         HorizontalLayout {
