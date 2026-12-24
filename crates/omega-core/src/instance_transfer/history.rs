@@ -209,7 +209,7 @@ impl Plan {
             validate::validate_world_name(name)?;
             additions.push((stage, root.join("minecraft").join(path), file));
         }
-        fabric::validate(&self.target, mods, stop)?;
+        manifests::validate(&self.target, &self.platform, mods, stop)?;
         if scan(data, id, stop)? != before {
             return Err("Files changed".into());
         }

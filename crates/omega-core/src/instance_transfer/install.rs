@@ -313,16 +313,19 @@ impl Plan {
         Ok(())
     }
 
-    pub fn can_preview_fabric(&self) -> bool {
+    pub fn can_preview_jars(&self) -> bool {
         matches!(self.mode, Mode::New)
-            && self.target.loader == "Fabric"
+            && matches!(
+                self.target.loader.as_str(),
+                "Fabric" | "Quilt" | "Forge" | "NeoForge"
+            )
             && self
                 .rows
                 .iter()
                 .any(|row| row.enabled_mod_destination().is_some())
     }
 
-    pub fn fabric_preview_ready(&self) -> bool {
+    pub fn jar_preview_ready(&self) -> bool {
         self.choices.preview.is_some()
     }
 
@@ -343,9 +346,9 @@ impl Plan {
                 .any(|r| matches!(r.required.get(&current.project), Some(Some(_))))
     }
 
-    pub async fn preview_fabric(&self, data: &Path, stop: &AtomicBool) -> Result<Self> {
-        if !self.can_preview_fabric() {
-            return Err("No enabled Fabric files".into());
+    pub async fn preview_jars(&self, data: &Path, stop: &AtomicBool) -> Result<Self> {
+        if !self.can_preview_jars() {
+            return Err("No enabled mods".into());
         }
         if scan(data, &self.source_id, stop)? != self.snapshot {
             return Err("Source changed. Check again.".into());
@@ -368,115 +371,30 @@ impl Plan {
             .buffered(3)
             .try_collect::<Vec<_>>()
             .await?;
-        let mut reviewed = self.clone();
-        if let Some(issue) = fabric::conflict(paths.iter().cloned(), stop)? {
-            let Some(path) = issue.path.as_ref() else {
-                return Err(issue.message);
-            };
-            let current = self
-                .rows
-                .iter()
-                .find_map(|row| {
-                    (temp.path().join(row.enabled_mod_destination()?) == *path)
-                        .then_some(row.release.as_ref()?)
-                })
-                .ok_or_else(|| issue.message.clone())?;
-            if !self.can_replace_library(current) {
-                return Err(issue.message);
-            }
-            let options = catalog::available(
-                &client,
-                &current.project,
-                "mods",
-                &self.target,
-                None,
-                stop,
-                false,
-            )
-            .await
-            .map_err(|reason| format!("{} · {reason:?}", issue.message))?;
-            reviewed = self
-                .try_library(&client, current, options, issue, temp.path(), stop)
-                .await?;
-        }
-        let replacement = self.rows.iter().zip(&reviewed.rows).find_map(|(old, new)| {
-            let before = old.release.as_ref()?;
-            let after = new.release.as_ref()?;
-            (before.id != after.id).then(|| format!("{} → {}", before.filename, after.filename))
-        });
+        let mut search = LibrarySearch {
+            client: &client,
+            root: temp.path(),
+            stop,
+            remaining: 32,
+            options: Default::default(),
+        };
+        let mut reviewed = search.solve(self, &paths, &mut BTreeSet::new()).await?;
+        let changes = self
+            .rows
+            .iter()
+            .zip(&reviewed.rows)
+            .filter_map(|(old, new)| {
+                let before = old.release.as_ref()?;
+                let after = new.release.as_ref()?;
+                (before.id != after.id).then(|| format!("{} → {}", before.filename, after.filename))
+            })
+            .collect::<Vec<_>>();
+        let replacement = (!changes.is_empty()).then(|| changes.join(" · "));
         reviewed.choices.preview = Some(std::sync::Arc::new(PreviewFiles {
             folder: Some(temp),
             replacement,
         }));
         Ok(reviewed)
-    }
-
-    pub(super) async fn try_library(
-        &self,
-        client: &reqwest::Client,
-        current: &Release,
-        options: Vec<Release>,
-        issue: fabric::Conflict,
-        root: &Path,
-        stop: &AtomicBool,
-    ) -> Result<Self> {
-        let Some(path) = issue.path.as_ref() else {
-            return Err(issue.message);
-        };
-        let paths = self
-            .rows
-            .iter()
-            .filter_map(Row::enabled_mod_destination)
-            .map(|dest| root.join(dest))
-            .collect::<Vec<_>>();
-        let candidates = options.into_iter().filter(|file| {
-            file.project == current.project
-                && file.id != current.id
-                && issue.accepts(&file.version_number)
-                && file.required == current.required
-                && file.conflicts == current.conflicts
-        });
-
-        for file in candidates.take(3) {
-            check(stop)?;
-            let replacement = root.join("mods").join(&file.filename);
-            if replacement != *path && replacement.exists() {
-                continue;
-            }
-            let trial = tempfile::tempdir_in(root).map_err(err)?;
-            let jar = trial.path().join(&file.filename);
-            write_release(client, &file, None, &jar, stop).await?;
-            let proposed = paths.iter().map(|old| {
-                if old == path {
-                    jar.clone()
-                } else {
-                    old.clone()
-                }
-            });
-            if fabric::validate(&self.target, proposed, stop).is_err() {
-                check(stop)?;
-                continue;
-            }
-            let mut reviewed = self.clone();
-            reviewed
-                .choices
-                .projects
-                .insert(file.project.clone(), Ok(file));
-            reviewed.rebuild();
-            if reviewed.rows.len() != self.rows.len()
-                || reviewed
-                    .rows
-                    .iter()
-                    .zip(&self.rows)
-                    .any(|(a, b)| a.reason != b.reason)
-            {
-                return Err(issue.message);
-            }
-            fs::remove_file(path).map_err(err)?;
-            fs::rename(jar, replacement).map_err(err)?;
-            return Ok(reviewed);
-        }
-        Err(issue.message)
     }
 
     pub async fn install(&self, data: &Path, stop: &AtomicBool) -> Result<db::DbInstance> {
@@ -577,8 +495,9 @@ impl Plan {
             }
             return Err(error);
         }
-        fabric::validate(
+        manifests::validate(
             &self.target,
+            &self.platform,
             self.rows
                 .iter()
                 .filter_map(Row::enabled_mod_destination)
@@ -647,5 +566,132 @@ impl Plan {
         let _ = temp.keep();
         pending.complete();
         Ok(instance)
+    }
+}
+
+pub(super) struct LibrarySearch<'a> {
+    pub client: &'a reqwest::Client,
+    pub root: &'a Path,
+    pub stop: &'a AtomicBool,
+    pub remaining: usize,
+    pub options: BTreeMap<String, Vec<Release>>,
+}
+
+impl LibrarySearch<'_> {
+    // Each branch owns its trial JAR until all requirements are satisfied.
+    // Only successful branches move files into the preview directory.
+    pub async fn solve(
+        &mut self,
+        plan: &Plan,
+        paths: &[std::path::PathBuf],
+        changed: &mut BTreeSet<String>,
+    ) -> Result<Plan> {
+        check(self.stop)?;
+        let Some(issue) = manifests::conflict(
+            &plan.target,
+            &plan.platform,
+            paths.iter().cloned(),
+            self.stop,
+        )?
+        else {
+            return Ok(plan.clone());
+        };
+        let Some(path) = issue.path.as_ref() else {
+            return Err(issue.message);
+        };
+        let index = paths
+            .iter()
+            .position(|p| p == path)
+            .ok_or_else(|| issue.message.clone())?;
+        let current = plan
+            .rows
+            .iter()
+            .filter(|row| row.enabled_mod_destination().is_some())
+            .nth(index)
+            .and_then(|row| row.release.as_ref())
+            .ok_or_else(|| issue.message.clone())?;
+        if self.remaining == 0
+            || changed.contains(&current.project)
+            || !plan.can_replace_library(current)
+        {
+            return Err(issue.message);
+        }
+        if !self.options.contains_key(&current.project) {
+            let files = catalog::available(
+                self.client,
+                &current.project,
+                "mods",
+                &plan.target,
+                None,
+                self.stop,
+                false,
+            )
+            .await
+            .map_err(|reason| format!("{} · {reason:?}", issue.message))?;
+            self.options.insert(current.project.clone(), files);
+        }
+        let candidates = self.options[&current.project]
+            .iter()
+            .filter(|file| {
+                file.project == current.project
+                    && file.id != current.id
+                    && issue.accepts(&file.version_number)
+                    && file.required == current.required
+                    && file.conflicts == current.conflicts
+            })
+            .take(3)
+            .cloned()
+            .collect::<Vec<_>>();
+        let mut failure = issue.message;
+        for file in candidates {
+            check(self.stop)?;
+            if self.remaining == 0 {
+                break;
+            }
+            let replacement = self.root.join("mods").join(&file.filename);
+            if replacement != *path && replacement.exists() {
+                continue;
+            }
+            let mut reviewed = plan.clone();
+            reviewed
+                .choices
+                .projects
+                .insert(file.project.clone(), Ok(file.clone()));
+            reviewed.rebuild();
+            if reviewed.rows.len() != plan.rows.len()
+                || reviewed.rows.iter().zip(&plan.rows).any(|(a, b)| {
+                    a.reason != b.reason
+                        || a.release.as_ref().map(|r| &r.project)
+                            != b.release.as_ref().map(|r| &r.project)
+                })
+            {
+                continue;
+            }
+            self.remaining -= 1;
+            let trial = tempfile::tempdir_in(self.root).map_err(err)?;
+            let jar = trial.path().join(&file.filename);
+            if let Err(error) = write_release(self.client, &file, None, &jar, self.stop).await {
+                check(self.stop)?;
+                failure = error;
+                continue;
+            }
+            let mut proposed = paths.to_vec();
+            proposed[index] = jar.clone();
+            changed.insert(current.project.clone());
+            let result = Box::pin(self.solve(&reviewed, &proposed, changed)).await;
+            changed.remove(&current.project);
+            match result {
+                Err(error) => {
+                    check(self.stop)?;
+                    failure = error;
+                }
+                Ok(solution) => {
+                    fs::remove_file(path).map_err(err)?;
+                    fs::rename(jar, replacement).map_err(err)?;
+                    return Ok(solution);
+                }
+            }
+        }
+        Err(failure)
     }
 }

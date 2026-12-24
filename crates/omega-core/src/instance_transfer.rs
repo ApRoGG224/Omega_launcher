@@ -2,7 +2,7 @@
 //! confirmed plan may populate a fresh directory or register a new instance.
 mod catalog;
 mod decisions;
-mod fabric;
+mod manifests;
 mod fingerprint;
 mod history;
 mod install;
@@ -474,7 +474,7 @@ impl Plan {
                 .filter(|r| {
                     !download_only
                         || !(r.reuse
-                            || (self.fabric_preview_ready()
+                            || (self.jar_preview_ready()
                                 && r.enabled_mod_destination().is_some()))
                 })
                 .filter_map(|r| r.release.as_ref())

@@ -497,7 +497,7 @@ mod tests {
                 instances.set_transfer_count(2);
                 instances.set_transfer_total(3);
                 instances.set_transfer_platform("Fabric".into());
-                instances.set_fabric_preview_available(true);
+                instances.set_jar_preview_available(true);
                 instances.set_transfer_size("Скачать 2.6 MB · На диске 2.6 MB".into());
                 let rows = std::rc::Rc::new(slint::VecModel::from(vec![
                     TransferRow { path: "fabric-api 0.170.0 26.4.1".into(), kind: "Mod".into(), description: "Скачать · 1.8 MB".into(), ..Default::default() },

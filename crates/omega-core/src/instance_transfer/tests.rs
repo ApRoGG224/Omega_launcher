@@ -1,7 +1,7 @@
 use super::*;
 use std::io::Write;
 
-fn template() -> InstanceTemplate {
+pub(super) fn template() -> InstanceTemplate {
     InstanceTemplate {
         schema: 1,
         name: "Выживание · 26.4".into(),
@@ -235,7 +235,7 @@ async fn rejects_fabric_dependency_ranges_before_registering_the_copy() {
         plan.overrides
             .insert(0, (coords.project.clone(), coords.id.clone()));
         plan.rebuild();
-        let preview = plan.preview_fabric(dir.path(), &stop).await;
+        let preview = plan.preview_jars(dir.path(), &stop).await;
         assert_eq!(
             db::load_instances(&db::init_db(dir.path()).unwrap())
                 .unwrap()
@@ -244,10 +244,10 @@ async fn rejects_fabric_dependency_ranges_before_registering_the_copy() {
         );
         if expected {
             plan = preview.unwrap();
-            assert!(plan.fabric_preview_ready());
+            assert!(plan.jar_preview_ready());
             let mut edited = plan.clone();
             edited.toggle(0);
-            assert!(!edited.fabric_preview_ready());
+            assert!(!edited.jar_preview_ready());
         } else {
             assert!(preview.unwrap_err().contains(">=3 <4"));
             plan.overrides.clear();
@@ -643,54 +643,90 @@ async fn check_library_replacement(plan: &Plan, mods: &Path, stop: &AtomicBool) 
     for name in ["map.jar", "coords.jar"] {
         fs::copy(mods.join(name), folder.join(name)).unwrap();
     }
-    let issue = fabric::conflict([folder.join("map.jar"), folder.join("coords.jar")], stop)
+    fn archive(manifest: serde_json::Value) -> Vec<u8> {
+        let mut jar = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        jar.start_file("fabric.mod.json", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        serde_json::to_writer(&mut jar, &manifest).unwrap();
+        jar.finish().unwrap().into_inner()
+    }
+    let mut plan = plan.clone();
+    let mut zoom = release("zoom", "");
+    zoom.url = "https://cdn.modrinth.com/zoom.jar".into();
+    plan.snapshot.push(Source {
+        path: "mods/zoom.jar".into(),
+        ..plan.snapshot[0].clone()
+    });
+    plan.choices.ids.push(Ok(zoom.project.clone()));
+    plan.choices.projects.insert(zoom.project.clone(), Ok(zoom));
+    plan.rebuild();
+    fs::write(
+        folder.join("map.jar"),
+        archive(serde_json::json!({
+            "schemaVersion":1,"id":"map","version":"1.0","depends":{"coords":">=3 <4","zoom":">=3"}
+        })),
+    )
+    .unwrap();
+    fs::write(
+        folder.join("zoom.jar"),
+        archive(serde_json::json!({
+            "schemaVersion":1,"id":"zoom","version":"1.0"
+        })),
+    )
+    .unwrap();
+    let paths = ["coords.jar", "map.jar", "zoom.jar"].map(|name| folder.join(name));
+    let issue = manifests::conflict(&plan.target, &plan.platform, paths.iter().cloned(), stop)
         .unwrap()
         .unwrap();
     assert!(!issue.accepts("4.0"));
-    let current = plan.rows[0].release.as_ref().unwrap();
-    let mut candidate = current.clone();
-    candidate.id = "v3".into();
-    candidate.version_number = "3.2".into();
-    candidate.filename = "coords-3.jar".into();
-    let mut jar = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    jar.start_file("fabric.mod.json", zip::write::SimpleFileOptions::default())
-        .unwrap();
-    jar.write_all(br#"{"schemaVersion":1,"id":"coords","version":"3.2"}"#)
-        .unwrap();
-    let bytes = jar.finish().unwrap().into_inner();
-    candidate.hash = hex::encode(Sha512::digest(&bytes));
-    candidate.size = bytes.len() as u64;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    candidate.url = format!("http://{}/file", listener.local_addr().unwrap());
+    let mut options = BTreeMap::new();
+    let mut responses = Vec::new();
+    for (index, id) in [(0, "coords"), (2, "zoom")] {
+        let mut candidate = plan.rows[index].release.clone().unwrap();
+        candidate.id = "v3".into();
+        candidate.version_number = "3.2".into();
+        candidate.filename = format!("{id}-3.jar");
+        let bytes = archive(serde_json::json!({"schemaVersion":1,"id":id,"version":"3.2"}));
+        candidate.hash = hex::encode(Sha512::digest(&bytes));
+        candidate.size = bytes.len() as u64;
+        candidate.url = format!("http://{}/{id}", listener.local_addr().unwrap());
+        responses.push(bytes);
+        options.insert(candidate.project.clone(), vec![candidate]);
+    }
     let worker = std::thread::spawn(move || {
-        let (mut socket, _) = listener.accept().unwrap();
-        for line in std::io::BufReader::new(&socket).lines() {
-            if line.unwrap().is_empty() {
-                break;
+        for bytes in responses {
+            let (mut socket, _) = listener.accept().unwrap();
+            for line in std::io::BufReader::new(&socket).lines() {
+                if line.unwrap().is_empty() {
+                    break;
+                }
             }
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+                bytes.len()
+            )
+            .unwrap();
+            socket.write_all(&bytes).unwrap();
         }
-        write!(
-            socket,
-            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
-            bytes.len()
-        )
-        .unwrap();
-        socket.write_all(&bytes).unwrap();
     });
-    let updated = plan
-        .try_library(
-            &reqwest::Client::new(),
-            current,
-            vec![candidate],
-            issue,
-            temp.path(),
-            stop,
-        )
+    let mut search = install::LibrarySearch {
+        client: &reqwest::Client::new(),
+        root: temp.path(),
+        stop,
+        remaining: 32,
+        options,
+    };
+    let updated = search
+        .solve(&plan, &paths, &mut BTreeSet::new())
         .await
         .unwrap();
     worker.join().unwrap();
-    assert_eq!(updated.rows[0].release.as_ref().unwrap().id, "v3");
-    assert!(folder.join("coords-3.jar").exists());
-    assert!(!folder.join("coords.jar").exists());
+    for (index, id) in [(0, "coords"), (2, "zoom")] {
+        assert_eq!(updated.rows[index].release.as_ref().unwrap().id, "v3");
+        assert!(folder.join(format!("{id}-3.jar")).exists());
+        assert!(!folder.join(format!("{id}.jar")).exists());
+    }
     assert!(mods.join("coords.jar").exists());
 }

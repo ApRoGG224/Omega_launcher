@@ -1,3 +1,4 @@
+mod loaders;
 use super::{check, err, InstanceTemplate, Result};
 use serde::Deserialize;
 use std::{
@@ -9,7 +10,7 @@ use std::{
     sync::atomic::AtomicBool,
 };
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Manifest {
     #[serde(default)]
@@ -24,6 +25,10 @@ struct Manifest {
     depends: BTreeMap<String, Range>,
     #[serde(default)]
     jars: Vec<NestedJar>,
+    #[serde(skip)]
+    optional: BTreeMap<String, Range>,
+    #[serde(default)]
+    breaks: BTreeMap<String, Range>,
 }
 
 #[derive(Deserialize)]
@@ -234,13 +239,14 @@ fn inspect<R: Read + Seek>(
 
 pub(super) fn validate(
     target: &InstanceTemplate,
+    platform: &str,
     paths: impl IntoIterator<Item = PathBuf>,
     stop: &AtomicBool,
 ) -> Result<()> {
-    if target.loader != "Fabric" {
+    if target.loader == "Vanilla" {
         return Ok(());
     }
-    match conflict(paths, stop)? {
+    match conflict(target, platform, paths, stop)? {
         Some(issue) => Err(issue.message),
         None => Ok(()),
     }
@@ -259,6 +265,8 @@ impl Conflict {
 }
 
 pub(super) fn conflict(
+    target: &InstanceTemplate,
+    platform: &str,
     paths: impl IntoIterator<Item = PathBuf>,
     stop: &AtomicBool,
 ) -> Result<Option<Conflict>> {
@@ -269,35 +277,58 @@ pub(super) fn conflict(
     for path in paths {
         check(stop)?;
         let filename = path.file_name().unwrap_or_default().to_string_lossy();
-        let result = File::open(&path).map_err(err).and_then(|reader| {
-            inspect(
-                reader,
-                0,
-                &mut (64 * 1024 * 1024),
-                &mut 0,
-                &mut bundled,
-                stop,
-            )
-        });
-        let Some(manifest) =
-            result.map_err(|error| format!("Fabric manifest · {filename} · {error}"))?
-        else {
-            continue;
-        };
-        origins.insert(manifest.id.clone(), path);
-        add_providers(&mut roots, &manifest);
-        if let Some(previous) = primary.insert(manifest.id.clone(), manifest) {
-            return Err(format!("Duplicate enabled Fabric mod · {}", previous.id));
+        let files = loaders::read(&path, &target.loader, &mut bundled, stop)
+            .map_err(|error| format!("{} manifest · {filename} · {error}", target.loader))?;
+        for manifest in files {
+            origins.insert(manifest.id.clone(), path.clone());
+            add_providers(&mut roots, &manifest);
+            if let Some(previous) = primary.insert(manifest.id.clone(), manifest) {
+                return Err(format!(
+                    "Duplicate enabled {} mod · {}",
+                    target.loader, previous.id
+                ));
+            }
         }
     }
-
+    roots.insert("minecraft".into(), BTreeSet::from([target.version.clone()]));
+    let loader_id = match target.loader.as_str() {
+        "Fabric" => "fabricloader",
+        "Quilt" => "quilt_loader",
+        "Forge" => "forge",
+        "NeoForge" => "neoforge",
+        _ => return Ok(None),
+    };
+    if let Some((loader, java)) = platform.split_once(" · Java ") {
+        if let Some(version) = loader.strip_prefix(&format!("{} ", target.loader)) {
+            roots.insert(loader_id.into(), BTreeSet::from([version.to_owned()]));
+        }
+        roots.insert("java".into(), BTreeSet::from([java.to_owned()]));
+    }
     let mut requirements = BTreeMap::<&str, Vec<(&str, &Range)>>::new();
     for manifest in primary
         .values()
         .filter(|manifest| manifest.schema_version == 1)
     {
-        for (dependency, range) in &manifest.depends {
-            if !matches!(dependency.as_str(), "minecraft" | "java" | "fabricloader") {
+        for (id, range) in &manifest.breaks {
+            if roots
+                .get(id)
+                .is_some_and(|versions| versions.iter().any(|v| range.matches(v)))
+            {
+                return Err(format!(
+                    "{} · {} conflicts with {id}",
+                    target.loader, manifest.id
+                ));
+            }
+        }
+        for (dependency, range) in manifest.depends.iter().chain(
+            manifest
+                .optional
+                .iter()
+                .filter(|(id, _)| roots.contains_key(*id)),
+        ) {
+            let unknown_platform = (dependency == "java" || dependency == loader_id)
+                && !roots.contains_key(dependency);
+            if !unknown_platform && !(target.loader == "Quilt" && dependency == "fabricloader") {
                 requirements
                     .entry(dependency)
                     .or_default()
@@ -334,7 +365,8 @@ pub(super) fn conflict(
             };
             return Ok(Some(Conflict {
                 message: format!(
-                    "Fabric dependency · {dependency} · {required} · available: {found}"
+                    "{} dependency · {dependency} · {required} · available: {found}",
+                    target.loader
                 ),
                 path: origins.remove(dependency),
                 ranges: consumers
@@ -414,8 +446,14 @@ mod tests {
             ram_mb: 1024,
         };
         let stop = AtomicBool::new(false);
-        validate(&target, [host_path.clone()], &stop).unwrap();
-        let error = validate(&target, [host_path, extra_path], &stop).unwrap_err();
+        validate(&target, "Fabric 0.16 · Java 21", [host_path.clone()], &stop).unwrap();
+        let error = validate(
+            &target,
+            "Fabric 0.16 · Java 21",
+            [host_path, extra_path],
+            &stop,
+        )
+        .unwrap_err();
         assert!(error.contains("host requires >=3 <4") && error.contains("extra requires <3.1"));
     }
 }

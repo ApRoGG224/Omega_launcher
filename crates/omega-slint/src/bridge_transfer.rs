@@ -201,7 +201,7 @@ fn refresh(w: &MainWindow, plan: &Plan) {
                 || (plan.mode_is_history() && !st.get_transfer_rechecked())
             {
                 tr(l, "Встановлено", "Установлено", "Installed")
-            } else if plan.fabric_preview_ready() && kind == "mods" && !r.path.ends_with(".disabled") {
+            } else if plan.jar_preview_ready() && kind == "mods" && !r.path.ends_with(".disabled") {
                 tr(l, "Перевірено", "Проверено", "Verified")
             } else if r.reuse {
                 tr(l, "Копія", "Копия", "Copy")
@@ -289,9 +289,9 @@ fn refresh(w: &MainWindow, plan: &Plan) {
         )
         .into(),
     );
-    st.set_fabric_preview_available(plan.can_preview_fabric());
-    st.set_fabric_preview_ready(plan.fabric_preview_ready());
-    st.set_fabric_replacement(plan.preview_replacement().unwrap_or_default().into());
+    st.set_jar_preview_available(plan.can_preview_jars());
+    st.set_jar_preview_ready(plan.jar_preview_ready());
+    st.set_jar_replacement(plan.preview_replacement().unwrap_or_default().into());
     st.set_transfer_platform(plan.platform.clone().into());
     st.set_transfer_rows(ModelRc::new(VecModel::from(rows)));
 }
@@ -343,7 +343,7 @@ enum Request {
     Analyze(String, InstanceTemplate, Option<String>),
     History(String),
     Recheck,
-    PreviewFabric,
+    PreviewJars,
     Install,
 }
 
@@ -407,9 +407,9 @@ fn run(w: &MainWindow, data: PathBuf, request: Request) {
                             .recheck(&dir, &signal)
                             .await
                             .map(Outcome::Ready),
-                        Request::PreviewFabric => previous
+                        Request::PreviewJars => previous
                             .ok_or("Missing plan")?
-                            .preview_fabric(&dir, &signal)
+                            .preview_jars(&dir, &signal)
                             .await
                             .map(Outcome::Ready),
                         Request::Install => previous
@@ -792,10 +792,10 @@ pub fn wire(ui: &MainWindow, data: PathBuf) {
     });
     let weak = ui.as_weak();
     let preview_dir = data.clone();
-    actions.on_preview_fabric(move || {
+    actions.on_preview_jars(move || {
         let Some(w) = weak.upgrade() else { return };
         if !blocked(&w) && w.global::<InstancesState>().get_transfer_ready() {
-            run(&w, preview_dir.clone(), Request::PreviewFabric);
+            run(&w, preview_dir.clone(), Request::PreviewJars);
         }
     });
     let weak = ui.as_weak();
