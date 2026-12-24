@@ -80,6 +80,9 @@ export global InstancesState {
     in-out property <int> transfer-new;
     in-out property <bool> editor-has-history;
     in-out property <bool> transfer-installing;
+    in-out property <bool> fabric-preview-available;
+    in-out property <bool> fabric-preview-ready;
+    in-out property <string> fabric-replacement;
     in-out property <bool> transfer-ready;
     in-out property <string> transfer-platform;
     in-out property <string> transfer-size;
@@ -220,6 +223,7 @@ export global InstancesActions {
     callback choose-release(int);
     callback select-category(string, bool);
     callback transfer-refresh();
+    callback preview-fabric();
     callback transfer-confirm();
     callback transfer-export();
     callback transfer-cancel();

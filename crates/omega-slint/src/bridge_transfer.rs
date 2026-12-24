@@ -201,6 +201,8 @@ fn refresh(w: &MainWindow, plan: &Plan) {
                 || (plan.mode_is_history() && !st.get_transfer_rechecked())
             {
                 tr(l, "Встановлено", "Установлено", "Installed")
+            } else if plan.fabric_preview_ready() && kind == "mods" && !r.path.ends_with(".disabled") {
+                tr(l, "Перевірено", "Проверено", "Verified")
             } else if r.reuse {
                 tr(l, "Копія", "Копия", "Copy")
             } else {
@@ -287,6 +289,9 @@ fn refresh(w: &MainWindow, plan: &Plan) {
         )
         .into(),
     );
+    st.set_fabric_preview_available(plan.can_preview_fabric());
+    st.set_fabric_preview_ready(plan.fabric_preview_ready());
+    st.set_fabric_replacement(plan.preview_replacement().unwrap_or_default().into());
     st.set_transfer_platform(plan.platform.clone().into());
     st.set_transfer_rows(ModelRc::new(VecModel::from(rows)));
 }
@@ -338,6 +343,7 @@ enum Request {
     Analyze(String, InstanceTemplate, Option<String>),
     History(String),
     Recheck,
+    PreviewFabric,
     Install,
 }
 
@@ -399,6 +405,11 @@ fn run(w: &MainWindow, data: PathBuf, request: Request) {
                         Request::Recheck => previous
                             .ok_or("Missing report")?
                             .recheck(&dir, &signal)
+                            .await
+                            .map(Outcome::Ready),
+                        Request::PreviewFabric => previous
+                            .ok_or("Missing plan")?
+                            .preview_fabric(&dir, &signal)
                             .await
                             .map(Outcome::Ready),
                         Request::Install => previous
@@ -707,6 +718,7 @@ pub fn wire(ui: &MainWindow, data: PathBuf) {
         }
         SESSION.with_borrow_mut(|s| {
             if let Some(plan) = s.plan.as_mut().and_then(Arc::get_mut) {
+                w.global::<InstancesState>().set_create_error(Default::default());
                 plan.toggle(index as usize);
                 refresh(&w, plan);
             }
@@ -772,10 +784,19 @@ pub fn wire(ui: &MainWindow, data: PathBuf) {
         let Some(w) = weak.upgrade() else { return };
         SESSION.with_borrow_mut(|s| {
             if let Some(plan) = s.plan.as_mut().and_then(Arc::get_mut) {
+                w.global::<InstancesState>().set_create_error(Default::default());
                 plan.select_group(&kind, include);
                 refresh(&w, plan);
             }
         });
+    });
+    let weak = ui.as_weak();
+    let preview_dir = data.clone();
+    actions.on_preview_fabric(move || {
+        let Some(w) = weak.upgrade() else { return };
+        if !blocked(&w) && w.global::<InstancesState>().get_transfer_ready() {
+            run(&w, preview_dir.clone(), Request::PreviewFabric);
+        }
     });
     let weak = ui.as_weak();
     actions.on_transfer_confirm(move || {

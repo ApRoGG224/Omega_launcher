@@ -328,6 +328,29 @@ export component TransferReview inherits ModalShell {
             vertical-alignment: center;
             text: InstancesState.transfer-ready ? I18n.localize("Немає файлів", "Нет файлов", "No files") : "";
         }
+        if !root.choosing && InstancesState.transfer-ready && InstancesState.fabric-preview-available && !InstancesState.create-busy : HorizontalLayout {
+            height: 32px;
+            spacing: 10px;
+            Text {
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+                color: InstancesState.fabric-preview-ready ? Theme.accent-sky : Theme.text-muted;
+                font-size: 12px;
+                wrap: word-wrap;
+                overflow: elide;
+                text: InstancesState.fabric-replacement != "" ? InstancesState.fabric-replacement
+                    : InstancesState.fabric-preview-ready
+                    ? I18n.localize("Залежності Fabric перевірено", "Зависимости Fabric проверены", "Fabric dependencies checked")
+                    : I18n.localize("Для перевірки Omega завантажить відсутні JAR у тимчасову папку.",
+                        "Для проверки Omega скачает недостающие JAR во временную папку.",
+                        "Omega will download missing JARs to a temporary folder for this check.");
+            }
+            if !InstancesState.fabric-preview-ready : ObsidianButton {
+                keyboard: true;
+                text: I18n.localize("Перевірити Fabric", "Проверить Fabric", "Check Fabric");
+                clicked => { InstancesActions.preview-fabric(); }
+            }
+        }
         if InstancesState.create-error != "" : Text {
             text: InstancesState.create-error;
             wrap: word-wrap;

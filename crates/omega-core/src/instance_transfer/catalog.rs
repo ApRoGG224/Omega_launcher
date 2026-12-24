@@ -996,6 +996,14 @@ mod tests {
                 .unwrap();
             assert_eq!(p.rows[0].reason, None, "{}", p.summary());
             assert!(!p.rows[0].reuse);
+            assert_eq!(p.can_preview_fabric(), suffix == ".jar");
+            let p = if p.can_preview_fabric() {
+                let checked = p.preview_fabric(dir.path(), &stop).await.unwrap();
+                assert_eq!(checked.bytes(true), 0);
+                checked
+            } else {
+                p
+            };
             let dest = p.install(dir.path(), &stop).await.unwrap();
             let path = validate::instance_minecraft_dir(dir.path(), &dest.id)
                 .unwrap()

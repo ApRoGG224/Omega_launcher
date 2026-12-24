@@ -384,6 +384,23 @@ struct Choices {
     ids: Vec<std::result::Result<String, Reason>>,
     projects: Projects,
     excluded: BTreeSet<usize>,
+    preview: Option<std::sync::Arc<PreviewFiles>>,
+}
+
+#[derive(Debug)]
+struct PreviewFiles {
+    folder: Option<tempfile::TempDir>,
+    replacement: Option<String>,
+}
+
+impl Drop for PreviewFiles {
+    fn drop(&mut self) {
+        // The last plan reference can belong to the Slint thread.
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let folder = self.folder.take();
+            runtime.spawn_blocking(move || drop(folder));
+        }
+    }
 }
 
 impl Plan {
@@ -423,6 +440,7 @@ impl Plan {
     }
 
     fn rebuild(&mut self) {
+        self.choices.preview = None;
         let mut projects = self.choices.projects.clone();
         let mut ids = self.choices.ids.clone();
         for &i in &self.choices.excluded {
@@ -453,7 +471,12 @@ impl Plan {
                 .rows
                 .iter()
                 .filter(|r| !self.already_present(r))
-                .filter(|r| !download_only || !r.reuse)
+                .filter(|r| {
+                    !download_only
+                        || !(r.reuse
+                            || (self.fabric_preview_ready()
+                                && r.enabled_mod_destination().is_some()))
+                })
                 .filter_map(|r| r.release.as_ref())
                 .map(|r| r.size)
                 .sum::<u64>()
@@ -481,7 +504,7 @@ impl Plan {
             choices: Choices {
                 ids,
                 projects,
-                excluded: BTreeSet::new(),
+                ..Default::default()
             },
             mode: Mode::New,
             worlds: vec![],

@@ -222,7 +222,37 @@ async fn rejects_fabric_dependency_ranges_before_registering_the_copy() {
                 Ok(project)
             })
             .collect();
-        plan.rows = resolve(&plan.snapshot, &ids, projects);
+        plan.choices.ids = ids;
+        plan.choices.projects = projects;
+        let coords = plan
+            .choices
+            .projects
+            .get_mut("mr:coords")
+            .unwrap()
+            .as_mut()
+            .unwrap();
+        coords.url = "https://cdn.modrinth.com/coords.jar".into();
+        plan.overrides
+            .insert(0, (coords.project.clone(), coords.id.clone()));
+        plan.rebuild();
+        let preview = plan.preview_fabric(dir.path(), &stop).await;
+        assert_eq!(
+            db::load_instances(&db::init_db(dir.path()).unwrap())
+                .unwrap()
+                .len(),
+            1
+        );
+        if expected {
+            plan = preview.unwrap();
+            assert!(plan.fabric_preview_ready());
+            let mut edited = plan.clone();
+            edited.toggle(0);
+            assert!(!edited.fabric_preview_ready());
+        } else {
+            assert!(preview.unwrap_err().contains(">=3 <4"));
+            plan.overrides.clear();
+            check_library_replacement(&plan, &mods, &stop).await;
+        }
         let result = plan.install(dir.path(), &stop).await;
         let conn = db::init_db(dir.path()).unwrap();
         if expected {
@@ -603,4 +633,64 @@ fn abandoning_a_draft_leaves_unrecognized_files_and_other_instances_alone() {
     discard_pending(dir.path(), id).unwrap();
     assert!(pending_transfers(dir.path()).unwrap().is_empty());
     assert_eq!(fs::read(&note).unwrap(), b"abc");
+}
+
+async fn check_library_replacement(plan: &Plan, mods: &Path, stop: &AtomicBool) {
+    use std::io::BufRead;
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path().join("mods");
+    fs::create_dir(&folder).unwrap();
+    for name in ["map.jar", "coords.jar"] {
+        fs::copy(mods.join(name), folder.join(name)).unwrap();
+    }
+    let issue = fabric::conflict([folder.join("map.jar"), folder.join("coords.jar")], stop)
+        .unwrap()
+        .unwrap();
+    assert!(!issue.accepts("4.0"));
+    let current = plan.rows[0].release.as_ref().unwrap();
+    let mut candidate = current.clone();
+    candidate.id = "v3".into();
+    candidate.version_number = "3.2".into();
+    candidate.filename = "coords-3.jar".into();
+    let mut jar = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    jar.start_file("fabric.mod.json", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    jar.write_all(br#"{"schemaVersion":1,"id":"coords","version":"3.2"}"#)
+        .unwrap();
+    let bytes = jar.finish().unwrap().into_inner();
+    candidate.hash = hex::encode(Sha512::digest(&bytes));
+    candidate.size = bytes.len() as u64;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    candidate.url = format!("http://{}/file", listener.local_addr().unwrap());
+    let worker = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        for line in std::io::BufReader::new(&socket).lines() {
+            if line.unwrap().is_empty() {
+                break;
+            }
+        }
+        write!(
+            socket,
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+            bytes.len()
+        )
+        .unwrap();
+        socket.write_all(&bytes).unwrap();
+    });
+    let updated = plan
+        .try_library(
+            &reqwest::Client::new(),
+            current,
+            vec![candidate],
+            issue,
+            temp.path(),
+            stop,
+        )
+        .await
+        .unwrap();
+    worker.join().unwrap();
+    assert_eq!(updated.rows[0].release.as_ref().unwrap().id, "v3");
+    assert!(folder.join("coords-3.jar").exists());
+    assert!(!folder.join("coords.jar").exists());
+    assert!(mods.join("coords.jar").exists());
 }

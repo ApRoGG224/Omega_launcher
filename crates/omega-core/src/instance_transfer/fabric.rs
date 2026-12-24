@@ -31,7 +31,7 @@ struct NestedJar {
     file: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(untagged)]
 enum Range {
     Single(String),
@@ -240,6 +240,29 @@ pub(super) fn validate(
     if target.loader != "Fabric" {
         return Ok(());
     }
+    match conflict(paths, stop)? {
+        Some(issue) => Err(issue.message),
+        None => Ok(()),
+    }
+}
+
+pub(super) struct Conflict {
+    pub message: String,
+    pub path: Option<PathBuf>,
+    ranges: Vec<Range>,
+}
+
+impl Conflict {
+    pub fn accepts(&self, version: &str) -> bool {
+        self.ranges.iter().all(|range| range.matches(version))
+    }
+}
+
+pub(super) fn conflict(
+    paths: impl IntoIterator<Item = PathBuf>,
+    stop: &AtomicBool,
+) -> Result<Option<Conflict>> {
+    let mut origins = BTreeMap::new();
     let mut bundled = Providers::new();
     let mut roots = Providers::new();
     let mut primary = BTreeMap::new();
@@ -261,6 +284,7 @@ pub(super) fn validate(
         else {
             continue;
         };
+        origins.insert(manifest.id.clone(), path);
         add_providers(&mut roots, &manifest);
         if let Some(previous) = primary.insert(manifest.id.clone(), manifest) {
             return Err(format!("Duplicate enabled Fabric mod · {}", previous.id));
@@ -308,12 +332,19 @@ pub(super) fn validate(
             } else {
                 &found
             };
-            return Err(format!(
-                "Fabric dependency · {dependency} · {required} · available: {found}"
-            ));
+            return Ok(Some(Conflict {
+                message: format!(
+                    "Fabric dependency · {dependency} · {required} · available: {found}"
+                ),
+                path: origins.remove(dependency),
+                ranges: consumers
+                    .into_iter()
+                    .map(|(_, range)| range.clone())
+                    .collect(),
+            }));
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 #[cfg(test)]
