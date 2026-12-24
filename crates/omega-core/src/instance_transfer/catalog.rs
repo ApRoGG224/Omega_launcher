@@ -988,18 +988,22 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(hex::encode(Sha512::digest(&bytes)), source.hash);
-        fs::write(mods.join("renamed.jar.disabled"), bytes).unwrap();
-        let p = Plan::analyze(dir.path(), "test".into(), target("1.20.1"), None, &stop)
-            .await
-            .unwrap();
-        assert_eq!(p.rows[0].reason, None, "{}", p.summary());
-        assert!(!p.rows[0].reuse);
-        let dest = p.install(dir.path(), &stop).await.unwrap();
-        let path = validate::instance_minecraft_dir(dir.path(), &dest.id)
-            .unwrap()
-            .join(p.rows[0].destination().unwrap());
-        assert!(path.is_file());
-        assert!(path.to_str().unwrap().ends_with(".jar.disabled"));
-        assert_eq!(scan(dir.path(), "test", &stop).unwrap(), p.snapshot);
+        for suffix in [".jar.disabled", ".jar"] {
+            let renamed = mods.join(format!("renamed{suffix}"));
+            fs::write(&renamed, &bytes).unwrap();
+            let p = Plan::analyze(dir.path(), "test".into(), target("1.20.1"), None, &stop)
+                .await
+                .unwrap();
+            assert_eq!(p.rows[0].reason, None, "{}", p.summary());
+            assert!(!p.rows[0].reuse);
+            let dest = p.install(dir.path(), &stop).await.unwrap();
+            let path = validate::instance_minecraft_dir(dir.path(), &dest.id)
+                .unwrap()
+                .join(p.rows[0].destination().unwrap());
+            assert!(path.is_file());
+            assert!(path.to_str().unwrap().ends_with(suffix));
+            assert_eq!(scan(dir.path(), "test", &stop).unwrap(), p.snapshot);
+            fs::remove_file(renamed).unwrap();
+        }
     }
 }

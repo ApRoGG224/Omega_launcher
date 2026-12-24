@@ -2,6 +2,7 @@
 //! confirmed plan may populate a fresh directory or register a new instance.
 mod catalog;
 mod decisions;
+mod fabric;
 mod fingerprint;
 mod history;
 mod install;
@@ -222,6 +223,11 @@ impl Source {
 }
 
 impl Row {
+    fn enabled_mod_destination(&self) -> Option<String> {
+        self.destination()
+            .filter(|path| path.starts_with("mods/") && !path.ends_with(".disabled"))
+    }
+
     fn destination(&self) -> Option<String> {
         let kind = self.path.split('/').next()?;
         let suffix = if self.path.ends_with(".disabled") {

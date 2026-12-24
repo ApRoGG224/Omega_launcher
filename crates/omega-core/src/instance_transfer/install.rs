@@ -401,6 +401,14 @@ impl Plan {
             }
             return Err(error);
         }
+        fabric::validate(
+            &self.target,
+            self.rows
+                .iter()
+                .filter_map(Row::enabled_mod_destination)
+                .map(|path| game.join(path)),
+            stop,
+        )?;
         for world in self.worlds.iter().filter(|world| world.selected) {
             worlds::archive(&src, temp.path(), world, stop)?;
         }

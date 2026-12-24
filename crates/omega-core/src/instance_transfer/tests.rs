@@ -173,6 +173,85 @@ async fn commits_independent_files_and_report_without_selecting_or_editing_sourc
 }
 
 #[tokio::test]
+async fn rejects_fabric_dependency_ranges_before_registering_the_copy() {
+    let (dir, mut plan) = fixture();
+    let stop = AtomicBool::new(false);
+    let mods = dir.path().join("instances/source/minecraft/mods");
+    fs::remove_file(mods.join("карта.jar.disabled")).unwrap();
+    let jar = |id: &str, manifest: serde_json::Value| {
+        let mut archive =
+            zip::ZipWriter::new(fs::File::create(mods.join(format!("{id}.jar"))).unwrap());
+        archive
+            .start_file("fabric.mod.json", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        serde_json::to_writer(&mut archive, &manifest).unwrap();
+        archive.finish().unwrap();
+    };
+    jar(
+        "map",
+        serde_json::json!({"schemaVersion":1,"id":"map","version":"1.0","depends":{"coords":">=3 <4"}}),
+    );
+    jar(
+        "coords",
+        serde_json::json!({"schemaVersion":1,"id":"coords","version":"2.0"}),
+    );
+    for (attempt, expected) in [(0, false), (1, true)] {
+        if attempt == 1 {
+            jar(
+                "coords",
+                serde_json::json!({"schemaVersion":1,"id":"coords","version":"3.2"}),
+            );
+        }
+        plan.snapshot = scan(dir.path(), "source", &stop).unwrap();
+        let mut projects = Projects::new();
+        let ids: Vec<_> = plan
+            .snapshot
+            .iter()
+            .map(|source| {
+                let id = source
+                    .path
+                    .strip_prefix("mods/")
+                    .unwrap()
+                    .strip_suffix(".jar")
+                    .unwrap();
+                let mut file = release(id, "");
+                file.hash = source.sha512.clone();
+                file.size = source.size;
+                let project = file.project.clone();
+                projects.insert(project.clone(), Ok(file));
+                Ok(project)
+            })
+            .collect();
+        plan.rows = resolve(&plan.snapshot, &ids, projects);
+        let result = plan.install(dir.path(), &stop).await;
+        let conn = db::init_db(dir.path()).unwrap();
+        if expected {
+            assert_eq!(
+                db::list_installed_mods(&conn, &result.unwrap().id)
+                    .unwrap()
+                    .len(),
+                2
+            );
+        } else {
+            let error = result.unwrap_err();
+            assert!(
+                error.contains("map")
+                    && error.contains("coords")
+                    && error.contains(">=3 <4")
+                    && error.contains("2.0"),
+                "{error}"
+            );
+            assert_eq!(db::load_instances(&conn).unwrap().len(), 1);
+            assert_eq!(
+                fs::read_dir(dir.path().join("instances")).unwrap().count(),
+                1
+            );
+        }
+        assert_eq!(scan(dir.path(), "source", &stop).unwrap(), plan.snapshot);
+    }
+}
+
+#[tokio::test]
 async fn rollback_on_cancel_checksum_database_failure_or_stale_source() {
     let (dir, mut plan) = fixture();
     let stop = AtomicBool::new(false);

@@ -186,13 +186,21 @@ impl Plan {
         let temp = tempfile::tempdir_in(&root).map_err(err)?;
         let c = catalog::client()?;
         let mut additions = vec![];
+        let mut mods = vec![];
         for (n, row) in self.rows.iter().enumerate() {
             let Some(file) = &row.release else { continue };
+            let enabled_mod = row.enabled_mod_destination();
             if self.already_present(row) {
+                if let Some(path) = enabled_mod {
+                    mods.push(root.join("minecraft").join(path));
+                }
                 continue;
             }
             let stage = temp.path().join(n.to_string());
             install::write_release(&c, file, None, &stage, stop).await?;
+            if enabled_mod.is_some() {
+                mods.push(stage.clone());
+            }
             let path = row.destination().ok_or("Invalid transfer file")?;
             let (kind, name) = path.split_once('/').ok_or("Invalid path")?;
             if !matches!(kind, "mods" | "resourcepacks" | "shaderpacks") {
@@ -201,6 +209,7 @@ impl Plan {
             validate::validate_world_name(name)?;
             additions.push((stage, root.join("minecraft").join(path), file));
         }
+        fabric::validate(&self.target, mods, stop)?;
         if scan(data, id, stop)? != before {
             return Err("Files changed".into());
         }
