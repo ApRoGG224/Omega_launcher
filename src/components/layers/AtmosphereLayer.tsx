@@ -41,6 +41,7 @@ export const AtmosphereLayer: React.FC<AtmosphereLayerProps> = React.memo(({
   }, [activeIndex]);
 
   useEffect(() => {
+    if (!visible || !isAutoPlay) return;
     const nextIdx = (activeIndex + 1) % MINECRAFT_BACKGROUNDS.length;
     const prevIdx = (activeIndex - 1 + MINECRAFT_BACKGROUNDS.length) % MINECRAFT_BACKGROUNDS.length;
     [MINECRAFT_BACKGROUNDS[nextIdx]?.url, MINECRAFT_BACKGROUNDS[prevIdx]?.url].forEach((url) => {
@@ -49,17 +50,17 @@ export const AtmosphereLayer: React.FC<AtmosphereLayerProps> = React.memo(({
         img.src = url;
       }
     });
-  }, [activeIndex]);
+  }, [activeIndex, visible, isAutoPlay]);
 
   useEffect(() => {
-    if (!isAutoPlay || !onNextBg) return;
+    if (!visible || !isAutoPlay || !onNextBg) return;
 
     const timer = window.setInterval(() => {
       onNextBg();
     }, AUTO_CYCLE_INTERVAL_MS);
 
     return () => window.clearInterval(timer);
-  }, [isAutoPlay, onNextBg]);
+  }, [visible, isAutoPlay, onNextBg]);
 
   const activeBg = MINECRAFT_BACKGROUNDS[activeIndex] || MINECRAFT_BACKGROUNDS[0];
 
@@ -68,6 +69,11 @@ export const AtmosphereLayer: React.FC<AtmosphereLayerProps> = React.memo(({
       className={`layer-atmosphere ${!visible ? "hidden" : ""}`}
       aria-hidden="true"
     >
+      <div className="home-glow-overlay">
+        <div className="home-glow-icon">
+          <img src="/icons/128x128.png" width="48" height="48" alt="" />
+        </div>
+      </div>
       <div className="atmosphere-canvas">
         {prevIndex !== null && MINECRAFT_BACKGROUNDS[prevIndex] && (
           <img

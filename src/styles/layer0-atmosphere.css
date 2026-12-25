@@ -50,3 +50,48 @@
     linear-gradient(0deg, rgba(4, 6, 11, 0.94) 0%, rgba(4, 6, 11, 0.65) 100px, rgba(4, 6, 11, 0.2) 180px, transparent 260px),
     radial-gradient(ellipse at 50% 50%, rgba(6, 9, 15, 0.2) 0%, rgba(4, 6, 10, 0.5) 65%, rgba(2, 3, 6, 0.88) 100%);
 }
+
+.home-glow-overlay {
+  --origin-y: clamp(76px, 11vh, 110px);
+  --icon-size: clamp(32px, 6vh, 48px);
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding-top: var(--origin-y);
+  pointer-events: none;
+}
+
+.home-glow-icon img {
+  width: var(--icon-size);
+  height: var(--icon-size);
+  filter: drop-shadow(0 0 6px #97ccff99) drop-shadow(0 0 20px #665be699);
+}
+
+.home-glow-overlay::after {
+  content: "";
+  position: absolute;
+  inset: calc(var(--origin-y) + var(--icon-size) / 2) 0 0;
+  background: radial-gradient(
+    ellipse 38% 74% at 50% 0%,
+    #f6fcff99,
+    #b6ddff55 32%,
+    #86baff19 68%,
+    transparent
+  );
+  mask-image: conic-gradient(
+    from 120deg at 50% 0%,
+    transparent,
+    black 42deg 78deg,
+    transparent 120deg
+  );
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .atmosphere-bg-img,
+  .layer-atmosphere {
+    transition: none;
+  }
+}
