@@ -211,14 +211,14 @@ export const ImportModal: React.FC<ImportModalProps> = ({
     setError(null);
     lastNativePathRef.current = fullPath;
     const fileName = fullPath.split(/[\\/]/).pop() || "archive.zip";
-    const extMatch = fileName.match(/\.(zip|mrpack)$/i);
+    const extMatch = fileName.match(/\.(zip|mrpack|omega)$/i);
     if (!extMatch) {
       setError(
         lang === "uk"
-          ? "Підходять лише файли .zip та .mrpack"
+          ? "Підходять лише файли .zip, .mrpack та .omega"
           : lang === "ru"
-          ? "Подходят только файлы .zip и .mrpack"
-          : "Only .zip and .mrpack files are supported"
+          ? "Подходят только файлы .zip, .mrpack и .omega"
+          : "Only .zip, .mrpack and .omega files are supported"
       );
       return;
     }
@@ -234,14 +234,14 @@ export const ImportModal: React.FC<ImportModalProps> = ({
 
   const handleSelectFileObj = async (file: File) => {
     setError(null);
-    const extMatch = file.name.match(/\.(zip|mrpack)$/i);
+    const extMatch = file.name.match(/\.(zip|mrpack|omega)$/i);
     if (!extMatch) {
       setError(
         lang === "uk"
-          ? "Підходять лише файли .zip та .mrpack"
+          ? "Підходять лише файли .zip, .mrpack та .omega"
           : lang === "ru"
-          ? "Подходят только файлы .zip и .mrpack"
-          : "Only .zip and .mrpack files are supported"
+          ? "Подходят только файлы .zip, .mrpack и .omega"
+          : "Only .zip, .mrpack and .omega files are supported"
       );
       return;
     }
@@ -277,8 +277,8 @@ export const ImportModal: React.FC<ImportModalProps> = ({
         multiple: false,
         filters: [
           {
-            name: "Minecraft Archive (.zip, .mrpack)",
-            extensions: ["zip", "mrpack"],
+            name: "Minecraft Archive (.zip, .mrpack, .omega)",
+            extensions: ["zip", "mrpack", "omega"],
           },
         ],
       });
@@ -450,7 +450,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
           ? finalSummary.icon
           : assignedIcon;
 
-      const nameWithoutExt = selectedFile.name.replace(/\.(zip|mrpack)$/i, "");
+      const nameWithoutExt = selectedFile.name.replace(/\.(zip|mrpack|omega)$/i, "");
       const newInst: InstanceData = {
         id: instanceId,
         name: finalSummary.name || summary?.name || nameWithoutExt || "Imported Instance",
@@ -498,7 +498,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
   if (!isOpen) return null;
 
   const ext = selectedFile
-    ? selectedFile.name.match(/\.(zip|mrpack)$/i)?.[1]?.toLowerCase() || "zip"
+    ? selectedFile.name.match(/\.(zip|mrpack|omega)$/i)?.[1]?.toLowerCase() || "zip"
     : "zip";
 
   const isBusy = installState === "installing" || isInspecting;
@@ -600,6 +600,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
             <div className="ext">
               <span className="tag">.zip</span>
               <span className="tag">.mrpack</span>
+              <span className="tag">.omega</span>
             </div>
           </div>
         ) : (
@@ -644,7 +645,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
           type="file"
           ref={fileInputRef}
           id="pick"
-          accept=".zip,.mrpack"
+          accept=".zip,.mrpack,.omega"
           style={{ display: "none" }}
           onChange={handleFileChange}
         />

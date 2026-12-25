@@ -1,3 +1,4 @@
+import { catalogProjectId } from "../../services/catalogService";
 import React, { useState, useCallback, useMemo } from "react";
 import { createPortal } from "react-dom";
 import type { CatalogItem, CatalogTab } from "../../services/catalogService";
@@ -98,7 +99,7 @@ export const CartModal: React.FC<CartModalProps> = ({
           ? "resourcepack"
           : "mod";
 
-      const modId = item.catalogItem.slug || item.catalogItem.id;
+      const modId = catalogProjectId(item.catalogItem);
 
       onPushLog?.(
         `[DOWNLOADER] Установка "${item.catalogItem.title}" (${pType}) в версию "${selectedInstance.name}"...`,

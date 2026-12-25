@@ -1872,15 +1872,6 @@ export const InstanceEditorModal: React.FC<InstanceEditorModalProps> = ({
               className="inst-ctx-item"
               onClick={() => {
                 setContextMenu(null);
-                alert(`${tr(lang, "Перевірка оновлень для", "Проверка обновлений для", "Checking updates for")} ${contextMenu.item.name}... ${tr(lang, "Всі моди актуальні!", "Все моды актуальны!", "All mods are up to date!")}`);
-              }}
-            >
-              <span>{tr(lang, "Перевірити оновлення", "Проверить обновления", "Check for updates")}</span>
-            </div>
-            <div
-              className="inst-ctx-item"
-              onClick={() => {
-                setContextMenu(null);
                 if (onOpenCatalog) {
                   onClose();
                   onOpenCatalog();

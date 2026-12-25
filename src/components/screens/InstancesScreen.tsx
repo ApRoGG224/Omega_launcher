@@ -1,3 +1,4 @@
+import { InstanceMaintenance } from "./InstanceMaintenance";
 import React, { useState, useEffect, useMemo } from "react";
 import { createPortal } from "react-dom";
 import { IsometricCube } from "../icons/IsometricCube";
@@ -473,7 +474,7 @@ export const InstancesScreen: React.FC<InstancesScreenProps> = ({
             type="button"
             className="sb-btn"
             onClick={() => setIsImporting(true)}
-            title={lang === "uk" ? "Імпортувати версію з архіву (.zip, .mrpack)" : lang === "ru" ? "Импортировать версию из архива (.zip, .mrpack)" : "Import version from archive (.zip, .mrpack)"}
+            title={lang === "uk" ? "Імпортувати версію з архіву (.zip, .mrpack, .omega)" : lang === "ru" ? "Импортировать версию из архива (.zip, .mrpack, .omega)" : "Import version from archive (.zip, .mrpack, .omega)"}
           >
             {lang === "uk" ? "Імпорт" : lang === "ru" ? "Импорт" : "Import"}
           </button>
@@ -813,6 +814,7 @@ export const InstancesScreen: React.FC<InstancesScreenProps> = ({
                         </button>
                       )}
                     </div>
+                    {inst.loader !== "Rust" && <InstanceMaintenance instance={inst} />}
                   </div>
                 );
               })}

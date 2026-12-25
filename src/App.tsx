@@ -1,3 +1,4 @@
+import { catalogProjectId, installCatalogPack, type CatalogItem } from "./services/catalogService";
 import { loadLocalTheme, safeThemeMode } from "./utils/themeRecovery";
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { AtmosphereLayer } from "./components/layers/AtmosphereLayer";
@@ -913,54 +914,51 @@ export const App: React.FC = () => {
   }, [selectedInstance]);
 
   const handleInstallMod = useCallback(
-    async (modName: string) => {
+    async (item: CatalogItem) => {
       if (!selectedInstance) {
-        showToast(`Сначала выберите или создайте версию для установки мода "${modName}"`);
-        return;
+        showToast("Сначала выберите сборку для установки");
+        return false;
       }
-      pushLog(`[MODS] Установка мода "${modName}" в версию "${selectedInstance.name}"...`, "INFO");
       try {
         await ipc.downloadMod({
-          modId: modName.toLowerCase().replace(/\s+/g, "-"),
+          modId: catalogProjectId(item),
           mcVersion: selectedInstance.mcVersion,
           loader: selectedInstance.loader.toLowerCase(),
           instanceId: selectedInstance.id,
-          projectType: "mod",
+          projectType: item.projectType === "shaders" ? "shader" : item.projectType === "tex" ? "resourcepack" : "mod",
         });
-        const count = await ipc.countInstalledMods(selectedInstance.id);
-        setInstances((prev) =>
+        const count = await ipc.countInstalledMods(selectedInstance.id).catch(() => null);
+        if (count !== null) setInstances((prev) =>
           prev.map((i) => (i.id === selectedInstance.id ? { ...i, modCount: count } : i))
         );
-        pushLog(`[MODS] Мод "${modName}" успешно установлен!`, "INFO");
-        showToast(`Мод "${modName}" успешно установлен в версию "${selectedInstance.name}"!`);
-      } catch (err: any) {
-        pushLog(`[MODS] Ошибка загрузки мода "${modName}": ${err?.message || err}`, "ERROR");
+        showToast(item.title + " · " + selectedInstance.name);
+        return true;
+      } catch (error) {
+        pushLog("[MODS] " + item.title + " · " + String(error), "ERROR");
+        showToast(String(error));
+        return false;
       }
     },
-    [selectedInstance, pushLog]
+    [selectedInstance, pushLog, showToast]
   );
 
-  const handleInstallModpack = (pack: {
-    title: string;
-    author?: string;
-    desc?: string;
-    loaders?: string[];
-  }) => {
-    const primaryLoader = (pack.loaders?.[0] as InstanceData["loader"]) || "Fabric";
-    const newInst: InstanceData = {
-      id: "inst_pack_" + Date.now(),
-      name: pack.title,
-      mcVersion: "1.20.1",
-      loader: primaryLoader,
-      playTimeMinutes: 0,
-      modCount: Math.floor(Math.random() * 80) + 70,
-      isReady: true,
-      folderId: "folder_modpacks",
-      icon: "diamond_sword",
-    };
-    setInstances((prev) => [newInst, ...prev]);
-    setSelectedInstanceId(newInst.id);
-    showToast(`Сборка "${pack.title}" успешно скачана из каталога и добавлена в ваши версии!`);
+  const handleInstallModpack = async (pack: CatalogItem) => {
+    const id = "inst_pack_" + crypto.randomUUID();
+    try {
+      const installed = await installCatalogPack(pack, id);
+      const newInst: InstanceData = {
+        ...installed, id, name: pack.title, playTimeMinutes: 0, isReady: true,
+        folderId: "folder_modpacks", icon: "diamond_sword",
+      };
+      setInstances((prev) => [newInst, ...prev]);
+      setSelectedInstanceId(id);
+      showToast(pack.title + " · " + installed.mcVersion + " · " + installed.loader);
+      return true;
+    } catch (error) {
+      pushLog("[PACK] " + pack.title + " · " + String(error), "ERROR");
+      showToast(String(error));
+      return false;
+    }
   };
 
   const handleUpdateInstance = (updated: InstanceData) => {

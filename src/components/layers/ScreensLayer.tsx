@@ -1,3 +1,4 @@
+import type { CatalogItem } from "../../services/catalogService";
 import React, { useEffect } from "react";
 import { StoreScreen } from "../screens/StoreScreen";
 import { InstancesScreen } from "../screens/InstancesScreen";
@@ -52,8 +53,8 @@ interface ScreensLayerProps {
   onNextBg: () => void;
   onPrevBg: () => void;
   onToggleBgAutoPlay: () => void;
-  onInstallMod: (modName: string) => void;
-  onInstallModpack?: (modpack: { title: string; author?: string; desc?: string; loaders?: string[] }) => void;
+  onInstallMod: (item: CatalogItem) => Promise<boolean>;
+  onInstallModpack?: (item: CatalogItem) => Promise<boolean>;
   onPushLog?: (message: string, level?: "INFO" | "WARN" | "ERROR") => void;
   onRefreshInstance?: () => void;
   topBarLayout?: import("../../constants/launcherLayout").TopBarItemId[];

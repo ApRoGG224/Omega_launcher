@@ -554,6 +554,12 @@ pub async fn launch_minecraft(
     resolution: Option<String>,
 ) -> Result<String, String> {
     let data_dir = app_data_dir(&app);
+    if version.to_ascii_lowercase().ends_with("-rust") || instance_id == "inst_rust_beta" {
+        let home = dirs::home_dir().ok_or("Missing home directory")?;
+        let game = crate::validate::instance_minecraft_dir(&data_dir, &instance_id)?;
+        let command = crate::runtime::beta_command(&home, &game, &username, &server)?;
+        return spawn_instance(app, command, &data_dir, &instance_id, None);
+    }
     let vanilla_version: String = version
         .split('-')
         .next()
@@ -948,30 +954,11 @@ pub async fn launch_minecraft(
         command.arg(format!("-Dfabric.addMods={}", crown_jar.to_string_lossy()));
     }
 
-    if let Some(user_args) = &custom_jvm_args {
-        let trimmed_user = user_args.trim();
-        if !trimmed_user.is_empty() {
-            emit_line(&app, &format!("[launcher/INFO] Using custom JVM arguments: {}", trimmed_user));
-            for arg in trimmed_user.split_whitespace() {
-                let trimmed = arg.trim();
-                if !trimmed.is_empty() {
-                    command.arg(trimmed);
-                }
-            }
-        }
+    if let Some(args) = custom_jvm_args {
+        command.args(crate::runtime::jvm_options(&args)?);
     }
-
-    if let Some(ref inst_args) = inst_cfg.as_ref().and_then(|c| c.custom_jvm_args.as_ref()) {
-        let trimmed_inst = inst_args.trim();
-        if !trimmed_inst.is_empty() {
-            emit_line(&app, &format!("[launcher/INFO] Using instance JVM arguments: {}", trimmed_inst));
-            for arg in trimmed_inst.split_whitespace() {
-                let trimmed = arg.trim();
-                if !trimmed.is_empty() {
-                    command.arg(trimmed);
-                }
-            }
-        }
+    if let Some(args) = inst_cfg.as_ref().and_then(|c| c.custom_jvm_args.as_deref()) {
+        command.args(crate::runtime::jvm_options(args)?);
     }
 
     let resolved_jvm: Vec<String> = config.jvm_args.iter().map(|a| arg_replace(a, &config)).collect();
@@ -1063,6 +1050,17 @@ pub async fn launch_minecraft(
     emit_line(&app, &format!("[launcher/INFO] Allocated RAM: {} GB", ram_g));
     emit_line(&app, "[launcher/INFO] =========================================");
 
+    let post_exit_cmd = inst_cfg.as_ref().and_then(|c| c.post_exit_command.clone());
+    spawn_instance(app, command, &data_dir, &instance_id, post_exit_cmd)
+}
+
+fn spawn_instance(
+    app: AppHandle,
+    mut command: std::process::Command,
+    data_dir: &std::path::Path,
+    instance_id: &str,
+    post_exit_cmd: Option<String>,
+) -> Result<String, String> {
     let mut child = command
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -1071,7 +1069,11 @@ pub async fn launch_minecraft(
 
     let pid = child.id();
     let pid_file = data_dir.join(format!("mc_{}.pid", crate::validate::sanitize_id(&instance_id)));
-    std::fs::write(&pid_file, pid.to_string()).map_err(|e| e.to_string())?;
+    if let Err(error) = std::fs::write(&pid_file, pid.to_string()) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(error.to_string());
+    }
     emit_line(&app, &format!("[launcher/INFO] Minecraft process spawned with PID: {pid}"));
 
     let stdout = child.stdout.take().expect("stdout piped");
@@ -1080,7 +1082,6 @@ pub async fn launch_minecraft(
     let app2 = app.clone();
     let app3 = app.clone();
     let pid_file_exit = pid_file.clone();
-    let post_exit_cmd = inst_cfg.as_ref().and_then(|c| c.post_exit_command.clone());
 
     let stdout_handle = std::thread::spawn(move || {
         let reader = BufReader::new(stdout);

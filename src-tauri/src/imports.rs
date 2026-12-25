@@ -135,6 +135,41 @@ fn extract_zip_entry(zip_path: &Path, wanted: &str, dest: &Path) -> Result<bool,
     Ok(false)
 }
 
+pub(crate) fn archive_target(root: &Path, relative: &str) -> Result<std::path::PathBuf, String> {
+    if relative.split('/').any(|part| {
+        matches!(part, "" | "." | "..") || part.contains(['\\', ':', '\0'])
+    }) {
+        return Err("Invalid archive path".into());
+    }
+    let mut target = root.to_owned();
+    for part in relative.split('/') {
+        target.push(part);
+        if target.is_symlink() {
+            return Err("Archive target is a symbolic link".into());
+        }
+    }
+    Ok(target)
+}
+
+pub(crate) fn pack_loader(deps: &Value) -> String {
+    for (key, name) in [
+        ("neoforge", "NeoForge"),
+        ("forge", "Forge"),
+        ("quilt-loader", "Quilt"),
+        ("quilt", "Quilt"),
+        ("fabric-loader", "Fabric"),
+        ("fabric", "Fabric"),
+    ] {
+        if deps.get(key).is_some() {
+            return name.into();
+        }
+    }
+    match deps.get("loader").and_then(Value::as_str) {
+        Some(name @ ("Vanilla" | "Forge" | "NeoForge" | "Quilt" | "Fabric")) => name.into(),
+        _ => "Fabric".into(),
+    }
+}
+
 fn extract_roots(zip_path: &Path, dest: &Path, roots: &[&str]) -> Result<usize, String> {
     let file = std::fs::File::open(zip_path).map_err(|e| e.to_string())?;
     let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
@@ -154,7 +189,7 @@ fn extract_roots(zip_path: &Path, dest: &Path, roots: &[&str]) -> Result<usize, 
             }
         }
         let Some(rel) = rel else { continue };
-        let out = dest.join(&rel);
+        let out = archive_target(dest, &rel)?;
         if !out.starts_with(dest) {
             continue;
         }
@@ -184,7 +219,7 @@ fn extract_minecraft_files(zip_path: &Path, dest: &Path) -> Result<usize, String
             let lower = name.to_lowercase();
             let matches_root = valid_folders.iter().any(|&f| lower.starts_with(f));
             if matches_root {
-                let out = dest.join(&name);
+                let out = archive_target(dest, &name)?;
                 if !out.starts_with(dest) { continue; }
                 if let Some(parent) = out.parent() {
                     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -198,7 +233,7 @@ fn extract_minecraft_files(zip_path: &Path, dest: &Path) -> Result<usize, String
     Ok(count)
 }
 
-fn count_mods_in_instance(instance_dir: &Path) -> usize {
+pub(crate) fn count_mods_in_instance(instance_dir: &Path) -> usize {
     let mods_dir = instance_dir.join("mods");
     if !mods_dir.is_dir() {
         return 0;
@@ -216,7 +251,7 @@ fn count_mods_in_instance(instance_dir: &Path) -> usize {
         .unwrap_or(0)
 }
 
-fn loader_from_parts(parts: &[Value]) -> String {
+pub(crate) fn loader_from_parts(parts: &[Value]) -> String {
     for p in parts {
         let id = p.get("id").and_then(|v| v.as_str()).unwrap_or("").to_lowercase();
         if id.starts_with("fabric") {
@@ -297,15 +332,7 @@ pub fn inspect_archive_internal(zip_path: &Path) -> Result<ImportSummary, String
                 if let Some(v) = deps.get("minecraft").and_then(|v| v.as_str()) {
                     mc_version = v.to_string();
                 }
-                if deps.get("neoforge").is_some() {
-                    loader = "NeoForge".to_string();
-                } else if deps.get("forge").is_some() {
-                    loader = "Forge".to_string();
-                } else if deps.get("quilt").is_some() {
-                    loader = "Quilt".to_string();
-                } else if deps.get("fabric-loader").is_some() || deps.get("fabric").is_some() {
-                    loader = "Fabric".to_string();
-                }
+                loader = pack_loader(deps);
             }
             let files_count = index.get("files").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
             return Ok(ImportSummary {
@@ -833,15 +860,7 @@ pub async fn import_mrpack(
         if let Some(v) = deps.get("minecraft").and_then(|v| v.as_str()) {
             mc_version = v.to_string();
         }
-        if deps.get("neoforge").is_some() {
-            loader = "NeoForge".to_string();
-        } else if deps.get("forge").is_some() {
-            loader = "Forge".to_string();
-        } else if deps.get("quilt").is_some() {
-            loader = "Quilt".to_string();
-        } else if deps.get("fabric-loader").is_some() || deps.get("fabric").is_some() {
-            loader = "Fabric".to_string();
-        }
+        loader = pack_loader(deps);
     }
     let name = index
         .get("name")
@@ -866,7 +885,7 @@ pub async fn import_mrpack(
         let Some(url) = file.get("downloads").and_then(|d| d.as_array()).and_then(|a| a.first()).and_then(|v| v.as_str()) else {
             continue;
         };
-        let dest = instance_dir.join(path);
+        let dest = archive_target(&instance_dir, path)?;
         if !dest.starts_with(&instance_dir) {
             continue;
         }
@@ -922,22 +941,30 @@ fn add_folder_to_zip<T: std::io::Write + std::io::Seek>(
     dir: &Path,
     prefix: &str,
 ) -> Result<(), String> {
+    if dir.is_symlink() {
+        return Err("Cannot export a symbolic link".into());
+    }
     for entry in std::fs::read_dir(dir).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
         let path = entry.path();
+        if prefix == "overrides/mods" && entry.file_name() == ".omega-backups" {
+            continue;
+        }
         let rel = path
             .file_name()
             .and_then(|n| n.to_str())
             .ok_or("invalid file name")?;
         let zip_name = format!("{prefix}/{rel}");
-        let meta = entry.metadata().map_err(|e| e.to_string())?;
+        let meta = entry.file_type().map_err(|e| e.to_string())?;
         if meta.is_dir() {
             add_folder_to_zip(zip, &path, &zip_name)?;
         } else if meta.is_file() {
-            let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
-            zip.start_file(zip_name, zip::write::SimpleFileOptions::default())
+            let mut source = std::fs::File::open(&path).map_err(|e| e.to_string())?;
+            zip.start_file(zip_name, zip::write::SimpleFileOptions::default().large_file(true))
                 .map_err(|e| e.to_string())?;
-            zip.write_all(&bytes).map_err(|e| e.to_string())?;
+            std::io::copy(&mut source, zip).map_err(|e| e.to_string())?;
+        } else {
+            return Err(format!("Unsupported archive entry: {zip_name}"));
         }
     }
     Ok(())
@@ -1017,9 +1044,13 @@ pub async fn export_omega(
         .chars()
         .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
         .collect();
-    let omega_path = export_dir.join(format!("{safe_name}.omega"));
-
-    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let export_dir = export_dir.canonicalize().map_err(|e| e.to_string())?;
+    let source = instance_dir.canonicalize().map_err(|e| e.to_string())?;
+    if export_dir.starts_with(&source) {
+        return Err("Choose a directory outside the instance".into());
+    }
+    let mut temp = tempfile::NamedTempFile::new_in(&export_dir).map_err(|e| e.to_string())?;
+    let mut zip = zip::ZipWriter::new(temp.as_file_mut());
     let metadata = serde_json::json!({
         "formatVersion": 1,
         "name": instance_name,
@@ -1052,8 +1083,8 @@ pub async fn export_omega(
         }
     }
 
-    let cursor = zip.finish().map_err(|e| e.to_string())?;
-    std::fs::write(&omega_path, cursor.into_inner()).map_err(|e| e.to_string())?;
+    zip.finish().map_err(|e| e.to_string())?;
+    let omega_path = save_archive(temp, &export_dir, &safe_name)?;
     emit_line(
         &app,
         &format!("[SUCCESS] Сборка экспортирована: {}", omega_path.display()),
@@ -1229,5 +1260,38 @@ mod tests {
             assert_eq!(res.mod_count, 60);
             assert!(res.icon.is_some());
         }
+    }
+}
+
+fn save_archive(mut temp: tempfile::NamedTempFile, dir: &Path, name: &str) -> Result<std::path::PathBuf, String> {
+    for n in 1..=1000 {
+        let suffix = if n == 1 { String::new() } else { format!(" ({n})") };
+        let path = dir.join(format!("{name}{suffix}.omega"));
+        match temp.persist_noclobber(&path) {
+            Ok(_) => return Ok(path),
+            Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => temp = e.file,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Err("Too many copies of this archive".into())
+}
+
+#[cfg(test)]
+mod omega_export_tests {
+    use super::*;
+
+    #[test]
+    fn preserves_loader_and_previous_archive() {
+        for name in ["Vanilla", "Quilt", "NeoForge", "Forge", "Fabric"] {
+            assert_eq!(pack_loader(&serde_json::json!({"loader": name})), name);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("Ліс.omega");
+        std::fs::write(&first, b"original").unwrap();
+        let temp = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+        let second = save_archive(temp, dir.path(), "Ліс").unwrap();
+        assert_eq!(second, dir.path().join("Ліс (2).omega"));
+        assert_eq!(std::fs::read(first).unwrap(), b"original");
+        assert!(archive_target(dir.path(), "mods/../settings").is_err());
     }
 }

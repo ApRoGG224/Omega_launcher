@@ -18,8 +18,8 @@ import "../../styles/cart-modal.css";
 
 interface ModrinthScreenProps {
   onBack?: () => void;
-  onInstallMod: (modName: string) => void;
-  onInstallModpack?: (modpack: CatalogItem) => void;
+  onInstallMod: (item: CatalogItem) => Promise<boolean>;
+  onInstallModpack?: (modpack: CatalogItem) => Promise<boolean>;
   selectedInstance?: InstanceData | null;
   onPushLog?: (message: string, level?: "INFO" | "WARN" | "ERROR") => void;
   onRefreshInstance?: () => void;
@@ -85,6 +85,7 @@ function renderFallbackIcon(type: CatalogItem["iconFallback"]) {
 
 interface CatalogCardProps {
   item: CatalogItem;
+  isPending: boolean;
   isDone: boolean;
   isInCart: boolean;
   isInstalled: boolean;
@@ -98,6 +99,7 @@ interface CatalogCardProps {
 const CatalogCard = React.memo<CatalogCardProps>(
   ({
     item,
+    isPending,
     isDone,
     isInCart,
     isInstalled,
@@ -251,7 +253,7 @@ const CatalogCard = React.memo<CatalogCardProps>(
               type="button"
               className={buttonClass}
               onClick={handleButtonClick}
-              disabled={isInstalled}
+              disabled={isPending || isInstalled || isDone}
               title={
                 isInstalled
                   ? "Уже установлено в выбранную сборку"
@@ -260,7 +262,7 @@ const CatalogCard = React.memo<CatalogCardProps>(
                   : undefined
               }
             >
-              {buttonLabel}
+              {isPending ? "…" : buttonLabel}
             </button>
           </div>
         </div>
@@ -644,19 +646,24 @@ export const ModrinthScreen: React.FC<ModrinthScreenProps> = ({
     });
   }, []);
 
+  const running = useRef(new Set<string>());
+  const [pending, setPending] = useState<Set<string>>(() => new Set());
   const handleInstall = useCallback(
-    (item: CatalogItem, itemKey: string) => {
-      setDone((prev) => {
-        if (prev[itemKey]) return prev;
-        return { ...prev, [itemKey]: true };
-      });
-      if (activeTab === "modpacks" && onInstallModpack) {
-        onInstallModpack(item);
-      } else {
-        onInstallMod(item.title);
+    async (item: CatalogItem, itemKey: string) => {
+      const install = item.projectType === "modpacks" ? onInstallModpack : onInstallMod;
+      if (!install || running.current.has(itemKey)) return;
+      running.current.add(itemKey);
+      setPending(new Set(running.current));
+      try {
+        if (await install(item)) {
+          setDone((prev) => ({ ...prev, [itemKey]: true }));
+        }
+      } finally {
+        running.current.delete(itemKey);
+        setPending(new Set(running.current));
       }
     },
-    [activeTab, onInstallMod, onInstallModpack]
+    [onInstallMod, onInstallModpack]
   );
 
   return (
@@ -830,6 +837,7 @@ export const ModrinthScreen: React.FC<ModrinthScreenProps> = ({
                 <CatalogCard
                   key={itemKey}
                   item={item}
+                  isPending={pending.has(itemKey)}
                   isDone={!!done[itemKey]}
                   isInCart={isInCart}
                   isInstalled={isInstalled}

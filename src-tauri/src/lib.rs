@@ -8,6 +8,8 @@ mod auth;
 mod cache;
 mod db;
 mod download;
+mod runtime;
+mod catalog_install;
 mod imports;
 mod installer;
 mod java;
@@ -550,6 +552,8 @@ pub fn run() {
             open_url,
             translate_text,
             imports::install_modpack,
+            catalog_install::search_curseforge,
+            catalog_install::install_catalog_pack,
             imports::export_modpack,
             imports::export_omega,
             imports::import_prism,

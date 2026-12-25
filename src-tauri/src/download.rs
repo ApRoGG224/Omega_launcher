@@ -7,6 +7,8 @@ use crate::util::{app_data_dir, download_file, emit_line, get_json};
 
 #[derive(serde::Deserialize)]
 struct ModrinthVersion {
+    #[serde(default)]
+    version_type: String,
     id: String,
     game_versions: Vec<String>,
     loaders: Vec<String>,
@@ -16,6 +18,8 @@ struct ModrinthVersion {
 
 #[derive(serde::Deserialize, Clone)]
 struct ModrinthFile {
+    #[serde(default)]
+    hashes: std::collections::HashMap<String, String>,
     url: String,
     filename: String,
     primary: Option<bool>,
@@ -23,6 +27,7 @@ struct ModrinthFile {
 
 #[derive(serde::Deserialize, Clone)]
 struct ModrinthDependency {
+    version_id: Option<String>,
     dependency_type: Option<String>,
     project_id: Option<String>,
 }
@@ -195,6 +200,57 @@ fn read_instance_for_update(db: &crate::db::Db, instance_id: &str) -> Result<(St
     Ok((mc_version, loader, records))
 }
 
+fn constraints(version: &ModrinthVersion) -> std::collections::BTreeSet<(&str, Option<&str>, Option<&str>)> {
+    version.dependencies.iter().filter_map(|dep| {
+        let kind = dep.dependency_type.as_deref()?;
+        matches!(kind, "required" | "incompatible")
+            .then_some((kind, dep.project_id.as_deref(), dep.version_id.as_deref()))
+    }).collect()
+}
+
+fn mod_path(dir: &Path, name: &str) -> Option<std::path::PathBuf> {
+    if name.contains(['/', '\\', ':', '\0']) || !name.to_ascii_lowercase().ends_with(".jar") {
+        return None;
+    }
+    Some(dir.join(name))
+}
+
+fn matches_download(path: &Path, file: &ModrinthFile) -> bool {
+    use sha2::{Digest, Sha512};
+    let Some(expected) = file.hashes.get("sha512") else { return false };
+    let Ok(mut input) = std::fs::File::open(path) else { return false };
+    let mut sha = Sha512::new();
+    std::io::copy(&mut input, &mut sha).is_ok() && hex::encode(sha.finalize()) == *expected
+}
+
+fn replace_mod(
+    old: &Path,
+    new: &Path,
+    staged: tempfile::NamedTempFile,
+    record: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let folder = old.parent().ok_or("Missing mods directory")?;
+    let backups = folder.join(".omega-backups");
+    if backups.is_symlink() {
+        return Err("Unsafe backup folder".into());
+    }
+    std::fs::create_dir_all(&backups).map_err(|e| e.to_string())?;
+    let backup = tempfile::tempdir_in(backups).map_err(|e| e.to_string())?;
+    let saved = backup.path().join(old.file_name().ok_or("Missing mod name")?);
+    staged.persist_noclobber(new).map_err(|e| e.to_string())?;
+    if let Err(e) = std::fs::rename(old, &saved) {
+        std::fs::remove_file(new).map_err(|e| e.to_string())?;
+        return Err(e.to_string());
+    }
+    backup.keep();
+    if let Err(e) = record() {
+        std::fs::rename(&saved, old).map_err(|e| e.to_string())?;
+        std::fs::remove_file(new).map_err(|e| e.to_string())?;
+        return Err(e);
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn update_all_mods(
     app: AppHandle,
@@ -210,46 +266,70 @@ pub async fn update_all_mods(
 
     let (mc_version, loader, records) = read_instance_for_update(&db, &instance_id)?;
 
-    let client = reqwest::Client::new();
-    let mut updated: u32 = 0;
-    let total = records.len();
-    for (i, (mod_id, current_version, filename)) in records.iter().enumerate() {
-        emit_line(
-            &app,
-            &format!("[UPDATER] Checking {}/{}: {mod_id}", i + 1, total),
-        );
+    if mods_dir.is_symlink() || instance_dir.is_symlink() {
+        return Err("Unsafe mods directory".into());
+    }
+    let client = reqwest::Client::builder()
+        .user_agent("OmegaLauncher/0.1")
+        .timeout(std::time::Duration::from_secs(90))
+        .build().map_err(|e| e.to_string())?;
+    let mut updated = 0;
+    let mut failed = 0;
+    for (mod_id, current_version, filename) in &records {
+        let Some(old) = mod_path(&mods_dir, filename) else { continue };
+        if old.is_symlink() || !old.is_file() {
+            continue;
+        }
         let versions = match fetch_versions(&client, mod_id).await {
             Ok(v) => v,
-            Err(_) => continue,
+            Err(e) => {
+                emit_line(&app, &format!("[UPDATER] {mod_id}: {e}"));
+                failed += 1;
+                continue;
+            }
         };
-        let Some(latest) = versions.iter().find(|v| {
-            v.game_versions.contains(&mc_version)
-                && (v.loaders.contains(&loader) || v.loaders.contains(&loader.to_lowercase()))
-        }) else {
+        let Some(index) = versions.iter().position(|v| Some(&v.id) == current_version.as_ref()) else {
             continue;
         };
-        if Some(&latest.id) == current_version.as_ref() && !latest.id.is_empty() {
+        let current = &versions[index];
+        let Some(latest) = versions[..index].iter().find(|v| {
+            v.version_type == "release" && v.game_versions.contains(&mc_version)
+                && v.loaders.iter().any(|l| l.eq_ignore_ascii_case(&loader))
+        }) else { continue };
+        if constraints(latest) != constraints(current) {
+            emit_line(&app, &format!("[UPDATER] {mod_id}: dependencies changed"));
             continue;
         }
         let Some(file) = pick_file(latest) else { continue };
-        let dest = mods_dir.join(&file.filename);
-        if dest.exists() {
+        let Some(dest) = mod_path(&mods_dir, &file.filename) else { continue };
+        if dest.exists() || dest.with_extension("jar.disabled").exists()
+            || !file.url.starts_with("https://cdn.modrinth.com/")
+            || !current.files.iter().any(|f| f.filename == *filename && matches_download(&old, f))
+        {
             continue;
         }
-        emit_line(&app, &format!("[UPDATER] Updating {mod_id} -> {}", file.filename));
-        if let Err(e) = download_file(&app, &client, &file.url, &dest).await {
-            emit_line(&app, &format!("[UPDATER] Failed {mod_id}: {e}"));
+        let staged = tempfile::NamedTempFile::new_in(&mods_dir).map_err(|e| e.to_string())?;
+        if let Err(e) = download_file(&app, &client, &file.url, staged.path()).await {
+            emit_line(&app, &format!("[UPDATER] {mod_id}: {e}"));
+            failed += 1;
             continue;
         }
-        let _ = std::fs::remove_file(mods_dir.join(filename));
-        let _ = crate::db::record_installed_mod_impl(
-            &db,
-            &instance_id,
-            mod_id,
-            Some(latest.id.clone()),
-            &file.filename,
-        );
+        if !matches_download(staged.path(), &file)
+            || old.is_symlink()
+            || !current.files.iter().any(|f| f.filename == *filename && matches_download(&old, f))
+        {
+            failed += 1;
+            continue;
+        }
+        replace_mod(&old, &dest, staged, || {
+            crate::db::record_installed_mod_impl(
+                &db, &instance_id, mod_id, Some(latest.id.clone()), &file.filename,
+            )
+        })?;
         updated += 1;
+    }
+    if failed > 0 {
+        return Err(format!("Modrinth · ✓ {updated} · ✗ {failed}"));
     }
     emit_line(&app, &format!("[UPDATER] Done: {updated} mods updated"));
     Ok(updated)
@@ -270,6 +350,12 @@ pub async fn download_mod(
     let instance_dir = crate::validate::instance_minecraft_dir(&data_dir, &instance_id)?;
     let p_type = project_type.unwrap_or_else(|| "mod".to_string()).to_lowercase();
     let loader = loader.to_lowercase();
+    if let Some(id) = mod_id.strip_prefix("cf:") {
+        for parent in [data_dir.join("instances"), instance_dir.parent().unwrap().to_owned(), instance_dir.clone()] {
+            if parent.is_symlink() { return Err("Unsafe instance directory".into()); }
+        }
+        return crate::catalog_install::install_cf_item(&instance_dir, id, &mc_version, &loader, &p_type).await;
+    }
 
     let dest_dir = if p_type == "resourcepack" || p_type == "tex" || p_type == "textures" {
         instance_dir.join("resourcepacks")
@@ -423,4 +509,22 @@ pub async fn download_mod(
 
     emit_line(&app, &format!("[SUCCESS] Saved to {}", dest.display()));
     Ok(dest.to_string_lossy().to_string())
+}
+#[cfg(test)]
+mod mod_updates {
+    use super::*;
+
+    #[test]
+    fn rolls_back_when_recording_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("old.jar");
+        let new = dir.path().join("new.jar");
+        std::fs::write(&old, b"old").unwrap();
+        let staged = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+        std::fs::write(staged.path(), b"new").unwrap();
+        assert!(replace_mod(&old, &new, staged, || Err("db".into())).is_err());
+        assert_eq!(std::fs::read(old).unwrap(), b"old");
+        assert!(!new.exists());
+        assert!(mod_path(dir.path(), "../other.jar").is_none());
+    }
 }

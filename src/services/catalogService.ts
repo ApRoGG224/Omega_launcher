@@ -30,7 +30,6 @@ export interface CatalogSearchParams {
 
 const MODRINTH_API = "https://api.modrinth.com/v2";
 const CURSEFORGE_API = "https://api.curseforge.com/v1";
-const CURSEFORGE_KEY = "$2a$10$bL4bIL5pUWqfcO7KQtnMReakwtfHbNKh6v1uTpKlzhwoueEJQnPnm";
 const MINECRAFT_GAME_ID = 432;
 
 export function formatDownloads(num: number): string {
@@ -176,19 +175,12 @@ async function searchCurseForge(
     url.searchParams.set("sortOrder", "desc");
   }
 
-  const res = await fetch(url.toString(), {
-    headers: {
-      Accept: "application/json",
-      "x-api-key": CURSEFORGE_KEY,
-    },
-    signal,
+  signal?.throwIfAborted();
+  const { invoke } = await import("@tauri-apps/api/core");
+  const json = await invoke<{ data: any[] }>("search_curseforge", {
+    params: Object.fromEntries(url.searchParams),
   });
-
-  if (!res.ok) {
-    throw new Error(`CurseForge API error: ${res.status} ${res.statusText}`);
-  }
-
-  const json = await res.json();
+  signal?.throwIfAborted();
   const data: any[] = json.data || [];
 
   const LOADER_NAME_MAP: Record<number, string> = {
@@ -248,4 +240,16 @@ export async function searchCatalog(
     return searchCurseForge(params, signal);
   }
   return searchModrinth(params, signal);
+}
+
+export function catalogProjectId(item: Pick<CatalogItem, "source" | "id">) {
+  return item.source === "CurseForge" ? "cf:" + item.id : item.id;
+}
+
+export async function installCatalogPack(item: CatalogItem, instanceId: string) {
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<Pick<import("../types").InstanceData, "mcVersion" | "loader" | "modCount">>(
+    "install_catalog_pack",
+    { project: item.id, curse: item.source === "CurseForge", instanceId }
+  );
 }

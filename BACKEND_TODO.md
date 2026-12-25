@@ -33,108 +33,29 @@
 
 ---
 
-### 2.1. Нативный диалог выбора папок и файлов (`tauri_plugin_dialog`)
+### 2.1. Выбор папок и файлов подключён
 
-**Где в UI:**
-- `SettingsScreen.tsx`: кнопка «Обзор…» для выбора рабочей директории `.minecraft` и файла Java.
-- `InstancesScreen.tsx`: кнопка «Импорт сборки» для выбора файла `.mrpack`, `.zip` или архива CurseForge.
+В Tauri зарегистрирован `tauri_plugin_dialog`. Разрешение `dialog:default` указано в `capabilities/default.json`. Настройки вызывают системный диалог для папки игры и исполняемого файла Java. Импорт принимает ZIP, MRPACK и OMEGA. Проверка диалогов на Windows и macOS ещё нужна.
 
-**Что нужно добавить в Rust (`src-tauri/src/lib.rs` или отдельный модуль `src-tauri/src/dialogs.rs`):**
+Аргументы JVM передаются через `customJvmArgs` при обычном запуске и прямом подключении. Параметры со значениями в кавычках сохраняют пробелы. При незакрытой кавычке запуск останавливается до создания процесса.
 
-```rust
-#[tauri::command]
-pub async fn pick_folder(app: tauri::AppHandle, default_path: Option<String>) -> Result<Option<String>, String> {
-    use tauri_plugin_dialog::DialogExt;
-    let mut builder = app.dialog().file();
-    if let Some(path) = default_path {
-        builder = builder.set_directory(path);
-    }
-    let folder = builder.blocking_pick_folder();
-    Ok(folder.map(|p| p.to_string_lossy().to_string()))
-}
+### 2.2. Minecraft Rust Beta
 
-#[tauri::command]
-pub async fn pick_file(app: tauri::AppHandle, filter_name: String, extensions: Vec<String>) -> Result<Option<String>, String> {
-    use tauri_plugin_dialog::DialogExt;
-    let ext_refs: Vec<&str> = extensions.iter().map(|s| s.as_str()).collect();
-    let file = app.dialog()
-        .file()
-        .add_filter(filter_name, &ext_refs)
-        .blocking_pick_file();
-    Ok(file.map(|p| p.to_string_lossy().to_string()))
-}
-```
+Для запуска Tauri ищет установленный пользователем исполняемый файл `~/.omega-launcher/bin/minecraft-rust` или `minecraft-rust.exe` на Windows. Лаунчер передаёт имя и папку игры отдельными аргументами. Для процесса используются общие обработчики журнала и завершения. При отсутствии файла лаунчер сообщает ожидаемый путь.
 
----
+Для автоматической установки требуется подтверждённый источник выпусков и контрольные суммы для каждой платформы. Реальный исполняемый файл для проверки пока отсутствует. Прямое подключение к серверу для Beta не включено.
 
-### 2.2. Запуск нативной сборки Minecraft Rust (Beta)
+### 2.3. Каталог CurseForge
 
-**Где в UI:**
-- По умолчанию в списке версий есть `Minecraft Rust (Beta)` с тегом `[RUST]`, версией `26.3` и лоадером `Rust`.
+Команда Tauri `search_curseforge` отправляет запрос с фиксированным адресом сервиса. Для запуска обеих версий лаунчера нужен ключ в переменной окружения `CURSEFORGE_API_KEY`. Старый встроенный ключ требуется отозвать у провайдера. Ключ не должен попадать в Vite, архивы сборок и журналы.
 
-**Что нужно добавить в Rust (`src-tauri/src/launch.rs`):**
-В функции `launch_minecraft` добавить проверку лоадера:
-```rust
-if loader.eq_ignore_ascii_case("rust") {
-    // 1. Проверить наличие нативного бинарника в ~/.omega-launcher/bin/minecraft-rust
-    // 2. Если бинарник отсутствует — скачать предсобранный релиз под текущую платформу (Linux x86_64, Windows x64, macOS arm64)
-    // 3. Запустить нативный процесс:
-    //    let child = Command::new(&rust_bin_path)
-    //        .arg("--username").arg(&username)
-    //        .arg("--game-dir").arg(&instance_dir)
-    //        .spawn()?;
-}
-```
+При установке отдельных файлов из React идентификаторы CurseForge получают префикс `cf:`. Карточка сборки появляется после проверки обязательных файлов и переноса из временной папки. Лаунчер выбирает последний доступный стабильный выпуск из полученного списка. Для Modrinth проверяется SHA-512, для CurseForge используется доступная в манифесте SHA-1. Файлы с запретом распространения через сторонние клиенты не загружаются.
 
----
+Остаются проверка с действующим ключом, выбор конкретного выпуска сборки в React, обработка зависимостей отдельных модов CurseForge и установка файлов по внешним ссылкам с подтверждением. Локальный импорт ZIP CurseForge пока извлекает только файлы внутри архива.
 
-### 2.3. CurseForge API интеграция для загрузки сборок и модов
+### 2.4. Экспорт сборок из React — реализовано
 
-**Где в UI:**
-- `ModrinthScreen.tsx`: переключатель источника «CurseForge» и категории «Сборки / Моды / Шейдеры».
-
-**Что нужно добавить в Rust (`src-tauri/src/download.rs`):**
-1. Добавить поиск через официальный или проксированный эндпоинт CurseForge Core API:
-```rust
-#[tauri::command]
-pub async fn search_curseforge(
-    query: String,
-    class_id: u32, // 6 = mods, 4471 = modpacks, 6552 = shaders
-    game_version: Option<String>,
-    page: u32,
-) -> Result<serde_json::Value, String> {
-    let client = reqwest::Client::new();
-    let mut url = format!(
-        "https://api.curseforge.com/v1/mods/search?gameId=432&classId={class_id}&searchFilter={}",
-        urlencoding::encode(&query)
-    );
-    if let Some(v) = game_version {
-        url.push_str(&format!("&gameVersion={v}"));
-    }
-    url.push_str(&format!("&index={}", page * 20));
-
-    let res = client.get(&url)
-        .header("x-api-key", "$2a$10$...") // или ключ из переменных окружения
-        .send().await.map_err(|e| e.to_string())?;
-
-    let json: serde_json::Value = res.json().await.map_err(|e| e.to_string())?;
-    Ok(json)
-}
-```
-
----
-
-### 2.4. Экспорт сборок прямо из интерфейса версий
-
-**Где в UI:**
-- `InstancesScreen.tsx`: кнопка «Экспорт сборки» в контекстном меню или в модалке редактирования версии.
-
-**Что уже есть в бэкенде:**
-- В `src-tauri/src/imports.rs` уже есть готовые функции `export_modpack` (MrPack) и `export_omega` (нативный формат Omega Launcher).
-**Что нужно дописать в `src/components/screens/InstancesScreen.tsx`:**
-- Добавить кнопку вызова `ipc.exportModpack({ instanceId: inst.id, instanceName: inst.name, exportPath })` или `ipc.exportOmega`.
-
----
+В карточке Java-сборки нажмите «Экспорт .omega». Выберите папку за пределами сборки. Архив включает моды, конфигурацию, ресурспаки, шейдеры и сохранения. Проверьте содержимое перед отправкой другим людям. При совпадении имени создаётся новая копия с номером. Для восстановления откройте «Импорт» и выберите файл .omega.
 
 ### 2.5. P2P туннелирование для игры с друзьями без белого IP (UPnP / STUN / Relay)
 
@@ -176,29 +97,19 @@ pub async fn open_upnp_port(local_port: u16) -> Result<u16, String> {
 
 ---
 
-### 2.7. Обновление установленных модов одной кнопкой
+### 2.7. Обновление установленных модов — реализовано для Modrinth
 
-**Где в UI:**
-- Карточка версии в `InstancesScreen.tsx` или вкладка «Моды».
-
-**Что уже есть в бэкенде:**
-- В `src-tauri/src/download.rs` уже есть функция `update_all_mods(instance_id: String) -> Result<usize, String>`, которая опрашивает Modrinth API для каждого установленного файла и скачивает свежие версии.
-**Что нужно добавить в интерфейс:**
-- Кнопка «Проверить обновления модов» в карточке версии с вызовом `ipc.updateAllMods(inst.id)`.
-
----
+Кнопка «Обновить моды» в карточке сборки ищет стабильные выпуски для той же версии игры и загрузчика. Лаунчер сверяет SHA-512 установленного файла и загрузки. Отключённые моды и файлы без проверяемой записи каталога пропускаются. Число в результате относится только к выполненным заменам. Архивные копии находятся в `mods/.omega-backups`. Проверку всей цепочки зависимостей после обновления ещё нужно добавить.
 
 ## 3. Сводная таблица задач для бэкенд-разработчика
 
 | Задача | Файл в `src-tauri/` | Сложность | Приоритет |
 |---|---|---|---|
-| **1. Диалоги выбора файлов и папок** | `src-tauri/src/lib.rs` | Низкая (15 мин) | **Высокий** |
-| **2. Поддержка кастомных JVM аргументов в запуске** | `src-tauri/src/launch.rs` | Низкая (20 мин) | **Высокий** |
-| **3. Поиск и загрузка модов CurseForge** | `src-tauri/src/download.rs` | Средняя (1-2 ч) | **Средний** |
+| **3. Проверка загрузки CurseForge и зависимостей** | `src-tauri/src/download.rs` | Средняя (1-2 ч) | **Средний** |
 | **4. Запуск Minecraft Rust Beta runtime** | `src-tauri/src/launch.rs` | Средняя (2-3 ч) | **Средний** |
 | **5. UPnP / P2P туннелирование для лобби друзей** | `src-tauri/src/network.rs` | Высокая (3-4 ч) | **Средний** |
 | **6. Мод инъекции косметики/питомцев в игру** | `src-tauri/src/installer.rs` | Высокая (моддинг) | **Будущий этап** |
 
 ---
 
-*Документ актуален для версии Omega Launcher Remaster v1.0.0 и полностью синхронизирован со структурой фронтенда.*
+Таблица отражает исходную оценку работ. Проверенные результаты приведены в [журнале проекта](docs/plan-progress.md).
