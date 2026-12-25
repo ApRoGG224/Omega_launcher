@@ -83,3 +83,25 @@
   height: 32px;
   border-radius: 6px;
 }
+
+.online-themes {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  border: 1px solid var(--border-medium);
+  border-radius: 12px;
+  padding: 12px;
+  overflow-wrap: anywhere;
+}
+.online-themes .set-input {
+  flex: 1 1 140px;
+}
+.online-themes .set-b {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.online-themes :is(button, input, select):focus-visible {
+  outline: 2px solid var(--text-accent);
+  outline-offset: 2px;
+}

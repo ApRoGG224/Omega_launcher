@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { lazy, Suspense, useRef, useState } from "react";
 import { useLanguage } from "../../../context/LanguageContext";
 import type { MenusCustomizationState } from "../../../types/menuCustomization";
 import { THEMES, ZONES } from "../../../utils/themeFile";
@@ -11,6 +11,8 @@ import {
   unpackTheme,
   type ThemePackage,
 } from "../../../utils/themePackage";
+
+const OnlineThemes = lazy(() => import("./OnlineThemes"));
 
 interface Props {
   current: MenusCustomizationState;
@@ -30,6 +32,7 @@ export function ThemeWorkshop({
   const { lang } = useLanguage();
   const l = (uk: string, ru: string, en: string) =>
     lang === "uk" ? uk : lang === "ru" ? ru : en;
+  const [online, setOnline] = useState(false);
   const [library, setLibrary] = useState(loadLibrary);
   const { items } = library;
   const backups = new Map(library.previous.map((item) => [item.id, item]));
@@ -40,6 +43,7 @@ export function ThemeWorkshop({
   }
   const [candidate, setCandidate] = useState<{
     source: string;
+    community?: boolean;
     item: ThemePackage;
   } | null>(null);
   const [message, setMessage] = useState("");
@@ -101,6 +105,11 @@ export function ThemeWorkshop({
       if (previous && candidate.item.version < nextVersion(previous))
         throw new Error("Version conflict");
       persist(installPackage(items, candidate.item));
+      if (candidate.community) {
+        void import("../../../services/themeWorkshop")
+          .then(({ feedback }) => feedback(candidate.item, "install"))
+          .catch(() => {});
+      }
       setQuery("");
       if (previous && matches(previous)) activate(candidate.item);
       else onChangePackage(candidate.item.id);
@@ -174,6 +183,32 @@ export function ThemeWorkshop({
 
   return (
     <section className="theme-workshop">
+      <button
+        type="button"
+        className="set-b"
+        aria-expanded={online}
+        onClick={() => setOnline(!online)}
+      >
+        {online
+          ? l("Згорнути каталог", "Свернуть каталог", "Collapse catalog")
+          : l("Теми спільноти", "Темы сообщества", "Community themes")}
+      </button>
+      {online && (
+        <Suspense fallback={<small>…</small>}>
+          <OnlineThemes
+            current={current}
+            preview={(item) => {
+              request.current++;
+              setMessage("");
+              setCandidate({ item, source: "Omega", community: true });
+              setOnline(false);
+            }}
+            restore={(colors) => {
+              onPreview("Omega Cloud", colors, "");
+            }}
+          />
+        </Suspense>
+      )}
       <strong>
         {l("Локальна майстерня", "Локальная мастерская", "Local workshop")}
       </strong>
@@ -217,8 +252,10 @@ export function ThemeWorkshop({
           </b>
           <small>{candidate.item.description}</small>
           <small>
-            {l("Локальний файл", "Локальный файл", "Local file")} ·{" "}
-            {candidate.source} · {candidate.item.id}
+            {candidate.community
+              ? l("Спільнота", "Сообщество", "Community")
+              : l("Локальний файл", "Локальный файл", "Local file")}{" "}
+            · {candidate.source} · {candidate.item.id}
           </small>
           <small>
             Omega {candidate.item.launcher} ·{" "}

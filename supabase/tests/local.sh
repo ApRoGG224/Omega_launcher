@@ -20,3 +20,7 @@ SQL
 sql -f ../migrations/0003_instance_shares.sql
 sql -f instance_shares.sql
 echo "Checked instance share permissions and expiration"
+sql -f ../migrations/0001_init.sql
+sql -f ../migrations/0004_theme_workshop.sql
+sql -f theme_workshop.sql
+echo "Checked workshop publication, ownership, user feedback, moderation and private sync"
