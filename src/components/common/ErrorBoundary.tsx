@@ -1,3 +1,4 @@
+import { safeThemeMode, themeRestartUrl } from "../../utils/themeRecovery";
 import React, { Component, type ErrorInfo, type ReactNode } from "react";
 
 interface Props {
@@ -41,19 +42,27 @@ export class ErrorBoundary extends Component<Props, State> {
 
   render() {
     if (this.state.hasError) {
+      let lang = "uk";
+      try {
+        lang = localStorage.getItem("omega_launcher_lang") ?? lang;
+      } catch {}
+      const label = (uk: string, ru: string, en: string) =>
+        lang === "ru" ? ru : lang === "en" ? en : uk;
       return (
         <div
           style={{
             position: "fixed",
             inset: 0,
+            overflow: "auto",
             background: "#07090d",
             color: "#e6e8ec",
             display: "flex",
             flexDirection: "column",
             alignItems: "center",
-            justifyContent: "center",
+            justifyContent: "safe center",
             padding: "24px",
-            fontFamily: "system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
+            fontFamily:
+              "system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
             zIndex: 999999,
           }}
         >
@@ -81,12 +90,33 @@ export class ErrorBoundary extends Component<Props, State> {
                 }}
               />
               <h2 style={{ margin: 0, fontSize: "16px", fontWeight: 700 }}>
-                Сталася помилка відображення / Ошибка отображения
+                {label(
+                  "Помилка відображення",
+                  "Ошибка отображения",
+                  "Display error",
+                )}
               </h2>
             </div>
 
-            <p style={{ margin: 0, fontSize: "13px", color: "rgba(255, 255, 255, 0.6)", lineHeight: "1.5" }}>
-              Інтерфейс перехопив критичний збій у роботі компонента. Ви можете перезавантажити лаунчер або скинути кеш скіна:
+            <p
+              style={{
+                margin: 0,
+                fontSize: "13px",
+                color: "rgba(255, 255, 255, 0.6)",
+                lineHeight: "1.5",
+              }}
+            >
+              {safeThemeMode()
+                ? label(
+                    "Стандартна тема вже активна.",
+                    "Стандартная тема уже включена.",
+                    "The default theme is already active.",
+                  )
+                : label(
+                    "Безпечний режим тимчасово вимикає вашу тему.",
+                    "Безопасный режим временно отключает вашу тему.",
+                    "Safe mode temporarily disables your theme.",
+                  )}
             </p>
 
             <pre
@@ -108,7 +138,33 @@ export class ErrorBoundary extends Component<Props, State> {
               {this.state.errorInfo?.componentStack}
             </pre>
 
-            <div style={{ display: "flex", gap: "10px", flexWrap: "wrap", marginTop: "8px" }}>
+            <div
+              style={{
+                display: "flex",
+                gap: "10px",
+                flexWrap: "wrap",
+                marginTop: "8px",
+              }}
+            >
+              {!safeThemeMode() && (
+                <button
+                  type="button"
+                  onClick={() => window.location.replace(themeRestartUrl(true))}
+                  style={{
+                    height: "40px",
+                    padding: "0 18px",
+                    borderRadius: "11px",
+                    background: "#1a1d24",
+                    border: "1px solid rgba(255, 255, 255, 0.08)",
+                    color: "#e6e8ec",
+                    fontSize: "13px",
+                    fontWeight: 600,
+                    cursor: "pointer",
+                  }}
+                >
+                  {label("Безпечний режим", "Безопасный режим", "Safe mode")}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={this.handleReload}
@@ -124,7 +180,7 @@ export class ErrorBoundary extends Component<Props, State> {
                   cursor: "pointer",
                 }}
               >
-                Перезавантажити
+                {label("Перезавантажити", "Перезагрузить", "Reload")}
               </button>
               <button
                 type="button"
@@ -141,7 +197,11 @@ export class ErrorBoundary extends Component<Props, State> {
                   cursor: "pointer",
                 }}
               >
-                Скинути скін і перезапустити
+                {label(
+                  "Скинути скін і перезапустити",
+                  "Сбросить скин и перезапустить",
+                  "Reset skin and restart",
+                )}
               </button>
             </div>
           </div>

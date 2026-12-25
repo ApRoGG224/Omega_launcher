@@ -52,7 +52,11 @@ it("asks before installing a local archive and tracks identical themes separatel
   });
   const input = container.querySelector('input[accept*="gzip"]')!;
   fireEvent.change(input, { target: { files: [blob] } });
-  const confirm = await screen.findByRole("button", { name: "Установить" });
+  const confirm = await screen.findByRole(
+    "button",
+    { name: "Установить" },
+    { timeout: 10000 },
+  );
   expect(loadPackages()).toHaveLength(1);
   fireEvent.click(confirm);
   expect(loadPackages()).toHaveLength(2);

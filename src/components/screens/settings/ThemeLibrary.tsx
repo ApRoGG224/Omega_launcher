@@ -11,7 +11,12 @@ import {
 import { ThemeWorkshop } from "./ThemeWorkshop";
 import "./theme-library.css";
 
-const ACTIVE = "omega_active_theme_package_v1";
+import {
+  activePackageKey as ACTIVE,
+  resetLocalTheme,
+  safeThemeMode,
+  themeRestartUrl,
+} from "../../../utils/themeRecovery";
 
 interface Props {
   current: MenusCustomizationState;
@@ -33,7 +38,7 @@ export function ThemeLibrary({ current, onApply }: Props) {
 
   const [activeId, setActiveId] = useState(() => {
     try {
-      return localStorage.getItem(ACTIVE);
+      return safeThemeMode() ? null : localStorage.getItem(ACTIVE);
     } catch {
       return null;
     }
@@ -101,6 +106,57 @@ export function ThemeLibrary({ current, onApply }: Props) {
         ),
       );
     }
+  }
+
+  if (safeThemeMode()) {
+    return (
+      <section className="theme-library">
+        <strong>
+          {label("Безпечний режим", "Безопасный режим", "Safe mode")}
+        </strong>
+        <p>
+          {label(
+            "Тему тимчасово вимкнено. Скидання збереже встановлені пакети.",
+            "Тема временно отключена. При сбросе установленные пакеты сохранятся.",
+            "Your theme is temporarily disabled. Resetting keeps installed packages.",
+          )}
+        </p>
+        <div className="theme-choices">
+          <button
+            className="set-b"
+            type="button"
+            onClick={() => {
+              try {
+                resetLocalTheme();
+                window.location.replace(themeRestartUrl(false));
+              } catch {
+                setMessage(
+                  label("Помилка скидання", "Сброс не удался", "Reset failed"),
+                );
+              }
+            }}
+          >
+            {label(
+              "Скинути тему й перезапустити",
+              "Сбросить тему и перезапустить",
+              "Reset theme and restart",
+            )}
+          </button>
+          <button
+            className="set-b"
+            type="button"
+            onClick={() => window.location.replace(themeRestartUrl(false))}
+          >
+            {label(
+              "Запустити зі своєю темою",
+              "Запустить со своей темой",
+              "Restart with my theme",
+            )}
+          </button>
+        </div>
+        <div role="status">{message}</div>
+      </section>
+    );
   }
 
   const theme = draft?.theme ?? current;

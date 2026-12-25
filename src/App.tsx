@@ -1,3 +1,4 @@
+import { loadLocalTheme, safeThemeMode } from "./utils/themeRecovery";
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { AtmosphereLayer } from "./components/layers/AtmosphereLayer";
 import { MINECRAFT_BACKGROUNDS } from "./constants/backgrounds";
@@ -605,25 +606,7 @@ export const App: React.FC = () => {
     return ["tactical", "cyber", "rounded", "chamfer"].includes(loaded) ? loaded : DEFAULT_BUTTON_SHAPE_PRESET;
   });
 
-  const [menusCustomization, setMenusCustomization] = useState<MenusCustomizationState>(() => {
-    try {
-      if (new URLSearchParams(window.location.search).get("safe") === "1") {
-        return DEFAULT_MENUS_CUSTOMIZATION;
-      }
-      const saved = localStorage.getItem("omega_menus_customization_v1");
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        return {
-          topbar: { ...DEFAULT_MENUS_CUSTOMIZATION.topbar, ...parsed.topbar },
-          background: { ...DEFAULT_MENUS_CUSTOMIZATION.background, ...parsed.background },
-          catalog: { ...DEFAULT_MENUS_CUSTOMIZATION.catalog, ...parsed.catalog },
-        };
-      }
-    } catch (e) {
-      console.warn("Failed to load menus customization:", e);
-    }
-    return DEFAULT_MENUS_CUSTOMIZATION;
-  });
+  const [menusCustomization, setMenusCustomization] = useState<MenusCustomizationState>(loadLocalTheme);
 
   const [menuCustomizerModal, setMenuCustomizerModal] = useState<{
     isOpen: boolean;
@@ -668,7 +651,7 @@ export const App: React.FC = () => {
     }
     menuCustomizationPersistTimeoutRef.current = window.setTimeout(() => {
       try {
-        localStorage.setItem("omega_menus_customization_v1", JSON.stringify(newState));
+        if (!safeThemeMode()) localStorage.setItem("omega_menus_customization_v1", JSON.stringify(newState));
       } catch {}
     }, 250);
   }, []);
@@ -691,7 +674,7 @@ export const App: React.FC = () => {
         [zone]: { ...DEFAULT_MENUS_CUSTOMIZATION[zone] },
       };
       try {
-        localStorage.setItem("omega_menus_customization_v1", JSON.stringify(updated));
+        if (!safeThemeMode()) localStorage.setItem("omega_menus_customization_v1", JSON.stringify(updated));
       } catch {}
       return updated;
     });
