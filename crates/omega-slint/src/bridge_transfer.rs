@@ -173,6 +173,7 @@ fn refresh(w: &MainWindow, plan: &Plan) {
     let filter = st.get_transfer_filter();
     let category = st.get_transfer_category();
     st.set_original_count(plan.original_count() as i32);
+    st.set_transfer_manual(plan.has_manual_changes());
     st.set_transfer_new(plan.additions() as i32);
     let mut rows = vec![];
     let mut count = 0;
@@ -197,7 +198,9 @@ fn refresh(w: &MainWindow, plan: &Plan) {
             continue;
         }
         let description = if let Some(file) = &r.release {
-            let label = if plan.already_present(r)
+            let label = if r.detail == "manual" {
+                tr(l, "Встановлено вручну", "Установлено вручную", "Installed manually")
+            } else if plan.already_present(r)
                 || (plan.mode_is_history() && !st.get_transfer_rechecked())
             {
                 tr(l, "Встановлено", "Установлено", "Installed")
@@ -326,6 +329,7 @@ pub fn analyze(w: &MainWindow, data: PathBuf, t: InstanceTemplate, folder: Optio
     }
     let st = w.global::<InstancesState>();
     let source = st.get_transfer_source().to_string();
+    st.set_transfer_undo_confirm(false);
     st.set_transfer_history(false);
     st.set_transfer_rechecked(false);
     st.set_transfer_review(true);
@@ -342,6 +346,7 @@ enum Request {
     Choose(Arc<Alternatives>, usize),
     Analyze(String, InstanceTemplate, Option<String>),
     History(String),
+    Undo,
     Recheck,
     PreviewJars,
     Install,
@@ -402,6 +407,9 @@ fn run(w: &MainWindow, data: PathBuf, request: Request) {
                             .await
                             .map(Outcome::Ready),
                         Request::History(id) => Plan::history(&dir, &id).map(Outcome::Ready),
+                        Request::Undo => previous.ok_or("Missing plan")?
+                            .undo_update(&dir, &signal)
+                            .map(|i| Outcome::Installed(i.name)),
                         Request::Recheck => previous
                             .ok_or("Missing report")?
                             .recheck(&dir, &signal)
@@ -484,6 +492,10 @@ fn run(w: &MainWindow, data: PathBuf, request: Request) {
                     st.set_release_index(-1);
                     st.set_release_options(Default::default());
                     SESSION.with_borrow_mut(|s| s.alternatives = None);
+                    st.set_transfer_undo_confirm(false);
+                    st.set_transfer_undo_files(ModelRc::new(VecModel::from(
+                        plan.undo_files().iter().map(|s| slint::SharedString::from(s.as_str())).collect::<Vec<_>>()
+                    )));
                     st.set_transfer_rechecked(recheck);
                     refresh(&w, &plan);
                     SESSION.with_borrow_mut(|s| s.plan = Some(Arc::new(plan)));
@@ -803,7 +815,9 @@ pub fn wire(ui: &MainWindow, data: PathBuf) {
         let Some(w) = weak.upgrade() else { return };
         if !blocked(&w) && w.global::<InstancesState>().get_transfer_ready() {
             let st = w.global::<InstancesState>();
-            let request = if st.get_transfer_history() && !st.get_transfer_rechecked() {
+            let request = if st.get_transfer_undo_confirm() && st.get_transfer_history() {
+                Request::Undo
+            } else if st.get_transfer_history() && !st.get_transfer_rechecked() {
                 Request::Recheck
             } else {
                 Request::Install

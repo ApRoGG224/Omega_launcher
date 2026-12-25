@@ -1,3 +1,4 @@
+pub mod duplicates;
 use std::{
     collections::VecDeque,
     fs::{self, File},
@@ -247,7 +248,7 @@ fn optional_file(path: &Path) -> Result<Option<String>, String> {
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
-struct RamBackup {
+struct ConfigBackup {
     before: Option<String>,
     after: String,
 }
@@ -255,10 +256,15 @@ struct RamBackup {
 pub struct RamChange {
     pub before_mb: u32,
     pub after_mb: u32,
-    backup: RamBackup,
+    backup: ConfigBackup,
 }
 
 pub fn propose_ram_increase(root: &Path, default_mb: u32) -> Result<RamChange, String> {
+    let memory = crate::cache::get_system_memory_info();
+    plan_ram(root, default_mb, memory.total_ram_mb, memory.available_ram_mb)
+}
+
+fn plan_ram(root: &Path, default_mb: u32, total: u64, available: u64) -> Result<RamChange, String> {
     let before = optional_file(&root.join("instance_config.json"))?;
     let mut json: serde_json::Value = match &before {
         Some(text) => serde_json::from_str(text).map_err(|err| err.to_string())?,
@@ -270,22 +276,21 @@ pub fn propose_ram_increase(root: &Path, default_mb: u32) -> Result<RamChange, S
         .max_memory_mb
         .filter(|&mb| mb > 0)
         .unwrap_or(default_mb);
-    let memory = crate::cache::get_system_memory_info();
-    if memory.available_ram_mb == 0 {
+    if available == 0 {
         return Err("Available system memory could not be determined".into());
     }
-    let ceiling = crate::instance_creation::ram_limit(memory.total_ram_mb)
-        .min(memory.available_ram_mb.saturating_sub(512) as u32);
+    let ceiling = crate::instance_creation::ram_limit(total)
+        .min(available.saturating_sub(512) as u32);
     let after_mb = before_mb.saturating_add(1024).min(ceiling);
     if after_mb < before_mb.saturating_add(512) || after_mb < config.min_memory_mb.unwrap_or(0) {
         return Err("There is not enough available memory to increase the limit".into());
     }
-    json["max_memory_mb"] = after_mb.into();
+    json["maxMemoryMb"] = after_mb.into();
     let after = serde_json::to_string_pretty(&json).map_err(|err| err.to_string())?;
     Ok(RamChange {
         before_mb,
         after_mb,
-        backup: RamBackup { before, after },
+        backup: ConfigBackup { before, after },
     })
 }
 
@@ -321,18 +326,58 @@ pub fn apply_ram_change(root: &Path, change: &RamChange, default_mb: u32) -> Res
             "Instance settings or available memory changed. Run the diagnosis again.".into(),
         );
     }
+    apply_config(root, &change.backup)
+}
+
+pub struct JavaChange {
+    pub current: u16,
+    pub target: u32,
+    pub path: String,
+    backup: ConfigBackup,
+}
+
+pub fn propose_java_change(root: &Path, version: &str, evidence: &str) -> Option<JavaChange> {
+    let (required, current) = bytecode_versions(evidence)?;
+    let target = crate::java::required_java_version(version);
+    if u32::from(required) > target || has_config_backup(root) {
+        return None;
+    }
+    let (path, _) = crate::java::list_system_javas().into_iter()
+        .find(|(name, major)| *major == target && Path::new(name).is_absolute())?;
+    let before = optional_file(&root.join("instance_config.json")).ok()?;
+    let mut json: serde_json::Value = serde_json::from_str(before.as_deref().unwrap_or("{}")).ok()?;
+    let config: crate::instances_edit::InstanceConfigData = serde_json::from_value(json.clone()).ok()?;
+    if config.java_path.as_ref() == Some(&path) {
+        return None;
+    }
+    json["javaPath"] = path.clone().into();
+    let after = serde_json::to_string_pretty(&json).ok()?;
+    Some(JavaChange { current, target, path, backup: ConfigBackup { before, after } })
+}
+
+pub fn apply_java_change(root: &Path, change: &JavaChange) -> Result<(), String> {
+    if crate::java::major_version_of(Path::new(&change.path))? != change.target {
+        return Err("Java changed. Run the diagnosis again.".into());
+    }
+    apply_config(root, &change.backup)
+}
+
+fn apply_config(root: &Path, change: &ConfigBackup) -> Result<(), String> {
+    if optional_file(&root.join("instance_config.json"))? != change.before {
+        return Err("Instance settings changed. Run the diagnosis again.".into());
+    }
     let path = backup_path(root)?;
     if optional_file(&path)?.is_some() {
-        return Err("There is already a RAM repair backup for this instance. Undo it before applying another repair.".into());
+        return Err("There is already a settings backup for this instance. Undo it before applying another repair.".into());
     }
-    let backup = serde_json::to_vec(&change.backup).map_err(|err| err.to_string())?;
+    let backup = serde_json::to_vec(&change).map_err(|err| err.to_string())?;
     if backup.len() > 512 * 1024 {
         return Err("Instance config is too large to back up".into());
     }
     atomic_write(&path, &backup)?;
     if let Err(err) = atomic_write(
         &root.join("instance_config.json"),
-        change.backup.after.as_bytes(),
+        change.after.as_bytes(),
     ) {
         let _ = fs::remove_file(path);
         return Err(err);
@@ -340,7 +385,7 @@ pub fn apply_ram_change(root: &Path, change: &RamChange, default_mb: u32) -> Res
     Ok(())
 }
 
-pub fn has_ram_backup(root: &Path) -> bool {
+pub fn has_config_backup(root: &Path) -> bool {
     let dir = root.join(".omega_backups");
     dir.symlink_metadata().is_ok_and(|m| m.is_dir())
         && dir
@@ -349,10 +394,34 @@ pub fn has_ram_backup(root: &Path) -> bool {
             .is_ok_and(|m| m.is_file())
 }
 
-pub fn undo_ram_change(root: &Path) -> Result<(), String> {
+#[derive(Debug, PartialEq)]
+pub enum LastRepair {
+    Dependency,
+    Settings,
+    Duplicate,
+}
+
+pub fn last_repair(root: &Path) -> Result<LastRepair, String> {
     let path = backup_path(root)?;
-    let text = optional_file(&path)?.ok_or("No RAM repair backup found")?;
-    let backup: RamBackup = serde_json::from_str(&text).map_err(|err| err.to_string())?;
+    [
+        ("crash-ram.json", LastRepair::Settings),
+        ("crash-dependency.json", LastRepair::Dependency),
+        ("crash-duplicate.json", LastRepair::Duplicate),
+    ].into_iter()
+        .filter_map(|(name, kind)| {
+            let meta = path.with_file_name(name).symlink_metadata().ok()?;
+            if !meta.is_file() { return None; }
+            Some((meta.modified().ok()?, kind))
+        })
+        .max_by_key(|(time, _)| *time)
+        .map(|(_, kind)| kind)
+        .ok_or_else(|| "No repair backup found".into())
+}
+
+pub fn undo_config_change(root: &Path) -> Result<(), String> {
+    let path = backup_path(root)?;
+    let text = optional_file(&path)?.ok_or("No settings backup found")?;
+    let backup: ConfigBackup = serde_json::from_str(&text).map_err(|err| err.to_string())?;
     let config = root.join("instance_config.json");
     let current = optional_file(&config)?;
     if current.as_deref() == Some(backup.after.as_str()) {
@@ -411,22 +480,55 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires an installed Java 21"]
+    fn switch_installed_java_and_restore_instance() {
+        let data = tempfile::tempdir().unwrap();
+        let root = data.path().join("instances/test");
+        fs::create_dir_all(&root).unwrap();
+        let evidence = "UnsupportedClassVersionError: class file version 65.0, only recognizes class file versions up to 61.0";
+        let plan = propose_java_change(&root, "1.21.4", evidence).unwrap();
+        assert_eq!((plan.current, plan.target), (17, 21));
+        apply_java_change(&root, &plan).unwrap();
+        let config = crate::instances_edit::get_instance_config(data.path(), "test").unwrap();
+        assert_eq!(config.java_path, Some(plan.path));
+        undo_config_change(&root).unwrap();
+        assert!(!root.join("instance_config.json").exists());
+    }
+
+    #[test]
+    fn launcher_reads_repaired_heap_and_undo_preserves_other_fields() {
+        let data = tempfile::tempdir().unwrap();
+        let root = data.path().join("instances/test");
+        fs::create_dir_all(&root).unwrap();
+        let file = root.join("instance_config.json");
+        let original = r#"{"maxMemoryMb":2048,"fullscreen":true,"custom":7}"#;
+        fs::write(&file, original).unwrap();
+        let plan = plan_ram(&root, 1024, 16384, 8192).unwrap();
+        apply_config(&root, &plan.backup).unwrap();
+        let config = crate::instances_edit::get_instance_config(data.path(), "test").unwrap();
+        assert_eq!(config.max_memory_mb, Some(3072));
+        assert_eq!(config.fullscreen, Some(true));
+        undo_config_change(&root).unwrap();
+        assert_eq!(fs::read_to_string(file).unwrap(), original);
+    }
+
+    #[test]
     fn undo_restores_original_bytes_and_keeps_later_edits() {
         let root = tempfile::tempdir().unwrap();
         let config = root.path().join("instance_config.json");
         let backup_path = backup_path(root.path()).unwrap();
         let original = "{ \"max_memory_mb\": 2048 }\n".to_owned();
         let result = "{ \"max_memory_mb\": 3072 }".to_owned();
-        let backup = RamBackup {
+        let backup = ConfigBackup {
             before: Some(original.clone()),
             after: result.clone(),
         };
         fs::write(&backup_path, serde_json::to_vec(&backup).unwrap()).unwrap();
         fs::write(&config, "{ \"max_memory_mb\": 4096 }").unwrap();
-        assert!(undo_ram_change(root.path()).is_err());
+        assert!(undo_config_change(root.path()).is_err());
         assert!(backup_path.exists());
         fs::write(&config, result).unwrap();
-        undo_ram_change(root.path()).unwrap();
+        undo_config_change(root.path()).unwrap();
         assert_eq!(fs::read_to_string(&config).unwrap(), original);
         assert!(!backup_path.exists());
     }

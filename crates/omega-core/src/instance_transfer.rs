@@ -2,10 +2,11 @@
 //! confirmed plan may populate a fresh directory or register a new instance.
 mod catalog;
 mod decisions;
-mod manifests;
+pub(crate) mod manifests;
 mod fingerprint;
 mod history;
 mod install;
+mod packs;
 mod recovery;
 pub mod share;
 mod worlds;
@@ -70,6 +71,8 @@ struct Source {
     size: u64,
     recorded: Option<String>,
     missing: bool,
+    #[serde(default)]
+    folder: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -182,6 +185,9 @@ fn scan(data: &Path, id: &str, stop: &AtomicBool) -> Result<Vec<Source>> {
             let recorded = index.map(|i| records.remove(i).mod_id);
             let (sha512, sha1, size) = if ty.is_file() {
                 hash_file(&entry.path(), stop)?
+            } else if kind == "resourcepacks" {
+                let inventory = worlds::inventory(&game.join(kind), &name, stop, None)?;
+                (inventory.digest, String::new(), inventory.size)
             } else {
                 Default::default()
             };
@@ -192,6 +198,7 @@ fn scan(data: &Path, id: &str, stop: &AtomicBool) -> Result<Vec<Source>> {
                 size,
                 recorded,
                 missing: false,
+                folder: ty.is_dir(),
             });
         }
     }
@@ -204,6 +211,7 @@ fn scan(data: &Path, id: &str, stop: &AtomicBool) -> Result<Vec<Source>> {
             size: 0,
             recorded: Some(r.mod_id),
             missing: true,
+            folder: false,
         });
     }
     entries.sort_by(|a, b| a.path.cmp(&b.path).then(a.recorded.cmp(&b.recorded)));
@@ -372,10 +380,11 @@ enum Mode {
     #[default]
     Untrusted,
     New,
-    History(String),
+    History(String, Vec<String>),
     Update {
         id: String,
         before: Vec<Source>,
+        manual: bool,
     },
 }
 
@@ -497,8 +506,9 @@ impl Plan {
             root: Some(&game),
             ..Default::default()
         };
-        let (ids, projects) =
+        let (mut ids, mut projects) =
             catalog::search(&client, &snapshot, &target, stop, &[], &mut fingerprints).await?;
+        packs::local_packs(data, &game, &target, &snapshot, &mut ids, &mut projects);
         let rows = resolve(&snapshot, &ids, projects.clone());
         Ok(Self {
             choices: Choices {

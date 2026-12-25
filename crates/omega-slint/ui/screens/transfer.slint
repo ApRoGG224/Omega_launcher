@@ -5,6 +5,7 @@ import { InstancesState, InstancesActions } from "instances.slint";
 
 export component TransferReview inherits ModalShell {
     property <bool> manual: false;
+    property <bool> undo: InstancesState.transfer-undo-confirm;
     property <bool> choosing: InstancesState.release-index >= 0;
     dialog-width: 760px;
     dialog-height: 630px;
@@ -22,7 +23,11 @@ export component TransferReview inherits ModalShell {
             overflow: elide;
         }
         Text {
-            text: InstancesState.transfer-history ? I18n.localize("Історія переносу", "История переноса", "Transfer history")
+            text: root.undo ? I18n.localize(
+                "Ці файли буде переміщено до архіву в папці збірки. Змінені файли зупинять відкат.",
+                "Эти файлы переместятся в архив в папке сборки. Если они изменились, откат остановится.",
+                "These files will move to an archive in the instance folder. Changes to them will stop the rollback.")
+                : InstancesState.transfer-history ? I18n.localize("Історія переносу", "История переноса", "Transfer history")
                 : InstancesState.archive-worlds ? I18n.localize("Світи з датапаками збережуться у world-backups поза грою.",
                     "Миры с датапаками сохранятся в world-backups. Игра не откроет их автоматически.",
                     "Worlds and their data packs stay in world-backups outside the game.")
@@ -33,7 +38,7 @@ export component TransferReview inherits ModalShell {
             font-size: 13px;
             wrap: word-wrap;
         }
-        if InstancesState.transfer-ready && !root.choosing : HorizontalLayout {
+        if !root.undo && InstancesState.transfer-ready && !root.choosing : HorizontalLayout {
             spacing: 12px;
             Text {
                 text: InstancesState.transfer-platform;
@@ -48,7 +53,7 @@ export component TransferReview inherits ModalShell {
                 font-size: 13px;
             }
         }
-        if InstancesState.transfer-ready && !root.choosing : HorizontalLayout {
+        if !root.undo && InstancesState.transfer-ready && !root.choosing : HorizontalLayout {
             spacing: 6px;
             height: 32px;
             for title[i] in [
@@ -202,6 +207,16 @@ export component TransferReview inherits ModalShell {
                 }
             }
         }
+        if root.undo && !InstancesState.create-busy : ListView {
+            vertical-stretch: 1;
+            for file in InstancesState.transfer-undo-files : Text {
+                text: file;
+                wrap: word-wrap;
+                min-height: 28px;
+                color: Theme.text-primary;
+                font-size: 14px;
+            }
+        }
         if InstancesState.create-busy : Text {
             text: InstancesState.transfer-installing
                 ? I18n.localize("Перевіряємо файли копії…", "Проверяем файлы копии…", "Verifying files…")
@@ -211,7 +226,7 @@ export component TransferReview inherits ModalShell {
             horizontal-alignment: center;
             vertical-alignment: center;
         }
-        if !root.choosing && !InstancesState.create-busy && InstancesState.transfer-rows.length > 0 : ListView {
+        if !root.undo && !root.choosing && !InstancesState.create-busy && InstancesState.transfer-rows.length > 0 : ListView {
             vertical-stretch: 1;
             for row in InstancesState.transfer-rows : Rectangle {
                 height: 72px;
@@ -321,7 +336,7 @@ export component TransferReview inherits ModalShell {
                 }
             }
         }
-        if !root.choosing && !InstancesState.create-busy && InstancesState.transfer-rows.length == 0 : Text {
+        if !root.undo && !root.choosing && !InstancesState.create-busy && InstancesState.transfer-rows.length == 0 : Text {
             vertical-stretch: 1;
             color: Theme.text-muted;
             horizontal-alignment: center;
@@ -362,10 +377,15 @@ export component TransferReview inherits ModalShell {
             spacing: 8px;
             if !InstancesState.create-busy : ObsidianButton {
                 keyboard: true;
-                text: root.choosing ? I18n.localize("Назад","Назад","Back") : InstancesState.transfer-history ? I18n.localize("Закрити", "Закрыть", "Close") : I18n.localize("До версій", "К версиям", "Back to versions");
-                clicked => { if (root.choosing) { InstancesActions.inspect-releases(-1); } else { InstancesActions.transfer-back(); } }
+                text: root.undo || root.choosing ? I18n.localize("Назад","Назад","Back") : InstancesState.transfer-history ? I18n.localize("Закрити", "Закрыть", "Close") : I18n.localize("До версій", "К версиям", "Back to versions");
+                clicked => { if (root.undo) { InstancesState.transfer-undo-confirm = false; } else if (root.choosing) { InstancesActions.inspect-releases(-1); } else { InstancesActions.transfer-back(); } }
             }
-            if !root.choosing && InstancesState.transfer-ready && !InstancesState.create-busy : ObsidianButton {
+            if !root.undo && InstancesState.transfer-ready && InstancesState.transfer-history && !InstancesState.create-busy && InstancesState.transfer-undo-files.length > 0 : ObsidianButton {
+                keyboard: true;
+                text: I18n.localize("Відкат…", "Откат…", "Undo…");
+                clicked => { InstancesState.transfer-undo-confirm = true; }
+            }
+            if !root.undo && !root.choosing && InstancesState.transfer-ready && !InstancesState.create-busy : ObsidianButton {
                 keyboard: true;
                 text: I18n.localize("Звіт", "Отчёт", "Report") + " TXT / JSON";
                 clicked => { InstancesActions.transfer-export(); }
@@ -380,9 +400,10 @@ export component TransferReview inherits ModalShell {
                 keyboard: true;
                 primary: true;
                 width: 226px;
-                enabled: !InstancesState.transfer-rechecked || InstancesState.transfer-new > 0;
-                text: InstancesState.transfer-rechecked ? (InstancesState.transfer-new > 0
+                enabled: !InstancesState.transfer-rechecked || InstancesState.transfer-new > 0 || InstancesState.transfer-manual;
+                text: root.undo ? I18n.localize("Перемістити в архів", "Переместить в архив", "Move to archive") : InstancesState.transfer-rechecked ? (InstancesState.transfer-new > 0
                     ? I18n.localize("Встановити", "Установить", "Install") + " · " + InstancesState.transfer-new
+                    : InstancesState.transfer-manual ? I18n.localize("Зберегти звіт", "Сохранить отчёт", "Save report")
                     : I18n.localize("Нових файлів немає", "Новых файлов нет", "No new files"))
                     : InstancesState.transfer-history ? I18n.localize("Перевірити пропущені", "Проверить пропущенные", "Recheck skipped files")
                     : InstancesState.transfer-count == 0

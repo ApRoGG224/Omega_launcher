@@ -3,7 +3,6 @@ use serde_json::Value;
 
 const MODRINTH_API: &str = "https://api.modrinth.com/v2";
 const CURSEFORGE_API: &str = "https://api.curseforge.com/v1";
-const CURSEFORGE_KEY: &str = "$2a$10$bL4bIL5pUWqfcO7KQtnMReakwtfHbNKh6v1uTpKlzhwoueEJQnPnm";
 const MINECRAFT_GAME_ID: u32 = 432;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -362,7 +361,7 @@ async fn search_curseforge(
     let res = client
         .get(&url)
         .header("Accept", "application/json")
-        .header("x-api-key", CURSEFORGE_KEY)
+        .header("x-api-key", crate::download::curseforge_key()?)
         .send()
         .await
         .map_err(|e| format!("CurseForge request failed: {e}"))?;
@@ -571,9 +570,9 @@ pub async fn fetch_catalog_project_details(
             let desc_url = format!("{CURSEFORGE_API}/mods/{}/description", urlencoding::encode(project_id));
 
             let (mod_res, files_res, desc_res) = tokio::join!(
-                client.get(&mod_url).header("Accept", "application/json").header("x-api-key", CURSEFORGE_KEY).send(),
-                client.get(&files_url).header("Accept", "application/json").header("x-api-key", CURSEFORGE_KEY).send(),
-                client.get(&desc_url).header("Accept", "application/json").header("x-api-key", CURSEFORGE_KEY).send(),
+                client.get(&mod_url).header("Accept", "application/json").header("x-api-key", crate::download::curseforge_key()?).send(),
+                client.get(&files_url).header("Accept", "application/json").header("x-api-key", crate::download::curseforge_key()?).send(),
+                client.get(&desc_url).header("Accept", "application/json").header("x-api-key", crate::download::curseforge_key()?).send(),
             );
 
             let mod_json: Value = mod_res

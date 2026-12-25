@@ -111,6 +111,7 @@ mod tests {
                 sha1: hex::encode(sha1::Sha1::digest(data)),
                 recorded: None,
                 missing: false,
+                folder: false,
             };
             calculate(
                 &mut std::io::Cursor::new(data),

@@ -257,7 +257,10 @@ fn preferences(data: &Path, id: &str) -> Result<instances_edit::InstanceConfigDa
 
 pub(super) fn preferences_digest(data: &Path, id: &str) -> Result<String> {
     Ok(hex::encode(Sha512::digest(
-        serde_json::to_vec(&preferences(data, id)?).map_err(err)?,
+        serde_json::to_vec(&(
+            preferences(data, id)?,
+            super::packs::read(&validate::instance_minecraft_dir(data, id)?)?,
+        )).map_err(err)?,
     )))
 }
 
@@ -400,7 +403,7 @@ impl Plan {
     pub async fn install(&self, data: &Path, stop: &AtomicBool) -> Result<db::DbInstance> {
         check(stop)?;
         match &self.mode {
-            Mode::Update { id, before } => return self.apply_update(data, id, before, stop).await,
+            Mode::Update { id, before, .. } => return self.apply_update(data, id, before, stop).await,
             Mode::New => (),
             _ => return Err("A fresh compatibility check is required".into()),
         }
@@ -448,6 +451,10 @@ impl Plan {
             let Some(r) = &row.release else { continue };
             let dest = game.join(row.destination().unwrap());
             fs::create_dir_all(dest.parent().unwrap()).map_err(err)?;
+            if r.project.starts_with("local:") && src.join(&row.path).symlink_metadata().map_err(err)?.is_dir() {
+                super::packs::copy_folder(&src.join(&row.path), &dest, r, stop)?;
+                continue;
+            }
             let source = pending
                 .source(row, stop)?
                 .or_else(|| {
@@ -467,6 +474,9 @@ impl Plan {
                 None
             };
             jobs.push((r, source, dest, prefix));
+            if r.project.starts_with("local:") {
+                continue;
+            }
             records.push(db::DbModRecord {
                 instance_id: id.clone(),
                 mod_id: r.project.split_once(':').unwrap().1.into(),
@@ -504,6 +514,8 @@ impl Plan {
                 .map(|path| game.join(path)),
             stop,
         )?;
+        super::packs::verify_target(data, &game, &self.target, &self.rows)?;
+        super::packs::restore(&src, &game, &self.target.loader, &self.rows)?;
         for world in self.worlds.iter().filter(|world| world.selected) {
             worlds::archive(&src, temp.path(), world, stop)?;
         }

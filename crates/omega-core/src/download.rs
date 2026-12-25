@@ -31,7 +31,16 @@ struct ModrinthDependency {
     project_id: Option<String>,
 }
 
-pub(crate) const CURSEFORGE_KEY: &str = "$2a$10$bL4bIL5pUWqfcO7KQtnMReakwtfHbNKh6v1uTpKlzhwoueEJQnPnm";
+pub(crate) fn curseforge_key() -> Result<reqwest::header::HeaderValue, String> {
+    let key = std::env::var("CURSEFORGE_API_KEY")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .ok_or("CurseForge requires CURSEFORGE_API_KEY")?;
+    let mut header = reqwest::header::HeaderValue::from_str(key.trim())
+        .map_err(|_| "Invalid CurseForge key")?;
+    header.set_sensitive(true);
+    Ok(header)
+}
 
 #[derive(serde::Deserialize)]
 struct CfFile {
@@ -482,7 +491,7 @@ async fn fetch_curseforge_files(client: &reqwest::Client, mod_id: &str) -> Resul
     let url = format!("https://api.curseforge.com/v1/mods/{mod_id}/files");
     let resp = client
         .get(&url)
-        .header("x-api-key", CURSEFORGE_KEY)
+        .header("x-api-key", crate::download::curseforge_key()?)
         .header("Accept", "application/json")
         .send()
         .await

@@ -957,13 +957,12 @@ pub async fn install_modpack_version(
     let client = reqwest::Client::new();
     let is_numeric = !mod_id.is_empty() && mod_id.chars().all(|c| c.is_ascii_digit());
     if is_numeric {
-        const CF_KEY: &str = "$2a$10$bL4bIL5pUWqfcO7KQtnMReakwtfHbNKh6v1uTpKlzhwoueEJQnPnm";
         emit_log(on_log, "[DOWNLOADER] Fetching CurseForge modpack files...");
         let url = format!("https://api.curseforge.com/v1/mods/{mod_id}/files?pageSize=40");
         let resp = client
             .get(&url)
             .header("Accept", "application/json")
-            .header("x-api-key", CF_KEY)
+            .header("x-api-key", crate::download::curseforge_key()?)
             .send()
             .await
             .map_err(|e| e.to_string())?;
@@ -1034,7 +1033,7 @@ pub async fn install_modpack_version(
             if let Ok(r) = client
                 .get(&f_url)
                 .header("Accept", "application/json")
-                .header("x-api-key", CF_KEY)
+                .header("x-api-key", crate::download::curseforge_key()?)
                 .send()
                 .await
             {

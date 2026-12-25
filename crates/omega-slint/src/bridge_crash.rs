@@ -1,3 +1,4 @@
+use omega_core::crash_diagnosis::duplicates;
 use crate::state::{active_lang, load_or_init_settings, show_toast};
 use crate::{ConsoleActions, ConsoleState, GeminiState, HudActions, HudState, MainWindow};
 use omega_core::crash_cloud;
@@ -20,6 +21,8 @@ pub struct CrashRun {
 
 enum Repair {
     Ram(RamChange),
+    Disable(Vec<duplicates::Duplicate>),
+    Java(crash_diagnosis::JavaChange),
     FabricApi,
     Dependency(omega_core::download::CrashDependency),
 }
@@ -55,6 +58,8 @@ impl CrashPanel {
         cs.set_crash_diagnosis("".into());
         cs.set_crash_evidence("".into());
         cs.set_crash_repair("".into());
+        cs.set_duplicate_files(Default::default());
+        cs.set_duplicate_index(0);
         cs.set_crash_busy(false);
         cs.set_cloud_busy(false);
         cs.set_cloud_signals("".into());
@@ -82,6 +87,9 @@ fn continue_gemini(ui: &MainWindow) {
 
 fn repair_label(change: &Repair, lang: Lang) -> String {
     match change {
+        Repair::Disable(files) => format!("{} · {}", files[0].id,
+            tr(lang, "Вимкнути вибраний файл", "Отключить выбранный файл", "Disable selected file")),
+        Repair::Java(change) => format!("Java {} → {} · {}", change.current, change.target, change.path),
         Repair::Ram(change) => format!("RAM · {} MB → {} MB", change.before_mb, change.after_mb),
         Repair::Dependency(plan) => format!(
             "{} {}", tr(lang, "Встановити", "Установить", "Install"), plan.filename
@@ -282,6 +290,8 @@ pub fn wire(ui: &MainWindow, data_dir: &Path, panel: &CrashPanel) {
             cs.set_crash_diagnosis("".into());
             cs.set_crash_evidence("".into());
             cs.set_crash_repair("".into());
+            cs.set_duplicate_files(Default::default());
+            cs.set_duplicate_index(0);
             cs.set_cloud_signals("".into());
             cs.set_cloud_advice("".into());
             cs.set_cloud_error("".into());
@@ -313,10 +323,18 @@ pub fn wire(ui: &MainWindow, data_dir: &Path, panel: &CrashPanel) {
                             .any(crash_diagnosis::missing_fabric_api)
                     {
                         Some(Repair::FabricApi)
+                    } else if diagnosis.finding == Finding::DuplicateMods {
+                        root.and_then(|root| duplicates::candidates(&root, &run.loader).ok())
+                            .filter(|files| files.len() >= 2)
+                            .map(Repair::Disable)
+                    } else if diagnosis.finding == Finding::JavaVersion {
+                        root.and_then(|root| {
+                            crash_diagnosis::propose_java_change(&root, &run.version, &diagnosis.evidence)
+                        }).map(Repair::Java)
                     } else {
                         root.filter(|root| {
                             diagnosis.finding == Finding::JavaHeap
-                                && !crash_diagnosis::has_ram_backup(root)
+                                && !crash_diagnosis::has_config_backup(root)
                         })
                         .and_then(|root| {
                             crash_diagnosis::propose_ram_increase(&root, settings.ram_mb).ok()
@@ -370,6 +388,15 @@ pub fn wire(ui: &MainWindow, data_dir: &Path, panel: &CrashPanel) {
                             cs.set_crash_evidence(diagnosis.evidence.into());
                             if let Some(change) = change.as_ref() {
                                 cs.set_crash_repair(repair_label(change, lang).into());
+                            }
+                            if let Some(Repair::Disable(files)) = &change {
+                                let prompt = tr(lang, "Виберіть дублікат", "Выберите дубликат", "Choose duplicate");
+                                let mut labels = vec![slint::SharedString::from(prompt)];
+                                labels.extend(files.iter().map(|file| {
+                                    slint::SharedString::from(format!("{} · {}", file.name, file.version))
+                                }));
+                                cs.set_duplicate_files(std::rc::Rc::new(slint::VecModel::from(labels)).into());
+                                cs.set_duplicate_index(0);
                             }
                             session.change = change;
                             drop(session);
@@ -479,6 +506,12 @@ pub fn wire(ui: &MainWindow, data_dir: &Path, panel: &CrashPanel) {
                     return;
                 };
                 let run = run.clone();
+                if let Some(Repair::Disable(files)) = &session.change {
+                    let index = win.global::<ConsoleState>().get_duplicate_index();
+                    if index < 1 || index as usize > files.len() {
+                        return;
+                    }
+                }
                 let Some(change) = session.change.take() else {
                     return;
                 };
@@ -486,14 +519,40 @@ pub fn wire(ui: &MainWindow, data_dir: &Path, panel: &CrashPanel) {
                 (run, change)
             };
             let cs = win.global::<ConsoleState>();
+            let selected = cs.get_duplicate_index();
             cs.set_crash_repair("".into());
+            cs.set_duplicate_files(Default::default());
+            cs.set_duplicate_index(0);
             cs.set_crash_fix_busy(true);
             let dir = dir.clone();
             let ui = win.as_weak();
             tokio::spawn(async move {
                 let id = run.instance_id.clone();
+                let disables_mod = matches!(change, Repair::Disable(_));
+                let switches_java = matches!(change, Repair::Java(_));
                 let installs_mod = matches!(change, Repair::FabricApi | Repair::Dependency(_));
                 let result = match change {
+                    Repair::Disable(files) => {
+                        let worker_id = id.clone();
+                        let worker_dir = dir.clone();
+                        let loader = run.loader.clone();
+                        tokio::task::spawn_blocking(move || {
+                            let root = checked_root(&worker_dir, &worker_id)?;
+                            duplicates::disable(&root, &loader, &files[selected as usize - 1])
+                        })
+                        .await
+                        .unwrap_or_else(|err| Err(err.to_string()))
+                    }
+                    Repair::Java(change) => {
+                        let worker_id = id.clone();
+                        let worker_dir = dir.clone();
+                        tokio::task::spawn_blocking(move || {
+                            let root = checked_root(&worker_dir, &worker_id)?;
+                            crash_diagnosis::apply_java_change(&root, &change)
+                        })
+                        .await
+                        .unwrap_or_else(|err| Err(err.to_string()))
+                    }
                     Repair::Ram(change) => {
                         let worker_id = id.clone();
                         let worker_dir = dir.clone();
@@ -516,7 +575,11 @@ pub fn wire(ui: &MainWindow, data_dir: &Path, panel: &CrashPanel) {
                         Ok(()) => {
                             show_toast(
                                 &win,
-                                if installs_mod {
+                                if disables_mod {
+                                    tr(lang, "Дублікат вимкнено", "Дубликат отключён", "Duplicate disabled")
+                                } else if switches_java {
+                                    tr(lang, "Java змінено", "Java изменена", "Java updated")
+                                } else if installs_mod {
                                     tr(
                                         lang,
                                         "Залежність встановлено",
@@ -570,9 +633,14 @@ pub fn wire(ui: &MainWindow, data_dir: &Path, panel: &CrashPanel) {
                 let worker_dir = dir.clone();
                 let result = tokio::task::spawn_blocking(move || {
                     let root = checked_root(&worker_dir, &id)?;
-                    let conn = omega_core::db::init_db(&worker_dir)?;
-                    if !omega_core::download::undo_crash_dependency(&conn, &root, &id)? {
-                        crash_diagnosis::undo_ram_change(&root)?;
+                    use crash_diagnosis::LastRepair;
+                    match crash_diagnosis::last_repair(&root)? {
+                        LastRepair::Duplicate => { duplicates::undo(&root)?; }
+                        LastRepair::Settings => crash_diagnosis::undo_config_change(&root)?,
+                        LastRepair::Dependency => {
+                            let conn = omega_core::db::init_db(&worker_dir)?;
+                            omega_core::download::undo_crash_dependency(&conn, &root, &id)?;
+                        }
                     }
                     Ok::<_, String>(())
                 })
@@ -647,7 +715,7 @@ async fn validate_gemini_action(
             let dir = dir.to_owned();
             tokio::task::spawn_blocking(move || {
                 let settings = load_or_init_settings(&dir);
-                if crash_diagnosis::has_ram_backup(&root) {
+                if crash_diagnosis::has_config_backup(&root) {
                     return None;
                 }
                 crash_diagnosis::propose_ram_increase(&root, settings.ram_mb)

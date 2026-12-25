@@ -357,7 +357,7 @@ pub(super) async fn exact_release(
             let doc = json(
                 client
                     .get(format!("{CF}/mods/{id}/files/{version}"))
-                    .header("x-api-key", crate::download::CURSEFORGE_KEY),
+                    .header("x-api-key", crate::download::curseforge_key().map_err(|_| Reason::Restricted)?),
             )
             .await?;
             curseforge(&doc["data"], id, kind, target)?
@@ -421,7 +421,7 @@ pub(super) async fn available(
                     "{CF}/mods/{id}/files?gameVersion={}&index={offset}&pageSize=50",
                     urlencoding::encode(&t.version)
                 ))
-                .header("x-api-key", crate::download::CURSEFORGE_KEY),
+                .header("x-api-key", crate::download::curseforge_key().map_err(|_| Reason::Restricted)?),
             )
             .await?
         };
@@ -491,7 +491,7 @@ async fn recorded_project(c: &Client, s: &Source, stop: &AtomicBool) -> Lookup<S
             }
             let page = json(
                 c.get(format!("{CF}/mods/{id}/files?index={offset}&pageSize=50"))
-                    .header("x-api-key", crate::download::CURSEFORGE_KEY),
+                    .header("x-api-key", crate::download::curseforge_key().map_err(|_| Reason::Restricted)?),
             )
             .await?;
             let files = page["data"].as_array().ok_or(Reason::Network)?;
@@ -559,7 +559,7 @@ fn exact_project(doc: &Value, fingerprint: u32, src: &Source) -> Lookup<String> 
 async fn fingerprint_matches(c: &Client, values: &[u32]) -> Lookup<Value> {
     json(
         c.post(format!("{CF}/fingerprints/432"))
-            .header("x-api-key", crate::download::CURSEFORGE_KEY)
+            .header("x-api-key", crate::download::curseforge_key().map_err(|_| Reason::Restricted)?)
             .json(&json!({"fingerprints":values})),
     )
     .await
@@ -593,7 +593,7 @@ async fn identify_batch(
         }
         hashes.insert(src.sha512.clone(), found);
     }
-    if !unresolved.is_empty() {
+    if !unresolved.is_empty() && crate::download::curseforge_key().is_ok() {
         check(stop)?;
         let values: Vec<_> = unresolved.iter().map(|(value, _)| *value).collect();
         let matches = fingerprint_matches(c, &values).await;
@@ -635,7 +635,7 @@ pub(super) async fn search(
             Err(Reason::Excluded)
         } else if src.missing {
             Err(Reason::Missing)
-        } else if src.sha512.is_empty()
+        } else if src.folder || src.sha512.is_empty()
             || src.kind() == "texturepacks"
             || !src
                 .path
@@ -787,7 +787,7 @@ mod tests {
         let file = json(
             client
                 .get(format!("{CF}/mods/1675412/files/10516049"))
-                .header("x-api-key", crate::download::CURSEFORGE_KEY),
+                .header("x-api-key", crate::download::curseforge_key().unwrap()),
         )
         .await
         .unwrap();
@@ -878,6 +878,7 @@ mod tests {
             size: 21465,
             recorded: None,
             missing: false,
+            folder: false,
         }
     }
 

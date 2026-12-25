@@ -17,7 +17,7 @@ fn target_instance(
 }
 
 fn verify_installed(current: &[Source], rows: &[Row]) -> Result<()> {
-    let mut present = BTreeSet::new();
+    let mut changed = Vec::new();
     for row in rows {
         let Some(file) = &row.release else { continue };
         let expected = row.destination().ok_or("Invalid report")?;
@@ -25,14 +25,68 @@ fn verify_installed(current: &[Source], rows: &[Row]) -> Result<()> {
             .iter()
             .any(|item| item.path == expected && item.matches(file))
         {
-            return Err(format!("File changed · {expected}"));
+            changed.push(expected);
         }
-        present.insert(expected);
     }
-    if let Some(other) = current.iter().find(|s| !present.contains(&s.path)) {
-        return Err(format!("Manual change · {}", other.path));
+    if !changed.is_empty() {
+        return Err(format!("Files changed · {}", changed.join(", ")));
     }
     Ok(())
+}
+
+// A matching user-installed file needs no download or database replacement.
+pub(super) fn reconcile(current: &[Source], rows: &mut [Row]) -> Result<bool> {
+    let mut manual = false;
+    let mut paths = BTreeSet::new();
+    for row in rows {
+        let Some(expected) = row.destination() else {
+            continue;
+        };
+        let file = row.release.as_mut().ok_or("Invalid report")?;
+        if !file.url.is_empty() {
+            let mut matches = current.iter().filter(|src| {
+                !src.missing
+                    && !src.folder
+                    && src.matches(file)
+                    && expected.starts_with(&format!("{}/", src.kind()))
+                    && src.disabled() == expected.ends_with(".disabled")
+            });
+            if let Some(src) = matches.next() {
+                if matches.next().is_some() {
+                    return Err(format!("Duplicate files · {expected}"));
+                }
+                let name = src.path.split_once('/').ok_or("Invalid file name")?.1;
+                let name = name.strip_suffix(".disabled").unwrap_or(name);
+                let extension = if src.kind() == "mods" { ".jar" } else { ".zip" };
+                if !name.to_ascii_lowercase().ends_with(extension)
+                    || validate::validate_world_name(name)? != name
+                    || name.contains(':')
+                    || name.contains(char::is_control)
+                {
+                    return Err(format!("Invalid file name · {name}"));
+                }
+                file.filename = name.to_owned();
+                file.url.clear();
+                row.detail = "manual".into();
+                manual = true;
+            }
+        }
+        if file.url.is_empty() {
+            let actual = row.destination().ok_or("Invalid report")?;
+            if !paths.insert(actual.clone()) {
+                return Err(format!("Conflict · {actual}"));
+            }
+        }
+    }
+    let changes = current
+        .iter()
+        .filter(|src| !paths.contains(&src.path))
+        .map(|src| src.path.as_str())
+        .collect::<Vec<_>>();
+    if !changes.is_empty() {
+        return Err(format!("Manual change · {}", changes.join(", ")));
+    }
+    Ok(manual)
 }
 
 // Every file is added with no-clobber semantics. A failed transaction only
@@ -82,17 +136,22 @@ impl Plan {
         {
             return Err("Invalid transfer report".into());
         }
-        p.mode = Mode::History(id.into());
+        let paths = read_undo(&conn, id)?.map(|u| u.paths).unwrap_or_default();
+        p.mode = Mode::History(id.into(), paths);
         Ok(p)
     }
 
     pub fn mode_is_history(&self) -> bool {
-        matches!(self.mode, Mode::History(_) | Mode::Update { .. })
+        matches!(self.mode, Mode::History(..) | Mode::Update { .. })
     }
 
     pub fn already_present(&self, row: &Row) -> bool {
         matches!(self.mode, Mode::Update { .. })
             && row.release.as_ref().is_some_and(|r| r.url.is_empty())
+    }
+
+    pub fn has_manual_changes(&self) -> bool {
+        matches!(self.mode, Mode::Update { manual: true, .. })
     }
 
     pub fn additions(&self) -> usize {
@@ -103,7 +162,7 @@ impl Plan {
     }
 
     pub async fn recheck(&self, data: &Path, stop: &AtomicBool) -> Result<Self> {
-        let Mode::History(id) = &self.mode else {
+        let Mode::History(id, _) = &self.mode else {
             return Err("Open the latest report".into());
         };
         target_instance(&db::init_db(data)?, id, &self.target)?;
@@ -137,7 +196,8 @@ impl Plan {
         self.update_plan(id, before, rows)
     }
 
-    fn update_plan(&self, id: &str, before: Vec<Source>, rows: Vec<Row>) -> Result<Self> {
+    fn update_plan(&self, id: &str, before: Vec<Source>, mut rows: Vec<Row>) -> Result<Self> {
+        let manual = reconcile(&before, &mut rows)?;
         for old in self.rows.iter().filter_map(|r| r.release.as_ref()) {
             if !rows
                 .iter()
@@ -162,6 +222,7 @@ impl Plan {
             mode: Mode::Update {
                 id: id.into(),
                 before,
+                manual,
             },
             choices: Choices::default(),
         })
@@ -176,11 +237,11 @@ impl Plan {
     ) -> Result<db::DbInstance> {
         let mut conn = db::init_db(data)?;
         let instance = target_instance(&conn, id, &self.target)?;
-        if self.additions() == 0 {
-            return Ok(instance);
-        }
         if scan(data, id, stop)? != before {
             return Err("Files changed".into());
+        }
+        if self.additions() == 0 && !self.has_manual_changes() {
+            return Ok(instance);
         }
         let root = validate::instance_root_dir(data, id)?;
         let temp = tempfile::tempdir_in(&root).map_err(err)?;
@@ -217,6 +278,7 @@ impl Plan {
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(err)?;
         target_instance(&tx, id, &self.target)?;
+        let existing = db::list_installed_mods(&tx, id)?;
         let mut applied = Additions::default();
         for (stage, dest, file) in additions {
             let parent = dest.parent().unwrap();
@@ -225,6 +287,12 @@ impl Plan {
             }
             applied.add(&stage, &dest)?;
             let project = file.project.split_once(':').ok_or("Invalid project")?.1;
+            if existing
+                .iter()
+                .any(|m| m.mod_id == project || m.filename == file.filename)
+            {
+                return Err(format!("Already registered · {}", file.filename));
+            }
             db::record_installed_mod(
                 &tx,
                 &db::DbModRecord {
@@ -239,10 +307,145 @@ impl Plan {
         let report = temp.path().join("report");
         fs::write(&report, serde_json::to_vec_pretty(self).map_err(err)?).map_err(err)?;
         applied.add(&report, &root.join(format!("transfer-{attempt}.json")))?;
+        let paths = self
+            .rows
+            .iter()
+            .filter(|r| !self.already_present(r))
+            .filter_map(Row::destination)
+            .collect::<Vec<_>>();
+        if !paths.is_empty() {
+            remember_update(&tx, id, paths)?;
+        } else {
+            db::kv_delete(&tx, &undo_key(id))?;
+        }
         self.save_history(&tx, id)?;
         check(stop)?;
         tx.commit().map_err(err)?;
         applied.0.clear();
+        Ok(instance)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Undo {
+    previous: String,
+    paths: Vec<String>,
+}
+
+fn undo_key(id: &str) -> String {
+    format!("transfer_undo_v1/{id}")
+}
+
+fn read_undo(conn: &rusqlite::Connection, id: &str) -> Result<Option<Undo>> {
+    db::kv_get(conn, &undo_key(id))?
+        .map(|raw| serde_json::from_str(&raw).map_err(err))
+        .transpose()
+}
+
+pub(super) fn remember_update(
+    conn: &rusqlite::Connection,
+    id: &str,
+    paths: Vec<String>,
+) -> Result<()> {
+    let previous = db::kv_get(conn, &key(id))?.ok_or("No previous report")?;
+    db::kv_set(
+        conn,
+        &undo_key(id),
+        &serde_json::to_string(&Undo { previous, paths }).map_err(err)?,
+    )
+}
+
+// Keep the archived links even when a later edit prevents restoring the original name.
+#[derive(Default)]
+struct Moved(Vec<(PathBuf, PathBuf)>);
+
+impl Drop for Moved {
+    fn drop(&mut self) {
+        for (archive, original) in self.0.iter().rev() {
+            let _ = fs::hard_link(archive, original);
+        }
+    }
+}
+
+impl Plan {
+    pub fn undo_files(&self) -> &[String] {
+        match &self.mode {
+            Mode::History(_, paths) => paths,
+            _ => &[],
+        }
+    }
+
+    pub fn undo_update(&self, data: &Path, stop: &AtomicBool) -> Result<db::DbInstance> {
+        let Mode::History(id, paths) = &self.mode else {
+            return Err("Open the latest report".into());
+        };
+        let current = scan(data, id, stop)?;
+        let root = validate::instance_root_dir(data, id)?;
+        let mut conn = db::init_db(data)?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(err)?;
+        let instance = target_instance(&tx, id, &self.target)?;
+        let undo = read_undo(&tx, id)?.ok_or("No update to undo")?;
+        if paths.is_empty()
+            || paths != &undo.paths
+            || db::kv_get(&tx, &key(id))?.as_deref()
+                != Some(serde_json::to_string(self).map_err(err)?.as_str())
+        {
+            return Err("Report changed".into());
+        }
+        let old: Plan = serde_json::from_str(&undo.previous).map_err(err)?;
+        let mut files = Vec::new();
+        for path in paths {
+            let row = self
+                .rows
+                .iter()
+                .find(|r| r.destination().as_ref() == Some(path))
+                .ok_or("Unknown file")?;
+            let file = row.release.as_ref().ok_or("Missing release")?;
+            let project = file.project.split_once(':').ok_or("Missing project")?.1;
+            if row.detail == "manual"
+                || old
+                    .rows
+                    .iter()
+                    .any(|r| r.destination().as_ref() == Some(path))
+                || !current
+                    .iter()
+                    .any(|s| &s.path == path && !s.folder && !s.missing && s.matches(file))
+            {
+                return Err(format!("File changed · {path}"));
+            }
+            let count = tx.execute("DELETE FROM installed_mods WHERE instance_id=?1 AND mod_id=?2 AND version=?3 AND filename=?4",
+                rusqlite::params![id, project, file.id, file.filename]).map_err(err)?;
+            if count != 1 {
+                return Err(format!("Registration changed · {path}"));
+            }
+            files.push((root.join("minecraft").join(path), file));
+        }
+        let archive = root.join(format!("transfer-undo-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&archive).map_err(err)?;
+        let mut moved = Moved::default();
+        for (path, file) in files {
+            check(stop)?;
+            let kind = path.parent().unwrap();
+            if !directory(kind)? || !path.symlink_metadata().map_err(err)?.is_file() {
+                return Err("File changed".into());
+            }
+            let folder = archive.join(kind.file_name().unwrap());
+            fs::create_dir_all(&folder).map_err(err)?;
+            let backup = folder.join(path.file_name().unwrap());
+            fs::hard_link(&path, &backup).map_err(err)?;
+            if !install::verified(&backup, file, stop)? {
+                return Err(format!("File changed · {}", file.filename));
+            }
+            fs::remove_file(&path).map_err(err)?;
+            moved.0.push((backup, path));
+        }
+        db::kv_set(&tx, &key(id), &undo.previous)?;
+        db::kv_delete(&tx, &undo_key(id))?;
+        check(stop)?;
+        tx.commit().map_err(err)?;
+        moved.0.clear();
         Ok(instance)
     }
 }

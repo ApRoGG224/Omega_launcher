@@ -419,6 +419,7 @@ fn checked_rows(manifest: &Manifest, releases: Projects) -> Vec<Row> {
             sha1: String::new(),
             recorded: None,
             missing: false,
+            folder: false,
         });
         ids.push(Ok(item.project.clone()));
     }

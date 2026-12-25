@@ -1,5 +1,6 @@
 // Console Screen: Channel/Level Filters, Log Search, Line Numbers, Copy, Export, Open Logs, Kill Process.
 import { ListView, ScrollView } from "std-widgets.slint";
+import { ComboBox } from "std-widgets.slint";
 import { Theme, I18n, HudState } from "../globals.slint";
 import { ObsidianButton } from "../components.slint";
 
@@ -40,6 +41,8 @@ export global ConsoleState {
     in-out property <string> crash-diagnosis;
     in-out property <string> crash-evidence;
     in-out property <string> crash-repair;
+    in-out property <[string]> duplicate-files;
+    in-out property <int> duplicate-index: 0;
     in-out property <bool> crash-busy;
     in-out property <bool> crash-fix-busy;
     in-out property <string> cloud-signals;
@@ -335,24 +338,32 @@ export component ConsoleScreenView inherits Rectangle {
                     wrap: word-wrap;
                     font-size: 12px;
                 }
+                if ConsoleState.duplicate-files.length > 0 : ComboBox {
+                    model: ConsoleState.duplicate-files;
+                    current-index <=> ConsoleState.duplicate-index;
+                    enabled: !ConsoleState.crash-fix-busy;
+                }
                 if ConsoleState.crash-repair != "" : HorizontalLayout {
                     spacing: 8px;
                     Text {
                         horizontal-stretch: 1;
                         text: ConsoleState.crash-repair;
+                        wrap: word-wrap;
                         color: Theme.text-primary;
                         vertical-alignment: center;
                     }
                     ObsidianButton {
                         height: 30px;
                         text: I18n.localize("Застосувати", "Применить", "Apply");
-                        enabled: !ConsoleState.crash-fix-busy && !HudState.game-running;
+                        enabled: !ConsoleState.crash-fix-busy && !HudState.game-running
+                            && (ConsoleState.duplicate-files.length == 0 || ConsoleState.duplicate-index > 0);
                         clicked => { ConsoleActions.apply-crash-repair(false); }
                     }
                     ObsidianButton {
                         height: 30px;
                         text: I18n.localize("Застосувати й запустити", "Применить и запустить", "Apply and launch");
-                        enabled: !ConsoleState.crash-fix-busy && !HudState.game-running;
+                        enabled: !ConsoleState.crash-fix-busy && !HudState.game-running
+                            && (ConsoleState.duplicate-files.length == 0 || ConsoleState.duplicate-index > 0);
                         clicked => { ConsoleActions.apply-crash-repair(true); }
                     }
                 }

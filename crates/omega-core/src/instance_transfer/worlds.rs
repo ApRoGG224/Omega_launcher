@@ -7,11 +7,11 @@ use zip::{write::SimpleFileOptions, ZipArchive, ZipWriter};
 pub struct World {
     pub name: String,
     pub size: u64,
-    digest: String,
+    pub(super) digest: String,
     pub selected: bool,
 }
 
-fn walk(
+pub(super) fn walk(
     root: &Path,
     dir: &Path,
     depth: usize,
@@ -55,7 +55,7 @@ fn walk(
     Ok(())
 }
 
-fn inventory(
+pub(super) fn inventory(
     saves: &Path,
     name: &str,
     stop: &AtomicBool,

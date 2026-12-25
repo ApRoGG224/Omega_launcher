@@ -237,6 +237,14 @@ fn inspect<R: Read + Seek>(
     Ok(Some(manifest))
 }
 
+pub(crate) fn declared_mods(
+    path: &std::path::Path,
+    loader: &str,
+) -> Result<Vec<(String, String)>> {
+    let files = loaders::read(path, loader, &mut Providers::new(), &AtomicBool::new(false))?;
+    Ok(files.into_iter().map(|m| (m.id, m.version)).collect())
+}
+
 pub(super) fn validate(
     target: &InstanceTemplate,
     platform: &str,

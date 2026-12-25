@@ -54,6 +54,7 @@ fn nine_items_with_a_new_library_then_two_more_releases() {
             size: 1,
             recorded: None,
             missing: false,
+            folder: false,
         })
         .collect::<Vec<_>>();
     let ids = [
@@ -392,6 +393,7 @@ fn shared_helper_is_deduplicated_for_large_packs_and_removed_when_deselected() {
                 size: 1,
                 recorded: None,
                 missing: false,
+                folder: false,
             });
             ids.push(Ok(file.project.clone()));
             projects.insert(file.project.clone(), Ok(file));
@@ -729,4 +731,235 @@ async fn check_library_replacement(plan: &Plan, mods: &Path, stop: &AtomicBool) 
         assert!(!folder.join(format!("{id}.jar")).exists());
     }
     assert!(mods.join("coords.jar").exists());
+}
+
+#[test]
+fn restores_only_selected_packs_in_source_order_and_checks_shader_engine() {
+    let source = tempfile::tempdir().unwrap();
+    let game = tempfile::tempdir().unwrap();
+    let src = source.path();
+    let dest = game.path();
+    fs::write(
+        src.join("options.txt"),
+        "lang:uk_ua\nresourcePacks:[\"vanilla\",\"file/b.zip\",\"file/gone.zip\",\"file/a.zip\"]\n",
+    )
+    .unwrap();
+    fs::create_dir(src.join("config")).unwrap();
+    fs::write(
+        src.join("config/iris.properties"),
+        "enableShaders=true\nshaderPack=sky.zip\nunrelated=1\n",
+    )
+    .unwrap();
+    let make = |path: &str, name: &str| {
+        let mut file = release(name, "");
+        file.filename = name.into();
+        file.loaders = vec!["iris".into()];
+        Row {
+            path: path.into(),
+            release: Some(file),
+            reason: None,
+            reuse: false,
+            dependency: false,
+            detail: String::new(),
+        }
+    };
+    let mut rows = vec![
+        make("resourcepacks/a.zip", "a-2.zip"),
+        make("resourcepacks/b.zip", "b-2.zip"),
+        make("shaderpacks/sky.zip", "sky-2.zip"),
+    ];
+    packs::restore(src, dest, "Fabric", &rows).unwrap();
+    assert_eq!(
+        fs::read_to_string(dest.join("options.txt")).unwrap(),
+        "resourcePacks:[\"vanilla\",\"file/b-2.zip\",\"file/a-2.zip\"]\n"
+    );
+    assert!(!dest.join("config").exists());
+    fs::create_dir(dest.join("mods")).unwrap();
+    let mut jar = zip::ZipWriter::new(fs::File::create(dest.join("mods/engine.jar")).unwrap());
+    jar.start_file("fabric.mod.json", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    jar.write_all(br#"{"schemaVersion":1,"id":"iris","version":"1.8"}"#)
+        .unwrap();
+    jar.finish().unwrap();
+    rows.push(make("mods/engine.jar", "engine.jar"));
+    packs::restore(src, dest, "Fabric", &rows).unwrap();
+    assert_eq!(
+        fs::read_to_string(dest.join("config/iris.properties")).unwrap(),
+        "enableShaders=true\nshaderPack=sky-2.zip\n"
+    );
+}
+
+#[tokio::test]
+async fn transfers_local_resource_folders_and_zips_only_with_matching_metadata() {
+    fn archive(path: &Path, name: &str, doc: &str) {
+        let mut out = zip::ZipWriter::new(fs::File::create(path).unwrap());
+        out.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        out.write_all(doc.as_bytes()).unwrap();
+        out.finish().unwrap();
+    }
+    let (dir, mut plan) = fixture();
+    let data = dir.path();
+    let stop = AtomicBool::new(false);
+    let version = &plan.target.version;
+    let jar = data.join("versions").join(version);
+    fs::create_dir_all(&jar).unwrap();
+    archive(
+        &jar.join(format!("{version}.jar")),
+        "version.json",
+        &serde_json::json!({"id":version,"pack_version":{"resource":46}}).to_string(),
+    );
+    let game = data.join("instances/source/minecraft");
+    let packs_dir = game.join("resourcepacks");
+    fs::create_dir_all(packs_dir.join("Лес/assets")).unwrap();
+    fs::write(packs_dir.join("Лес/assets/demo"), b"green").unwrap();
+    fs::write(
+        packs_dir.join("Лес/pack.mcmeta"),
+        r#"{"pack":{"pack_format":42,"supported_formats":[42,46]}}"#,
+    )
+    .unwrap();
+    archive(
+        &packs_dir.join("clouds.zip"),
+        "pack.mcmeta",
+        r#"{"pack":{"pack_format":46}}"#,
+    );
+    archive(
+        &packs_dir.join("old.zip"),
+        "pack.mcmeta",
+        r#"{"pack":{"pack_format":15}}"#,
+    );
+    fs::write(
+        game.join("options.txt"),
+        r#"resourcePacks:["file/Лес","file/old.zip","file/clouds.zip"]"#,
+    )
+    .unwrap();
+    plan.preferences_hash = install::preferences_digest(data, "source").unwrap();
+    plan.snapshot = scan(data, "source", &stop).unwrap();
+    let mut ids = vec![Err(Reason::Unknown); plan.snapshot.len()];
+    let mut projects = Projects::new();
+    packs::local_packs(
+        data,
+        &game,
+        &plan.target,
+        &plan.snapshot,
+        &mut ids,
+        &mut projects,
+    );
+    assert_eq!(projects.len(), 2);
+    plan.rows = resolve(&plan.snapshot, &ids, projects);
+    let copy = plan.install(data, &stop).await.unwrap();
+    let copy = validate::instance_minecraft_dir(data, &copy.id).unwrap();
+    assert!(!copy.join("resourcepacks/old.zip").exists());
+    assert!(copy.join("resourcepacks/clouds.zip").is_file());
+    assert_eq!(
+        fs::read_to_string(copy.join("options.txt")).unwrap().trim(),
+        r#"resourcePacks:["file/Лес","file/clouds.zip"]"#
+    );
+    fs::write(packs_dir.join("Лес/assets/demo"), b"blue").unwrap();
+    assert_eq!(
+        fs::read(copy.join("resourcepacks/Лес/assets/demo")).unwrap(),
+        b"green"
+    );
+    assert!(plan.install(data, &stop).await.is_err());
+}
+
+#[test]
+fn recheck_recognizes_only_unique_matching_manual_downloads() {
+    let mut file = release("map", "");
+    file.url = "https://cdn.modrinth.com/map.jar".into();
+    let source = Source {
+        path: "mods/renamed.jar".into(),
+        sha512: file.hash.clone(),
+        sha1: String::new(),
+        size: file.size,
+        recorded: None,
+        missing: false,
+        folder: false,
+    };
+    let row = Row {
+        path: "mods/map.jar".into(),
+        release: Some(file),
+        reason: None,
+        dependency: false,
+        detail: String::new(),
+        reuse: false,
+    };
+    for other in ["mods/renamed.jar.disabled", "resourcepacks/renamed.zip"] {
+        let mut wrong = source.clone();
+        wrong.path = other.into();
+        assert!(history::reconcile(&[wrong], &mut [row.clone()]).is_err());
+    }
+    let mut wrong = source.clone();
+    wrong.sha512 = "b".repeat(128);
+    assert!(history::reconcile(&[wrong], &mut [row.clone()]).is_err());
+    let mut duplicate = source.clone();
+    duplicate.path = "mods/other.jar".into();
+    assert!(history::reconcile(&[source.clone(), duplicate], &mut [row.clone()]).is_err());
+    let mut rows = [row];
+    assert!(history::reconcile(std::slice::from_ref(&source), &mut rows).unwrap());
+    assert_eq!(rows[0].detail, "manual");
+    assert_eq!(rows[0].destination(), Some(source.path.clone()));
+    assert!(rows[0].release.as_ref().unwrap().url.is_empty());
+    assert!(!history::reconcile(&[source], &mut rows).unwrap());
+}
+
+#[tokio::test]
+async fn undo_update_preserves_edits_and_recovers_from_database_failure() {
+    let (dir, plan) = fixture();
+    let stop = AtomicBool::new(false);
+    let data = dir.path();
+    let id = plan.install(data, &stop).await.unwrap().id;
+    let conn = db::init_db(data).unwrap();
+    let game = validate::instance_minecraft_dir(data, &id).unwrap();
+    let added = "mods/extra.jar.disabled";
+    let path = game.join(added);
+    let mut update = Plan::history(data, &id).unwrap();
+    history::remember_update(&conn, &id, vec![added.into()]).unwrap();
+    fs::write(&path, b"updated").unwrap();
+    let mut file = release("extra", "");
+    file.hash = hash_file(&path, &stop).unwrap().0;
+    db::record_installed_mod(
+        &conn,
+        &db::DbModRecord {
+            instance_id: id.clone(),
+            mod_id: "extra".into(),
+            version: Some(file.id.clone()),
+            filename: file.filename.clone(),
+        },
+    )
+    .unwrap();
+    update.rows.push(Row {
+        path: added.into(),
+        release: Some(file),
+        reason: None,
+        dependency: true,
+        detail: String::new(),
+        reuse: false,
+    });
+    update.save_history(&conn, &id).unwrap();
+    let report = Plan::history(data, &id).unwrap();
+    assert_eq!(report.undo_files(), &[added]);
+    fs::write(&path, b"changed").unwrap();
+    assert!(report
+        .undo_update(data, &stop)
+        .unwrap_err()
+        .contains("changed"));
+    assert_eq!(fs::read(&path).unwrap(), b"changed");
+    fs::write(&path, b"updated").unwrap();
+    conn.execute_batch("CREATE TRIGGER reject_undo BEFORE DELETE ON app_kv BEGIN SELECT RAISE(ABORT,'blocked'); END;").unwrap();
+    assert!(report
+        .undo_update(data, &stop)
+        .unwrap_err()
+        .contains("blocked"));
+    assert_eq!(fs::read(&path).unwrap(), b"updated");
+    assert_eq!(db::list_installed_mods(&conn, &id).unwrap().len(), 2);
+    conn.execute_batch("DROP TRIGGER reject_undo;").unwrap();
+    let manual = game.join("mods/custom.jar");
+    fs::write(&manual, b"keep").unwrap();
+    report.undo_update(data, &stop).unwrap();
+    assert!(!path.exists());
+    assert_eq!(fs::read(manual).unwrap(), b"keep");
+    assert_eq!(db::list_installed_mods(&conn, &id).unwrap().len(), 1);
+    assert!(Plan::history(data, &id).unwrap().undo_files().is_empty());
+    assert!(report.undo_update(data, &stop).is_err());
 }
