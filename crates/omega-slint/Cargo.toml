@@ -18,5 +18,13 @@ sha2 = "0.10"
 tempfile = "3"
 keyring = { version = "3.6.3", features = ["apple-native", "windows-native", "async-secret-service", "crypto-rust", "async-io"] }
 
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56"
+uds_windows = "1.2.1"
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+rfd = { version = "0.17.2", default-features = false }
+arboard = { version = "3.7.0", default-features = false }
+
 [build-dependencies]
 slint-build = "1.9"

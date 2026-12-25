@@ -1,0 +1,54 @@
+name: Native Slint
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+    paths:
+      - ".github/workflows/native-slint.yml"
+      - "crates/**"
+      - "Cargo.*"
+      - "public/textures/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-slint-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libfontconfig1-dev libdbus-1-dev libssl-dev libwayland-dev
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked -p omega-core --lib
+      - run: cargo build --locked --release -p omega-slint
+      - name: Archive executable
+        if: runner.os != 'Windows'
+        run: tar -czf omega-slint.tar.gz -C target/release omega-slint
+      - name: Archive executable
+        if: runner.os == 'Windows'
+        run: Compress-Archive -Path target/release/omega-slint.exe -DestinationPath omega-slint.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: omega-slint-${{ runner.os }}-${{ runner.arch }}
+          path: |
+            omega-slint.tar.gz
+            omega-slint.zip
+          if-no-files-found: error
+          retention-days: 7

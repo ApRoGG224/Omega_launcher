@@ -20,7 +20,10 @@ mod window_geometry;
 use image::RgbaImage;
 use slint::ComponentHandle;
 use std::io::{BufRead, BufReader, Read, Write};
+#[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
+#[cfg(windows)]
+use uds_windows::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::{Arc, Mutex as StdMutex};
 
@@ -184,10 +187,15 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         std::env::set_var("SLINT_BACKEND", "winit");
     }
 
-    let launch_target = parse_launch_arg(std::env::args());
     let template_link = std::env::args().skip(1).find(|arg| {
         bridge_share::is_link(arg)
     });
+    // A protocol invocation can only open the import preview.
+    let launch_target = if template_link.is_some() || std::env::args().nth(1).as_deref() == Some("--import-link") {
+        None
+    } else {
+        parse_launch_arg(std::env::args())
+    };
     let data_dir = omega_core::util::app_data_dir();
     let sock_path = data_dir.join("omega-slint.sock");
 

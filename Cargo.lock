@@ -4895,6 +4895,7 @@ dependencies = [
 name = "omega-slint"
 version = "0.1.0"
 dependencies = [
+ "arboard",
  "base64 0.22.1",
  "futures-util",
  "getrandom 0.4.3",
@@ -4902,6 +4903,7 @@ dependencies = [
  "keyring",
  "omega-core",
  "reqwest",
+ "rfd",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -4909,6 +4911,8 @@ dependencies = [
  "slint-build",
  "tempfile",
  "tokio",
+ "uds_windows",
+ "winreg",
 ]
 
 [[package]]

@@ -855,7 +855,41 @@ pub fn show_toast(ui: &MainWindow, msg: impl Into<String>, is_error: bool) {
     });
 }
 
+#[cfg(any(windows, target_os = "macos"))]
+pub fn pick_folder_native(title: &str) -> Option<PathBuf> {
+    rfd::FileDialog::new().set_title(title).pick_folder()
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+pub fn pick_file_native(title: &str, filter_glob: &str) -> Option<PathBuf> {
+    let extensions: Vec<_> = filter_glob
+        .split_whitespace()
+        .filter_map(|pattern| pattern.strip_prefix("*."))
+        .collect();
+    let mut dialog = rfd::FileDialog::new().set_title(title);
+    if !extensions.is_empty() {
+        dialog = dialog.add_filter(title, &extensions);
+    }
+    dialog.pick_file()
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+pub fn save_file_native(title: &str, default_name: &str) -> Option<PathBuf> {
+    rfd::FileDialog::new()
+        .set_title(title)
+        .set_file_name(default_name)
+        .save_file()
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+pub fn copy_to_clipboard(text: &str) -> bool {
+    arboard::Clipboard::new()
+        .and_then(|mut clipboard| clipboard.set_text(text))
+        .is_ok()
+}
+
 /// Opens a native Linux folder picker (`zenity` fallback `kdialog`) safely without GTK library bloat.
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn pick_folder_native(title: &str) -> Option<PathBuf> {
     if let Ok(out) = std::process::Command::new("zenity")
         .args(["--file-selection", "--directory", "--title", title])
@@ -884,6 +918,7 @@ pub fn pick_folder_native(title: &str) -> Option<PathBuf> {
 }
 
 /// Opens a native Linux file picker (`zenity` fallback `kdialog`) safely without GTK library bloat.
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn pick_file_native(title: &str, filter_glob: &str) -> Option<PathBuf> {
     if let Ok(out) = std::process::Command::new("zenity")
         .args([
@@ -918,6 +953,7 @@ pub fn pick_file_native(title: &str, filter_glob: &str) -> Option<PathBuf> {
 }
 
 /// Opens a native Linux save file dialog via `zenity` / `kdialog`.
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn save_file_native(title: &str, default_name: &str) -> Option<PathBuf> {
     if let Ok(out) = std::process::Command::new("zenity")
         .args([
@@ -942,6 +978,7 @@ pub fn save_file_native(title: &str, default_name: &str) -> Option<PathBuf> {
 }
 
 /// Copies text to Wayland/X11 clipboard using lightweight OS CLI tools (`wl-copy`, `xclip`, `xsel`).
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn copy_to_clipboard(text: &str) -> bool {
     use std::io::Write;
     for (cmd, args) in [

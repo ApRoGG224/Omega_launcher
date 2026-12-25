@@ -418,14 +418,14 @@ pub fn wire(ui: &MainWindow, data: PathBuf, catalog: Catalog) {
             copy(&w, link.to_string(), active_lang(&data));
         }
     });
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux"))]
     {
         ui.global::<ShareState>().set_can_register(true);
         let weak = ui.as_weak();
         actions.on_register(move || {
             let weak = weak.clone();
             tokio::task::spawn_blocking(move || {
-                let result = register_linux_links();
+                let result = register_links();
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(w) = weak.upgrade() {
                         match result {
@@ -440,7 +440,7 @@ pub fn wire(ui: &MainWindow, data: PathBuf, catalog: Catalog) {
 }
 
 #[cfg(target_os = "linux")]
-fn register_linux_links() -> Result<(), String> {
+fn register_links() -> Result<(), String> {
     use std::{env, fs, process::Command};
     let mut base = env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
@@ -466,4 +466,22 @@ fn register_linux_links() -> Result<(), String> {
         return Err("xdg-mime failed".into());
     }
     Ok(())
+}
+
+#[cfg(windows)]
+fn register_links() -> Result<(), String> {
+    use winreg::{enums::HKEY_CURRENT_USER, RegKey};
+
+    fn install() -> std::io::Result<()> {
+        let exe = std::env::current_exe()?;
+        let path = exe.to_str().ok_or(std::io::ErrorKind::InvalidData)?;
+        let (protocol, _) = RegKey::predef(HKEY_CURRENT_USER)
+            .create_subkey(r"Software\Classes\omega")?;
+        protocol.set_value("", &"URL:Omega Launcher")?;
+        protocol.set_value("URL Protocol", &"")?;
+        let (command, _) = protocol.create_subkey(r"shell\open\command")?;
+        command.set_value("", &format!(r#""{path}" --import-link "%1""#))
+    }
+
+    install().map_err(|e| e.to_string())
 }
