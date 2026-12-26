@@ -162,6 +162,14 @@ fn connect_with_timeout(host: &str, port: u16, timeout: Duration) -> Result<TcpS
         .unwrap_or_else(|| "Connect timeout".to_string()))
 }
 
+pub(crate) fn minecraft_local(host: &str, port: u16) -> Result<(), String> {
+    let status = modern_ping(host, port, Duration::from_secs(3))?;
+    if status.3 <= 0 {
+        return Err("Minecraft · open the world to LAN first".into());
+    }
+    Ok(())
+}
+
 fn modern_ping(
     host: &str,
     port: u16,
@@ -194,7 +202,9 @@ fn modern_ping(
     stream.write_all(&[0x01, 0x00]).map_err(|e| e.to_string())?;
 
     let _packet_len = read_varint(&mut stream)?;
-    let _packet_id = read_varint(&mut stream)?;
+    if read_varint(&mut stream)? != 0 {
+        return Err("Invalid Minecraft status packet".into());
+    }
     let json_len = read_varint(&mut stream)?;
     if !(0..=(1 << 20)).contains(&json_len) {
         return Err("Invalid status response length".to_string());
@@ -423,4 +433,43 @@ pub fn db_delete_server(db: State<'_, Db>, host: String, port: u16) -> Result<()
     )
     .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod lobby_tests {
+    use super::*;
+
+    #[test]
+    fn local_server_must_answer_a_minecraft_status_request() {
+        for max in [0, 8] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = std::thread::spawn(move || {
+                let (mut peer, _) = listener.accept().unwrap();
+                peer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                let n = read_varint(&mut peer).unwrap();
+                assert!((6..=128).contains(&n));
+                let mut handshake = vec![0; n as usize];
+                peer.read_exact(&mut handshake).unwrap();
+                assert_eq!(handshake[0], 0);
+                assert_eq!(handshake.last(), Some(&1));
+                let mut request = [0u8; 2];
+                peer.read_exact(&mut request).unwrap();
+                assert_eq!(request, [1, 0]);
+                let status = serde_json::json!({
+                    "players": {"max":max,"online":1},
+                    "version": {"name":"test","protocol":47},
+                    "description":"Local fixture"
+                });
+                let mut response = vec![0];
+                write_string_prefixed(&mut response, &status.to_string());
+                let mut packet = Vec::new();
+                write_varint(&mut packet, response.len() as i32);
+                packet.extend_from_slice(&response);
+                peer.write_all(&packet).unwrap();
+            });
+            assert_eq!(minecraft_local("127.0.0.1", port).is_ok(), max > 0);
+            server.join().unwrap();
+        }
+    }
 }

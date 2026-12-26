@@ -1,3 +1,4 @@
+import { GameLobby } from "./GameLobby";
 import React, { useState, useRef, useEffect } from "react";
 import { useLanguage } from "../../context/LanguageContext";
 import "../../styles/screens.css";
@@ -102,7 +103,7 @@ export const FriendsScreen: React.FC<FriendsScreenProps> = ({
   onJoinFriend,
 }) => {
   const { t, lang } = useLanguage();
-  const [tab, setTab] = useState<"friends" | "chats" | "reqs" | "search">("friends");
+  const [tab, setTab] = useState<"friends" | "chats" | "reqs" | "search" | "lobby">("friends");
   const [friends, setFriends] = useState<FriendItem[]>(INITIAL_FRIENDS);
   const [reqs, setReqs] = useState<RequestItem[]>(INITIAL_REQS);
   const [chats, setChats] = useState<ChatItem[]>(INITIAL_CHATS);
@@ -385,10 +386,15 @@ export const FriendsScreen: React.FC<FriendsScreenProps> = ({
             >
               {lang === "uk" ? "Пошук" : lang === "ru" ? "Поиск" : "Search"}
             </button>
+            <button type="button" className={`f ${tab === "lobby" ? "on" : ""}`}
+              role="tab" aria-selected={tab === "lobby"}
+              onClick={() => { setTab("lobby"); setActiveChatFriend(null); }}>
+              {lang === "uk" ? "Спільна гра" : lang === "ru" ? "Совместная игра" : "Play together"}
+            </button>
           </div>
         </div>
 
-        <div className="card code">
+        {tab === "lobby" ? <GameLobby onJoin={onJoinFriend} /> : <div className="card code">
           <div className="t">
             <small>{lang === "uk" ? "Твій код друга" : lang === "ru" ? "Твой код друга" : "Your Friend Code"}</small>
             <button
@@ -415,7 +421,7 @@ export const FriendsScreen: React.FC<FriendsScreenProps> = ({
                 : (lang === "uk" ? "Скопіювати" : lang === "ru" ? "Скопировать" : "Copy")}
             </button>
           </div>
-        </div>
+        </div>}
 
         <div className="list" id="view">
           {tab === "friends" && (

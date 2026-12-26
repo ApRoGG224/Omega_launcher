@@ -15,6 +15,7 @@ mod installer;
 mod java;
 mod launch;
 mod network;
+mod lobby;
 mod skins;
 mod util;
 mod validate;
@@ -503,6 +504,9 @@ pub fn run() {
             find_system_java,
             app_exit,
             get_local_ip,
+            lobby::game_lobby,
+            lobby::open_game_lobby,
+            lobby::close_game_lobby,
             launch::launch_minecraft,
             auth::login_microsoft,
             auth::get_microsoft_skin,
@@ -593,8 +597,13 @@ pub fn run() {
             servers::add_instance_server,
             servers::delete_instance_server
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|_, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                let _ = lobby::shutdown();
+            }
+        });
 }
 
 #[cfg(test)]
