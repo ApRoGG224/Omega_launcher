@@ -1,3 +1,4 @@
+import { equippedCrown, equippedPet } from "../../services/companions";
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { Upload, Trash2 } from "lucide-react";
 import { PRESET_SKINS, PRESET_CAPES } from "../../constants/skinPresets";
@@ -229,9 +230,10 @@ export const StoreScreen: React.FC<StoreScreenProps> = ({
     return localStorage.getItem("omega:active_skin_name") || account?.name || "Dream";
   });
   const [activeCape, setActiveCape] = useState<string>("");
-  const [activePet, setActivePet] = useState<string>("Малая панда");
+  const [activePet, setActivePet] = useState<string>(equippedPet);
+  const [wings, setWings] = useState(() => localStorage.getItem("omega:wings") === "true");
   const [activeCos, setActiveCos] = useState<string>(() => {
-    return localStorage.getItem("omega:equipped_cosmetic") || "Корона Монарха";
+    return equippedCrown() ? "Корона Монарха" : "";
   });
   const [wardrobeFocus, setWardrobeFocus] = useState<WardrobeFocusZone>("full");
 
@@ -808,6 +810,7 @@ export const StoreScreen: React.FC<StoreScreenProps> = ({
                 className="b rm"
                 id="rm"
                 onClick={() => {
+                  localStorage.removeItem("omega:equipped_pet");
                   setActivePet("");
                   showToast("Питомец отозван");
                 }}
@@ -815,6 +818,22 @@ export const StoreScreen: React.FC<StoreScreenProps> = ({
                 {tr(lang, "Відкликати вихованця", "Отозвать питомца", "Recall Pet")}
               </button>
             )}
+          </div>
+        )}
+
+        {(activeTab === "cos" || activeTab === "pets") && (
+          <div className="store-cosmetics-tools">
+            <label>
+              <input
+                type="checkbox"
+                checked={wings}
+                onChange={(event) => {
+                  localStorage.setItem("omega:wings", String(event.target.checked));
+                  setWings(event.target.checked);
+                }}
+              /> {lang === "uk" ? "Крила" : lang === "ru" ? "Крылья" : "Wings"}
+            </label>
+            <small>{lang === "uk" ? "Для вашого персонажа після запуску" : lang === "ru" ? "Для вашего персонажа после запуска" : "For your character at launch"} · Fabric 26.3 + Fabric API</small>
           </div>
         )}
 
@@ -1073,6 +1092,7 @@ export const StoreScreen: React.FC<StoreScreenProps> = ({
                       type="button"
                       className={`b ${isEquipped ? "on" : ""}`}
                       onClick={() => {
+                        localStorage.setItem("omega:equipped_pet", x[0]);
                         setActivePet(x[0]);
                         showToast(`Питомец ${x[0]} выбран!`);
                       }}

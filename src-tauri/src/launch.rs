@@ -552,6 +552,7 @@ pub async fn launch_minecraft(
     enable_gamemode: Option<bool>,
     fullscreen: Option<bool>,
     resolution: Option<String>,
+    cosmetics: Option<crate::companion::Outfit>,
 ) -> Result<String, String> {
     let data_dir = app_data_dir(&app);
     if version.to_ascii_lowercase().ends_with("-rust") || instance_id == "inst_rust_beta" {
@@ -827,24 +828,6 @@ pub async fn launch_minecraft(
     let mut classpath_parts = libraries.clone();
     classpath_parts.push(client_jar.to_string_lossy().to_string());
 
-    // Embed and unpack internal cosmetics runtime outside user mod directories.
-    let internal_cosmetics_dir = data_dir.join("internal").join("cosmetics");
-    if let Err(e) = std::fs::create_dir_all(&internal_cosmetics_dir) {
-        emit_line(&app, &format!("[launcher/WARN] Failed to create internal cosmetics dir: {e}"));
-    }
-    let crown_jar = internal_cosmetics_dir.join("omega-crown.jar");
-    const CROWN_BYTES: &[u8] = include_bytes!("../assets/omega-crown.jar");
-    if !crown_jar.exists() || crown_jar.metadata().map(|m| m.len()).unwrap_or(0) != CROWN_BYTES.len() as u64 {
-        if let Err(e) = std::fs::write(&crown_jar, CROWN_BYTES) {
-            emit_line(&app, &format!("[launcher/WARN] Failed to write internal crown jar: {e}"));
-        }
-    }
-
-    if crown_jar.exists() {
-        emit_line(&app, "[launcher/INFO] Injected internal Omega Monarch Crown runtime");
-        classpath_parts.push(crown_jar.to_string_lossy().to_string());
-    }
-
     let classpath = classpath_parts.join(classpath_sep);
 
     let arg_replace = |arg: &str, config: &LaunchConfig| -> String {
@@ -947,11 +930,12 @@ pub async fn launch_minecraft(
         command.arg("--sun-misc-unsafe-memory-access=allow");
     }
 
-    if crown_jar.exists() {
-        command.arg(format!("-javaagent:{}={}", crown_jar.to_string_lossy(), "crown"));
-        command.arg("-Domega.cosmetics.head=crown");
-        command.arg(format!("-Domega.cosmetics.player={}", &config.auth_name));
-        command.arg(format!("-Dfabric.addMods={}", crown_jar.to_string_lossy()));
+    if let Some(outfit) = cosmetics {
+        match crate::companion::prepare(&data_dir, &game_dir, &vanilla_version, &loader_type, &outfit) {
+            Ok(Some(path)) => { command.arg(format!("-Dfabric.addMods={}", path.display())); }
+            Ok(None) => {}
+            Err(error) => emit_line(&app, &format!("[launcher/WARN] {error}")),
+        }
     }
 
     if let Some(args) = custom_jvm_args {

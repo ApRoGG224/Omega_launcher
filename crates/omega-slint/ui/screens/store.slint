@@ -1,5 +1,6 @@
 // Store Screen: Minecraft-Inside 54k+ Skins, Recent Skins (30), Mojang Official Capes 3D, Monarch Crown & 3D Wardrobe.
 import { ScrollView } from "std-widgets.slint";
+import { ComboBox } from "std-widgets.slint";
 import { Theme, I18n, HudState } from "../globals.slint";
 import { ObsidianButton, ObsidianIconButton, PixelSpinner } from "../components.slint";
 
@@ -54,6 +55,8 @@ export global StoreState {
     in-out property <string> capes-error: "";
     in-out property <[MicrosoftCapeEntry]> capes: [];
 
+    in-out property <int> pet-index;
+    in-out property <bool> wings-equipped;
     in-out property <bool> crown-equipped: true;
     in-out property <image> crown-preview-image;
     in-out property <string> wardrobe-focus: "full"; // "head" | "full" | "back"
@@ -95,6 +98,7 @@ export global StoreActions {
     callback refresh-capes();
     callback toggle-cape(int);
     callback login-microsoft-from-capes();
+    callback set-companion(int, bool);
     callback toggle-crown();
     callback unequip-cosmetics();
     callback set-wardrobe-focus(string);
@@ -662,9 +666,35 @@ export component StoreScreenView inherits Rectangle {
                         width: 180px;
                         height: 32px;
                         text: I18n.remove-accessories;
-                        enabled: StoreState.crown-equipped;
+                        enabled: StoreState.crown-equipped || StoreState.pet-index != 0 || StoreState.wings-equipped;
                         clicked => { StoreActions.unequip-cosmetics(); }
                     }
+                }
+
+                HorizontalLayout {
+                    height: 32px;
+                    spacing: 6px;
+                    ComboBox {
+                        model: [I18n.localize("Без тваринки", "Без питомца", "No pet"), I18n.localize("Панда","Панда","Panda"),
+                            I18n.localize("Дракон","Дракон","Drake"), I18n.localize("Лисиця","Лиса","Fox"),
+                            I18n.localize("Дрон","Дрон","Drone"), I18n.localize("Сова","Сова","Owl"), I18n.localize("Куб","Куб","Cube")];
+                        current-index <=> StoreState.pet-index;
+                        selected(_) => { StoreActions.set-companion(self.current-index, StoreState.wings-equipped); }
+                    }
+                    ObsidianButton {
+                        width: 98px;
+                        text: I18n.localize("Крила", "Крылья", "Wings");
+                        active: StoreState.wings-equipped;
+                        clicked => {
+                            StoreState.wings-equipped = !StoreState.wings-equipped;
+                            StoreActions.set-companion(StoreState.pet-index, StoreState.wings-equipped);
+                        }
+                    }
+                }
+                Text {
+                    text: "Fabric 26.3 + Fabric API";
+                    color: Theme.text-muted;
+                    font-size: 12px;
                 }
 
                 // Minimalist Monarch Crown Card

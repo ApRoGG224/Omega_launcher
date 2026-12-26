@@ -497,6 +497,8 @@ pub fn wire_launch_and_console(
                 Some(settings.resolution.clone())
             };
             opts.inject_crown = settings.crown_equipped;
+            opts.companion_pet = settings.companion_pet.clone();
+            opts.companion_wings = settings.companion_wings;
 
             let process_start = SystemTime::now();
             match launch_game(&dir_u, opts, Some(&log_cb)).await {

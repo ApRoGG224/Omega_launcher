@@ -457,6 +457,8 @@ fn load_microsoft_capes_async(
     });
 }
 
+const PETS: [&str; 7] = ["", "panda", "drake", "fox", "drone", "owl", "cube"];
+
 pub fn wire_store(
     ui: &MainWindow,
     data_dir: PathBuf,
@@ -466,6 +468,8 @@ pub fn wire_store(
     {
         let st = ui.global::<StoreState>();
         st.set_crown_equipped(settings.crown_equipped);
+        st.set_pet_index(PETS.iter().position(|p| *p == settings.companion_pet).unwrap_or(0) as i32);
+        st.set_wings_equipped(settings.companion_wings);
         st.set_skin_model(settings.active_skin_model.clone().into());
     }
     refresh_recent_ui(ui, &data_dir);
@@ -944,6 +948,14 @@ pub fn wire_store(
         let ui_w = ui.as_weak();
         let dir_c = data_dir.clone();
         let st_c = stage.clone();
+        let dir = data_dir.clone();
+        actions.on_set_companion(move |index, wings| {
+            let Some(pet) = PETS.get(index as usize) else { return };
+            mutate_and_save_settings(&dir, None, |cfg| {
+                cfg.companion_pet = pet.to_string();
+                cfg.companion_wings = wings;
+            });
+        });
         actions.on_toggle_crown(move || {
             let Some(w) = ui_w.upgrade() else { return };
             let st = w.global::<StoreState>();
@@ -976,9 +988,13 @@ pub fn wire_store(
         actions.on_unequip_cosmetics(move || {
             let Some(w) = ui_w.upgrade() else { return };
             w.global::<StoreState>().set_crown_equipped(false);
+            w.global::<StoreState>().set_pet_index(0);
+            w.global::<StoreState>().set_wings_equipped(false);
             st_c.lock().unwrap().pose.crown_equipped = false;
             mutate_and_save_settings(&dir_c, None, |cfg| {
                 cfg.crown_equipped = false;
+                cfg.companion_pet.clear();
+                cfg.companion_wings = false;
             });
             let lang = active_lang(&dir_c);
             show_toast(

@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "id": "omega_companion",
+  "version": "1.0.0",
+  "name": "Omega Companion",
+  "environment": "client",
+  "entrypoints": { "client": ["com.omega.companion.Companion"] },
+  "depends": {
+    "fabricloader": ">=0.19.5",
+    "minecraft": "26.3",
+    "fabric-rendering-v1": ">=27.0.0"
+  }
+}

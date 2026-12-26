@@ -199,6 +199,10 @@ pub struct LauncherSettings {
     pub equipped_skins: std::collections::BTreeMap<String, EquippedSkin>,
     pub active_cape_url: Option<String>,
     pub crown_equipped: bool,
+    #[serde(default)]
+    pub companion_pet: String,
+    #[serde(default)]
+    pub companion_wings: bool,
     pub topbar_layout: Vec<String>,
     pub bottombar_layout: Vec<String>,
     pub bottombar_alignment: BottomBarAlignment,
@@ -255,6 +259,8 @@ impl Default for LauncherSettings {
             equipped_skins: Default::default(),
             active_cape_url: None,
             crown_equipped: true,
+            companion_pet: String::new(),
+            companion_wings: false,
             topbar_layout: DEFAULT_TOPBAR_LAYOUT.iter().map(|s| (*s).to_string()).collect(),
             bottombar_layout: DEFAULT_BOTTOMBAR_LAYOUT.iter().map(|s| (*s).to_string()).collect(),
             bottombar_alignment: BottomBarAlignment::Center,

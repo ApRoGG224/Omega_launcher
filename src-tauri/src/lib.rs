@@ -10,6 +10,8 @@ mod db;
 mod download;
 mod runtime;
 mod catalog_install;
+#[path = "../../crates/omega-core/src/companion.rs"]
+mod companion;
 mod imports;
 mod installer;
 mod java;

@@ -1,3 +1,4 @@
+import { gameOutfit } from "./companions";
 import { invoke } from "@tauri-apps/api/core";
 import type { ProjectType, ImportSummary } from "../types";
 
@@ -128,6 +129,7 @@ export const ipc = {
       enableGamemode: args.enableGamemode ?? null,
       fullscreen: args.fullscreen ?? null,
       resolution: args.resolution ?? null,
+      cosmetics: gameOutfit(),
     });
   },
 

@@ -185,7 +185,7 @@ async fn live_minecraft_vanilla_fabric_forge_neoforge_and_playtime() {
     db::save_instance(&conn, &inst).unwrap();
     drop(conn);
 
-    // Helper: spawn version briefly, read stdout/stderr lines, verify crown jar & kill + save playtime
+    // Helper: spawn version briefly, read stdout/stderr lines, verify cosmetics compatibility & kill + save playtime
     async fn test_spawn(
         scratch: &std::path::Path,
         version: &str,
@@ -205,7 +205,9 @@ async fn live_minecraft_vanilla_fabric_forge_neoforge_and_playtime() {
         println!("[LIVE:{label}] Spawned JVM pid={pid}");
 
         let crown_jar = scratch.join("internal/cosmetics/omega-crown.jar");
-        assert!(crown_jar.exists(), "omega-crown.jar must be created in internal/cosmetics");
+        assert!(!crown_jar.exists(), "legacy agent must not be installed");
+        assert!(!scratch.join("internal/cosmetics/omega-companion-1.0.0.jar").exists(),
+                "test profiles do not support the 26.3 client layer");
 
         let stdout = game.child.stdout.take();
         let stderr = game.child.stderr.take();

@@ -14,6 +14,7 @@ pub mod instance_creation;
 pub mod instance_transfer;
 pub mod instances_edit;
 pub mod java;
+pub mod companion;
 pub mod launch;
 pub mod modrinth;
 pub mod network;

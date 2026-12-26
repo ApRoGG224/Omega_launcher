@@ -19,6 +19,8 @@ pub struct LaunchOptions {
     pub fullscreen: Option<bool>,
     pub resolution: Option<String>,
     pub inject_crown: bool,
+    pub companion_pet: String,
+    pub companion_wings: bool,
 }
 
 impl LaunchOptions {
@@ -34,6 +36,8 @@ impl LaunchOptions {
             fullscreen: None,
             resolution: None,
             inject_crown: true,
+            companion_pet: String::new(),
+            companion_wings: false,
         }
     }
 }
@@ -857,30 +861,11 @@ pub async fn launch_game(
 
     ensure_assets(&client, data_dir, &asset_index_id, asset_index_url.as_deref(), on_log).await?;
 
-    // 7. Build Classpath + optional embedded Omega Crown jar
+    // 7. Build classpath
     let (profile_jvm_args, profile_game_args) = collect_profile_arguments(data_dir, &final_version)?;
     let mut classpath_parts = libraries;
     if client_jar.exists() {
         classpath_parts.push(client_jar.to_string_lossy().to_string());
-    }
-
-    let crown_jar = data_dir.join("internal").join("cosmetics").join("omega-crown.jar");
-    if opts.inject_crown {
-        if let Some(parent) = crown_jar.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        const CROWN_BYTES: &[u8] = include_bytes!("../assets/omega-crown.jar");
-        if !crown_jar.exists()
-            || crown_jar.metadata().map(|m| m.len()).unwrap_or(0) != CROWN_BYTES.len() as u64
-        {
-            if let Err(e) = std::fs::write(&crown_jar, CROWN_BYTES) {
-                emit_log(on_log, &format!("[launcher/WARN] Failed to write crown runtime: {e}"));
-            }
-        }
-        if crown_jar.exists() {
-            emit_log(on_log, "[launcher/INFO] Injected internal Omega Monarch Crown runtime");
-            classpath_parts.push(crown_jar.to_string_lossy().to_string());
-        }
     }
 
     let cp_sep = if cfg!(target_os = "windows") { ";" } else { ":" };
@@ -971,11 +956,15 @@ pub async fn launch_game(
         command.arg("--sun-misc-unsafe-memory-access=allow");
     }
 
-    if opts.inject_crown && crown_jar.exists() {
-        command.arg(format!("-javaagent:{}=crown", crown_jar.to_string_lossy()));
-        command.arg("-Domega.cosmetics.head=crown");
-        command.arg(format!("-Domega.cosmetics.player={}", &launch_cfg.auth_name));
-        command.arg(format!("-Dfabric.addMods={}", crown_jar.to_string_lossy()));
+    let outfit = crate::companion::Outfit {
+        crown: opts.inject_crown,
+        pet: opts.companion_pet.clone(),
+        wings: opts.companion_wings,
+    };
+    match crate::companion::prepare(data_dir, &game_dir, &vanilla_version, &loader_type, &outfit) {
+        Ok(Some(path)) => { command.arg(format!("-Dfabric.addMods={}", path.display())); }
+        Ok(None) => {}
+        Err(error) => emit_log(on_log, &format!("[launcher/WARN] {error}")),
     }
 
     if let Some(user_args) = &opts.custom_jvm_args {
