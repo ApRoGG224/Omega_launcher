@@ -100,8 +100,11 @@ pub async fn download_file_max(
     max_bytes: u64,
     on_progress: LogCb<'_>,
 ) -> Result<(), String> {
-    if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let parent = dest.parent().filter(|path| !path.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let name = dest.file_name().unwrap_or(dest.as_os_str()).to_string_lossy();
+    if on_progress.is_some() {
+        emit_log(on_progress, &format!("[installer/INFO] Downloading {name}…"));
     }
     let res = client
         .get(url)
@@ -111,12 +114,12 @@ pub async fn download_file_max(
     if !res.status().is_success() {
         return Err(format!("Failed to download {url} ({})", res.status()));
     }
-    let total = res.content_length().unwrap_or(0);
-    if total > max_bytes {
+    let total = res.content_length();
+    if let Some(total) = total.filter(|&total| total > max_bytes) {
         return Err(format!("Download from {url} exceeds the size limit ({total} bytes)"));
     }
     let mut stream = res.bytes_stream();
-    let mut file = std::fs::File::create(dest).map_err(|e| e.to_string())?;
+    let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
     let mut written: u64 = 0;
     let mut last_percent: Option<u32> = None;
     let mut last_progress_at = Instant::now() - Duration::from_secs(1);
@@ -124,29 +127,71 @@ pub async fn download_file_max(
         let chunk = chunk.map_err(|e| e.to_string())?;
         written += chunk.len() as u64;
         if written > max_bytes {
-            drop(file);
-            let _ = std::fs::remove_file(dest);
             return Err(format!("Download from {url} exceeded the size limit ({written} bytes)"));
         }
         file.write_all(&chunk).map_err(|e| e.to_string())?;
-        if total > 0 {
-            let pct = ((written as f64 / total as f64) * 100.0).round() as u32;
+        if let Some(total) = total.filter(|&total| total > 0 && on_progress.is_some()) {
+            let pct = (written.saturating_mul(100) / total).min(99) as u32;
             let now = Instant::now();
             if last_percent != Some(pct)
-                && (now.duration_since(last_progress_at) >= Duration::from_millis(250)
-                    || pct >= 100)
+                && now.duration_since(last_progress_at) >= Duration::from_millis(250)
             {
-                emit_log(on_progress, &format!("Downloading: {pct}%"));
+                emit_log(on_progress, &format!("[installer/INFO] Downloading {name}: {pct}%"));
                 last_percent = Some(pct);
                 last_progress_at = now;
             }
         }
     }
+    if let Some(total) = total.filter(|&total| total != written) {
+        return Err(format!("Incomplete download of {name} ({written}/{total} bytes)"));
+    }
     file.flush().map_err(|e| e.to_string())?;
-    if total > 0 && last_percent != Some(100) {
-        emit_log(on_progress, "Downloading: 100%");
+    file.persist(dest).map_err(|e| e.to_string())?;
+    if on_progress.is_some() {
+        emit_log(on_progress, &format!("[installer/INFO] Downloaded {name} (100%)"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod download_tests {
+    use super::*;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn names_downloads_and_does_not_publish_incomplete_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("26.4.jar");
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        for complete in [true, false] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/client.jar", listener.local_addr().unwrap());
+            let logs = std::sync::Mutex::new(Vec::new());
+            let log = |line: &str| logs.lock().unwrap().push(line.to_owned());
+            let serve = async {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut socket = tokio::io::BufReader::new(socket);
+                loop {
+                    let mut line = String::new();
+                    assert_ne!(socket.read_line(&mut line).await.unwrap(), 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                }
+                socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\n").await.unwrap();
+                socket.write_all(if complete { b"game" } else { b"ga" }).await.unwrap();
+            };
+            let ((), downloaded) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(serve, download_file(&client, &url, &dest, Some(&log)))
+            }).await.unwrap();
+            assert_eq!(downloaded.is_ok(), complete);
+            let logs = logs.into_inner().unwrap();
+            assert!(logs.iter().all(|line| line.contains("26.4.jar")));
+            assert_eq!(logs.iter().any(|line| line.contains("100%")), complete);
+            assert_eq!(std::fs::read(&dest).unwrap(), b"game");
+        }
+    }
 }
 
 pub fn extract_zip(zip_path: &Path, dest_dir: &Path) -> Result<usize, String> {

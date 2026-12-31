@@ -402,7 +402,11 @@ fn submit_template(
     });
 }
 
-pub fn wire_instances(ui: &MainWindow, data_dir: PathBuf) {
+pub fn wire_instances(
+    ui: &MainWindow,
+    data_dir: PathBuf,
+    console: Arc<crate::bridge_launch::ConsoleStore>,
+) {
     let settings = load_or_init_settings(&data_dir);
     let catalog_state = Arc::new(StdMutex::new(build_fallback_catalog(&settings.lang)));
     let version_limit = Arc::new(StdMutex::new(60usize));
@@ -1147,6 +1151,7 @@ pub fn wire_instances(ui: &MainWindow, data_dir: PathBuf) {
         let ui_w = ui.as_weak();
         let dir_c = data_dir.clone();
         let cat_ref = catalog_state.clone();
+        let console = console.clone();
         actions.on_confirm_import(move || {
             let Some(w) = ui_w.upgrade() else { return };
             let st = w.global::<InstancesState>();
@@ -1175,39 +1180,44 @@ pub fn wire_instances(ui: &MainWindow, data_dir: PathBuf) {
             );
             let ui_inner = w.as_weak();
             let dir_u = dir_c.clone();
+            let console = console.clone();
             tokio::spawn(async move {
-                let res = omega_core::imports::import_archive(&dir_u, &id, &path_s, None, None)
-                    .await;
+                let log = |line: &str| console.enqueue(&ui_inner, line);
+                let res = async {
+                    let sum = omega_core::imports::import_archive(&dir_u, &id, &path_s, Some(&log), None).await?;
+                    let inst = DbInstance {
+                        id,
+                        name: sum.name,
+                        mc_version: sum.mc_version,
+                        loader: sum.loader,
+                        x: 0.0,
+                        y: 0.0,
+                        icon: Some(icon_s),
+                        group_name: None,
+                        play_time_ms: Some(0),
+                        last_played_at: None,
+                    };
+                    db::save_instance(&db::init_db(&dir_u)?, &inst)?;
+                    mutate_and_save_settings(&dir_u, None, |cfg| cfg.active_instance_id = inst.id);
+                    Ok::<_, String>(inst.name)
+                }.await;
+                let msg = match &res {
+                    Ok(name) => format!("[IMPORT/INFO] Импорт завершён: {name}"),
+                    Err(e) => format!("[IMPORT/ERROR] {e}"),
+                };
+                log(&msg);
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(win) = ui_inner.upgrade() {
                         let st = win.global::<InstancesState>();
                         st.set_import_busy(false);
                         match res {
-                            Ok(sum) => {
-                                let inst = DbInstance {
-                                    id: id.clone(),
-                                    name: sum.name.clone(),
-                                    mc_version: sum.mc_version,
-                                    loader: sum.loader,
-                                    x: 0.0,
-                                    y: 0.0,
-                                    icon: Some(icon_s),
-                                    group_name: None,
-                                    play_time_ms: Some(0),
-                                    last_played_at: None,
-                                };
-                                if let Ok(conn) = omega_core::db::init_db(&dir_u) {
-                                    let _ = omega_core::db::save_instance(&conn, &inst);
-                                }
-                                mutate_and_save_settings(&dir_u, None, |cfg| {
-                                    cfg.active_instance_id = id;
-                                });
+                            Ok(name) => {
                                 st.set_import_modal_open(false);
                                 refresh_instances_list(&win, &dir_u);
                                 let msg = match active_lang(&dir_u) {
-                                    Lang::Uk => format!("Імпортовано «{}»!", sum.name),
-                                    Lang::En => format!("Imported \"{}\"!", sum.name),
-                                    Lang::Ru => format!("Импортировано «{}»!", sum.name),
+                                    Lang::Uk => format!("Імпортовано «{name}»!"),
+                                    Lang::En => format!("Imported \"{name}\"!"),
+                                    Lang::Ru => format!("Импортировано «{name}»!"),
                                 };
                                 show_toast(&win, msg, false);
                             }

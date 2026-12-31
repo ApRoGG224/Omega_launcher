@@ -163,7 +163,27 @@ fn extract_zip_entry(zip_path: &Path, wanted: &str, dest: &Path) -> Result<bool,
     Ok(false)
 }
 
-fn extract_roots(zip_path: &Path, dest: &Path, roots: &[&str]) -> Result<usize, String> {
+fn write_import_file(
+    entry: &mut impl std::io::Read,
+    dest: &Path,
+    relative: &Path,
+    on_log: LogCb<'_>,
+) -> Result<(), String> {
+    if let (Some(folder), Some(name)) = (relative.iter().next(), relative.file_name()) {
+        if matches!(folder.to_str(), Some("mods" | "resourcepacks" | "shaderpacks")) && on_log.is_some() {
+            emit_log(on_log, &format!("[IMPORT/INFO] Распаковка {}", name.to_string_lossy()));
+        }
+    }
+    let file = dest.join(relative);
+    if let Some(parent) = file.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let mut output = std::fs::File::create(file).map_err(|e| e.to_string())?;
+    std::io::copy(entry, &mut output).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn extract_roots(zip_path: &Path, dest: &Path, roots: &[&str], on_log: LogCb<'_>) -> Result<usize, String> {
     let file = std::fs::File::open(zip_path).map_err(|e| e.to_string())?;
     let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
     let mut count = 0;
@@ -185,19 +205,14 @@ fn extract_roots(zip_path: &Path, dest: &Path, roots: &[&str]) -> Result<usize, 
         let Ok(safe_rel) = crate::validate::validate_safe_rel_path(&rel) else {
             continue;
         };
-        let out = dest.join(safe_rel);
-        if let Some(parent) = out.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        let mut out_file = std::fs::File::create(&out).map_err(|e| e.to_string())?;
-        std::io::copy(&mut entry, &mut out_file).map_err(|e| e.to_string())?;
+        write_import_file(&mut entry, dest, &safe_rel, on_log)?;
         count += 1;
     }
     Ok(count)
 }
 
-fn extract_minecraft_files(zip_path: &Path, dest: &Path) -> Result<usize, String> {
-    let mut count = extract_roots(zip_path, dest, &[".minecraft", "minecraft", "overrides"])?;
+fn extract_minecraft_files(zip_path: &Path, dest: &Path, on_log: LogCb<'_>) -> Result<usize, String> {
+    let mut count = extract_roots(zip_path, dest, &[".minecraft", "minecraft", "overrides"], on_log)?;
     if count == 0 {
         let file = std::fs::File::open(zip_path).map_err(|e| e.to_string())?;
         let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
@@ -222,12 +237,7 @@ fn extract_minecraft_files(zip_path: &Path, dest: &Path) -> Result<usize, String
                 let Ok(safe_rel) = crate::validate::validate_safe_rel_path(&name) else {
                     continue;
                 };
-                let out = dest.join(safe_rel);
-                if let Some(parent) = out.parent() {
-                    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-                }
-                let mut out_file = std::fs::File::create(&out).map_err(|e| e.to_string())?;
-                std::io::copy(&mut entry, &mut out_file).map_err(|e| e.to_string())?;
+                write_import_file(&mut entry, dest, &safe_rel, on_log)?;
                 count += 1;
             }
         }
@@ -646,7 +656,7 @@ pub async fn import_archive(
     }
 
     let summary_base = inspect_archive_internal(&zip_path)?;
-    let count = extract_minecraft_files(&zip_path, &instance_dir)?;
+    let count = extract_minecraft_files(&zip_path, &instance_dir, on_log)?;
     emit_log(on_log, &format!("[IMPORT] Успешно извлечено {count} файлов."));
     save_instance_icon_if_present(&instance_dir, &summary_base.icon);
     let real_mods = count_mods_in_instance(&instance_dir);
@@ -712,7 +722,7 @@ pub async fn import_curseforge(
         }
     }
 
-    let count = extract_roots(&zip_path, &instance_dir, &[&overrides_folder, "minecraft", ".minecraft"])?;
+    let count = extract_roots(&zip_path, &instance_dir, &[&overrides_folder, "minecraft", ".minecraft"], on_log)?;
     emit_log(on_log, &format!("[IMPORT] Успешно извлечено {count} файлов."));
 
     let icon = extract_archive_icon(&zip_path);
@@ -795,7 +805,7 @@ pub async fn import_mrpack(
             continue;
         };
         let dest = instance_dir.join(safe_rel);
-        match download_file(&client, url, &dest, None).await {
+        match download_file(&client, url, &dest, on_log).await {
             Ok(_) => {
                 downloaded += 1;
                 if downloaded % 10 == 0 {
@@ -804,13 +814,13 @@ pub async fn import_mrpack(
             }
             Err(e) => match extract_zip_entry(&zip_path, path, &dest) {
                 Ok(true) => downloaded += 1,
-                Ok(false) => emit_log(on_log, &format!("[IMPORT] Файл не найден: {path}")),
-                Err(_) => emit_log(on_log, &format!("[IMPORT] Ошибка загрузки {url}: {e}")),
+                Ok(false) => emit_log(on_log, &format!("[IMPORT/WARN] Файл не найден: {path}")),
+                Err(_) => emit_log(on_log, &format!("[IMPORT/WARN] Не удалось загрузить {path}: {e}")),
             },
         }
     }
 
-    let count = extract_roots(&zip_path, &instance_dir, &["overrides"])?;
+    let count = extract_roots(&zip_path, &instance_dir, &["overrides"], on_log)?;
     emit_log(on_log, &format!("[IMPORT] Извлечено {count} дополнительных файлов."));
 
     let icon = extract_archive_icon(&zip_path);
@@ -1057,7 +1067,7 @@ pub async fn install_modpack_version(
         }
 
         emit_progress(on_progress, "overrides", 1, 1);
-        let _ = extract_roots(&zip_path, &instance_dir, &[&overrides_folder, "minecraft", ".minecraft"]);
+        let _ = extract_roots(&zip_path, &instance_dir, &[&overrides_folder, "minecraft", ".minecraft"], on_log);
         let _ = std::fs::remove_file(&zip_path);
         emit_progress(on_progress, "done", 1, 1);
         emit_log(on_log, "[SUCCESS] CurseForge modpack installed.");
@@ -1145,7 +1155,7 @@ pub async fn install_modpack_version(
 
     emit_log(on_log, "[DOWNLOADER] Применение конфигураций и настроек (overrides)...");
     emit_progress(on_progress, "overrides", 1, 1);
-    let count = extract_roots(&mrpack_path, &instance_dir, &["overrides"])?;
+    let count = extract_roots(&mrpack_path, &instance_dir, &["overrides"], on_log)?;
     emit_log(on_log, &format!("[DOWNLOADER] Применено {count} файлов конфигурации."));
     emit_progress(on_progress, "done", 1, 1);
 

@@ -52,7 +52,7 @@ impl ConsoleStore {
         self.apply_filter_to_ui(ui);
     }
 
-    fn enqueue(self: &Arc<Self>, ui: &slint::Weak<MainWindow>, raw: &str) {
+    pub(crate) fn enqueue(self: &Arc<Self>, ui: &slint::Weak<MainWindow>, raw: &str) {
         self.append(raw);
         if self.refresh_pending.swap(true, Ordering::AcqRel) {
             return;
@@ -82,6 +82,8 @@ impl ConsoleStore {
         };
         let channel = if raw.starts_with("[launcher")
             || raw.starts_with("[installer")
+            || raw.starts_with("[java/")
+            || raw.starts_with("[IMPORT")
             || raw.starts_with("[auth")
             || raw.starts_with("[MODS")
         {

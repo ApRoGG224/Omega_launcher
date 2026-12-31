@@ -247,7 +247,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     state::wire_hud(&ui, data_dir.clone(), stage_char.clone());
     state::wire_stage_3d(&ui, data_dir.clone(), stage_char.clone());
     bridge_store::wire_store(&ui, data_dir.clone(), stage_char.clone());
-    bridge_instances::wire_instances(&ui, data_dir.clone());
+    bridge_instances::wire_instances(&ui, data_dir.clone(), console.clone());
     bridge_transfer::wire(&ui, data_dir.clone());
     bridge_catalog::wire_catalog(&ui, data_dir.clone());
     bridge_social::wire_social(&ui, social_rt.clone(), stage_char);

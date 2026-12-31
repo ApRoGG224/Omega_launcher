@@ -684,10 +684,13 @@ pub async fn launch_game(
         "msa".to_string()
     };
 
+    // Prepare the vanilla profile first so Java selection uses its declared runtime.
+    crate::installer::prepare_vanilla_root(&vanilla_version, data_dir, on_log).await?;
+
     // 2. Java resolution (instance override or auto-detect/download)
     let java_path = if let Some(custom_java) = inst_cfg.as_ref().and_then(|c| c.java_path.as_ref()) {
         let trimmed = custom_java.trim();
-        if !trimmed.is_empty() && Path::new(trimmed).exists() {
+        if Path::new(trimmed).is_file() {
             emit_log(on_log, &format!("[launcher/INFO] Using instance-configured Java: {trimmed}"));
             trimmed.to_string()
         } else {
@@ -707,7 +710,6 @@ pub async fn launch_game(
                     opts.version, vanilla_version
                 ),
             );
-            crate::installer::prepare_vanilla_root(&vanilla_version, data_dir, on_log).await?;
             opts.version.clone()
         } else {
             emit_log(
@@ -717,7 +719,6 @@ pub async fn launch_game(
             crate::installer::install_loader(&vanilla_version, &loader_type, data_dir, &java_path, on_log).await?
         }
     } else {
-        crate::installer::prepare_vanilla_root(&vanilla_version, data_dir, on_log).await?;
         vanilla_version.clone()
     };
 
@@ -1082,7 +1083,9 @@ pub async fn launch_game(
     command.stderr(std::process::Stdio::piped());
 
     emit_log(on_log, &format!("[launcher/INFO] Spawning Minecraft ({final_version}, RAM: {max_ram_mb} MB)..."));
-    let child = command.spawn().map_err(|e| format!("Failed to launch Minecraft: {e}"))?;
+    let child = command.spawn().map_err(|e| {
+        format!("Failed to launch Minecraft with Java at {java_path}: {e}")
+    })?;
     let pid = child.id();
 
     let pid_file = data_dir.join(format!("mc_{}.pid", crate::validate::sanitize_id(&opts.instance_id)));
