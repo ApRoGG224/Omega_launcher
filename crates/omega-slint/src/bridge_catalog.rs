@@ -55,6 +55,27 @@ fn decode_catalog_icon(path: &Path) -> Option<CatalogIcon> {
     Some((thumbnail, backdrop))
 }
 
+fn catalog_icon_accent(icon: &slint::Image) -> Option<slint::Color> {
+    let pixels = icon.to_rgba8()?;
+    let mut channels = [0_u64; 3];
+    let mut total_weight = 0;
+    for pixel in pixels.as_slice() {
+        let rgb = [pixel.r, pixel.g, pixel.b];
+        let saturation = pixel.r.max(pixel.g).max(pixel.b) - pixel.r.min(pixel.g).min(pixel.b);
+        let weight = u64::from(pixel.a) * u64::from(saturation.saturating_sub(24));
+        for (sum, channel) in channels.iter_mut().zip(rgb) {
+            *sum += u64::from(channel) * weight;
+        }
+        total_weight += weight;
+    }
+    if total_weight == 0 {
+        return None;
+    }
+    // Blend toward white for readable text on the dark version panel.
+    let [r, g, b] = channels.map(|sum| (115 + (sum / total_weight) * 140 / 255) as u8);
+    Some(slint::Color::from_rgb_u8(r, g, b))
+}
+
 async fn load_catalog_icon(
     cache_dir: &Path,
     url: &str,
@@ -172,7 +193,7 @@ use crate::bridge_instances::refresh_instances_list;
 use crate::state::{active_lang, mutate_and_save_settings, rgba_to_slint_image, show_toast};
 use crate::{
     CartItemEntry, CatalogActions, CatalogCardEntry, CatalogDetailVersionEntry, CatalogRow,
-    CatalogState, HudState, MainWindow,
+    CatalogState, HudState, MainWindow, Theme,
 };
 
 pub(crate) fn catalog_rows(cards: Vec<CatalogCardEntry>) -> ModelRc<CatalogRow> {
@@ -1122,6 +1143,10 @@ pub fn wire_catalog(ui: &MainWindow, data_dir: PathBuf) {
             st.set_detail_desc(card.desc.clone());
             st.set_detail_body("".into());
             st.set_detail_downloads(card.downloads_formatted.clone());
+            st.set_detail_accent(
+                catalog_icon_accent(&card.icon_image)
+                    .unwrap_or_else(|| w.global::<Theme>().get_accent_sky()),
+            );
             st.set_detail_icon(card.icon_image);
             st.set_detail_has_icon(card.has_icon);
             st.set_detail_versions(ModelRc::new(VecModel::<CatalogDetailVersionEntry>::default()));
@@ -1150,11 +1175,13 @@ pub fn wire_catalog(ui: &MainWindow, data_dir: PathBuf) {
                         st.set_detail_loading(false);
                         match res {
                             Ok(details) => {
-                                let body_txt = if details.body.trim().is_empty() {
-                                    details.desc.clone()
+                                let summary = details.desc.trim();
+                                let body_txt = if details.body.trim() == summary {
+                                    ""
                                 } else {
-                                    details.body
+                                    &details.body
                                 };
+                                st.set_detail_desc(summary.into());
                                 st.set_detail_body(body_txt.into());
                                 if !details.author.is_empty() {
                                     st.set_detail_author(details.author.into());

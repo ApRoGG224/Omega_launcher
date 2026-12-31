@@ -1993,9 +1993,12 @@ export component CatalogDetailModal inherits ModalShell {
                         font-size: 12.5px;
                         font-weight: 700;
                     }
-                    ScrollView {
+                    description-scroll := ScrollView {
                         vertical-stretch: 1;
+                        horizontal-scrollbar-policy: always-off;
+                        content-width: self.visible-width;
                         VerticalLayout {
+                            width: description-scroll.visible-width - 14px;
                             spacing: 8px;
                             if CatalogState.detail-desc != "" : Text {
                                 text: CatalogState.detail-desc;
@@ -2030,7 +2033,7 @@ export component CatalogDetailModal inherits ModalShell {
                     spacing: 8px;
                     Text {
                         text: I18n.detail-versions + " (" + CatalogState.detail-versions.length + ")";
-                        color: #e6e8ec;
+                        color: CatalogState.detail-accent;
                         font-family: Theme.font-ui;
                         font-size: 12.5px;
                         font-weight: 700;
@@ -2048,11 +2051,11 @@ export component CatalogDetailModal inherits ModalShell {
                                 height: 54px;
                                 border-radius: 8px;
                                 background: CatalogState.detail-selected-version-id == ver.id
-                                    ? #252e40
+                                    ? CatalogState.detail-accent.transparentize(0.85)
                                     : (dv.has-hover ? #151b26 : #101520);
                                 border-width: 1px;
                                 border-color: CatalogState.detail-selected-version-id == ver.id
-                                    ? #38bdf8 : #ffffff14;
+                                    ? CatalogState.detail-accent : #ffffff14;
 
                                 VerticalLayout {
                                     padding: 8px;
@@ -2070,7 +2073,7 @@ export component CatalogDetailModal inherits ModalShell {
                                         }
                                         Text {
                                             text: ver.version-type;
-                                            color: ver.version-type == "release" ? #34d399 : #fbbf24;
+                                            color: ver.version-type == "release" ? CatalogState.detail-accent : #fbbf24;
                                             font-size: 10px;
                                             font-weight: 700;
                                         }

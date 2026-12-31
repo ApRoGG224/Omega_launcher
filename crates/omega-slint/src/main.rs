@@ -94,9 +94,15 @@ fn open_template_import(ui: &MainWindow, link: String) {
 }
 
 fn seed_defaults_if_empty(data_dir: &std::path::Path) {
-    let Ok(conn) = omega_core::db::init_db(data_dir) else {
+    let Ok(mut conn) = omega_core::db::init_db(data_dir) else {
         return;
     };
+
+    if let Err(err) = omega_core::customization::initialize_settings(&mut conn, || {
+        omega_core::cache::get_system_memory_info().total_ram_mb
+    }) {
+        eprintln!("Failed to initialize launcher settings: {err}");
+    }
 
     if let Ok(mut insts) = omega_core::db::load_instances(&conn) {
         if insts.is_empty() {

@@ -298,8 +298,28 @@ impl LauncherSettings {
     }
 }
 
+const LAUNCHER_SETTINGS_KEY: &str = "launcher_settings_v1";
+
+pub fn initialize_settings(
+    conn: &mut rusqlite::Connection,
+    total_ram_mb: impl FnOnce() -> u64,
+) -> Result<(), String> {
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    if crate::db::kv_get(&tx, LAUNCHER_SETTINGS_KEY)?.is_none() {
+        let mut settings = LauncherSettings::default();
+        let total = total_ram_mb();
+        if total > 0 {
+            settings.ram_mb = (total / 2).clamp(512, i32::MAX as u64) as u32;
+        }
+        save_settings(&tx, &settings)?;
+    }
+    tx.commit().map_err(|e| e.to_string())
+}
+
 pub fn load_settings(conn: &rusqlite::Connection) -> LauncherSettings {
-    crate::db::kv_get(conn, "launcher_settings_v1")
+    crate::db::kv_get(conn, LAUNCHER_SETTINGS_KEY)
         .ok()
         .flatten()
         .and_then(|raw| serde_json::from_str::<LauncherSettings>(&raw).ok())
@@ -308,7 +328,7 @@ pub fn load_settings(conn: &rusqlite::Connection) -> LauncherSettings {
 
 pub fn save_settings(conn: &rusqlite::Connection, settings: &LauncherSettings) -> Result<(), String> {
     let raw = serde_json::to_string(settings).map_err(|e| e.to_string())?;
-    crate::db::kv_set(conn, "launcher_settings_v1", &raw)
+    crate::db::kv_set(conn, LAUNCHER_SETTINGS_KEY, &raw)
 }
 
 pub fn load_recent_skins(conn: &rusqlite::Connection) -> Vec<RecentSkinItem> {
@@ -575,6 +595,23 @@ pub fn bake_themed_panel_rgba(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn initializes_half_the_system_ram_once_and_preserves_manual_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = crate::db::init_db(dir.path()).unwrap();
+        initialize_settings(&mut conn, || 48 * 1024).unwrap();
+        let mut settings = load_settings(&conn);
+        assert_eq!(settings.ram_mb, 24 * 1024);
+
+        settings.ram_mb = 4096;
+        save_settings(&conn, &settings).unwrap();
+        drop(conn);
+
+        let mut conn = crate::db::init_db(dir.path()).unwrap();
+        initialize_settings(&mut conn, || panic!("must not re-detect RAM")).unwrap();
+        assert_eq!(load_settings(&conn).ram_mb, 4096);
+    }
 
     #[test]
     fn accepts_hex_gradients_and_rejects_invalid_stops() {

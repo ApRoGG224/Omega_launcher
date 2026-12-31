@@ -3750,6 +3750,7 @@ dependencies = [
  "image",
  "libc",
  "md-5",
+ "pulldown-cmark",
  "reqwest",
  "rusqlite",
  "rustix 1.1.6",
@@ -3763,6 +3764,7 @@ dependencies = [
  "tokio-tungstenite",
  "urlencoding",
  "uuid",
+ "windows-sys 0.61.2",
  "zip",
 ]
 

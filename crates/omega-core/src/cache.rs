@@ -284,7 +284,7 @@ pub async fn clear_temp_files(cache_dir: &Path, data_dir: &Path) -> Result<u64, 
 }
 
 pub fn get_system_memory_info() -> SystemMemoryInfo {
-    #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(unused_mut))]
+    #[cfg_attr(not(any(target_os = "linux", target_os = "macos", windows)), allow(unused_mut))]
     let mut info = SystemMemoryInfo::default();
 
     #[cfg(target_os = "linux")]
@@ -322,6 +322,23 @@ pub fn get_system_memory_info() -> SystemMemoryInfo {
 
     #[cfg(target_os = "macos")]
     read_macos_memory(&mut info);
+
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+
+        let mut status = MEMORYSTATUSEX {
+            dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: The initialized structure has the required size and is writable.
+        if unsafe { GlobalMemoryStatusEx(&mut status) } != 0 {
+            const MIB: u64 = 1024 * 1024;
+            info.total_ram_mb = status.ullTotalPhys / MIB;
+            info.available_ram_mb = status.ullAvailPhys / MIB;
+            info.used_ram_mb = info.total_ram_mb.saturating_sub(info.available_ram_mb);
+        }
+    }
 
     info
 }

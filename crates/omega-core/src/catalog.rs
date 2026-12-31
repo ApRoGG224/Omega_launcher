@@ -477,7 +477,7 @@ pub async fn fetch_catalog_project_details(
 
             let title = proj.get("title").and_then(|v| v.as_str()).unwrap_or(project_id).to_string();
             let desc = proj.get("description").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let body = proj.get("body").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let body = format_project_markdown(proj.get("body").and_then(Value::as_str).unwrap_or(""));
             let downloads = proj.get("downloads").and_then(|v| v.as_u64()).unwrap_or(0);
             let icon_url = proj
                 .get("icon_url")
@@ -594,8 +594,9 @@ pub async fn fetch_catalog_project_details(
             let title = data.get("name").and_then(|v| v.as_str()).unwrap_or(project_id).to_string();
             let desc = data.get("summary").and_then(|v| v.as_str()).unwrap_or("").to_string();
             let raw_body = desc_json.get("data").and_then(|v| v.as_str()).unwrap_or("");
-            // Strip basic HTML tags from CurseForge description cleanly without extra crate
-            let body = strip_html_tags(raw_body);
+            let mut text = String::new();
+            append_html_text(&mut text, raw_body);
+            let body = normalize_description(&text);
             let downloads = data.get("downloadCount").and_then(|v| v.as_u64()).unwrap_or(0);
             let author = data
                 .pointer("/authors/0/name")
@@ -686,30 +687,134 @@ pub async fn fetch_catalog_project_details(
     }
 }
 
-fn strip_html_tags(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut in_tag = false;
-    for ch in input.chars() {
-        match ch {
-            '<' => in_tag = true,
-            '>' => {
-                in_tag = false;
-                if !out.ends_with(['\n', ' ']) {
-                    out.push(' ');
+fn format_project_markdown(input: &str) -> String {
+    use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+
+    let mut out = String::new();
+    let mut html = String::new();
+    let mut image_depth = 0;
+    for event in Parser::new(input) {
+        match event {
+            Event::Start(Tag::Image { .. }) => image_depth += 1,
+            Event::End(TagEnd::Image) => image_depth -= 1,
+            _ if image_depth != 0 => {}
+            Event::Text(text) | Event::Code(text) => out.push_str(&text),
+            Event::Start(Tag::Item) => {
+                if !out.ends_with('\n') {
+                    out.push('\n');
                 }
+                out.push_str("• ");
             }
-            _ if !in_tag => out.push(ch),
+            Event::End(TagEnd::Item) if !out.ends_with('\n') => out.push('\n'),
+            Event::End(TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::CodeBlock | TagEnd::List(_))
+            | Event::Rule => out.push_str("\n\n"),
+            Event::SoftBreak => out.push(' '),
+            Event::HardBreak => out.push('\n'),
+            Event::InlineHtml(tag) => append_html_text(&mut out, &tag),
+            Event::Html(line) => html.push_str(&line),
+            Event::End(TagEnd::HtmlBlock) => {
+                append_html_text(&mut out, &html);
+                html.clear();
+                out.push_str("\n\n");
+            }
             _ => {}
         }
     }
-    out.replace("&nbsp;", " ")
-        .replace("&amp;", "&")
+    normalize_description(&out)
+}
+
+fn append_html_text(out: &mut String, mut input: &str) {
+    let mut hidden_element = None;
+    while let Some(start) = input.find('<') {
+        if hidden_element.is_none() {
+            append_html_entities(out, &input[..start]);
+        }
+        input = &input[start..];
+        if let Some(comment) = input.strip_prefix("<!--") {
+            input = comment.split_once("-->").map_or("", |(_, rest)| rest);
+            continue;
+        }
+
+        let mut quote = None;
+        let Some(end) = input.find(|ch| match (quote, ch) {
+            (Some(mark), ch) if mark == ch => {
+                quote = None;
+                false
+            }
+            (None, '\'' | '"') => {
+                quote = Some(ch);
+                false
+            }
+            (None, '>') => true,
+            _ => false,
+        }) else {
+            break;
+        };
+        let tag = input[1..end].trim();
+        let name = tag
+            .trim_start_matches('/')
+            .split(|ch: char| ch.is_whitespace() || ch == '/')
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        input = &input[end + 1..];
+        if let Some(hidden) = hidden_element {
+            if tag.starts_with('/') && name == hidden {
+                hidden_element = None;
+            }
+            continue;
+        }
+        match (tag.starts_with('/'), name.as_str()) {
+            (false, "script" | "style") => hidden_element = Some(if name == "script" {
+                "script"
+            } else {
+                "style"
+            }),
+            (false, "li") => out.push_str("\n• "),
+            (_, "br") | (true, "li") => out.push('\n'),
+            (_, "p" | "div" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "ul" | "ol") => {
+                out.push_str("\n\n");
+            }
+            _ => {}
+        }
+    }
+    if hidden_element.is_none() {
+        append_html_entities(out, input);
+    }
+}
+
+fn append_html_entities(out: &mut String, text: &str) {
+    let text = text
+        .replace(['\n', '\r'], " ")
+        .replace("&nbsp;", " ")
         .replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&");
+    out.push_str(&text);
+}
+
+fn normalize_description(text: &str) -> String {
+    let mut out = String::new();
+    let mut paragraph_break = false;
+    for line in text.lines() {
+        let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+        if line.is_empty() {
+            paragraph_break = true;
+            continue;
+        }
+        if !out.is_empty() {
+            out.push('\n');
+            if paragraph_break {
+                out.push('\n');
+            }
+        }
+        paragraph_break = false;
+        out.push_str(&line);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -726,7 +831,22 @@ mod tests {
 
     #[test]
     fn strips_basic_html_from_curseforge_descriptions() {
-        let html = "<p>Hello&nbsp;<b>World</b> &amp; &quot;Craft&quot;</p>";
-        assert_eq!(strip_html_tags(html), "Hello World & \"Craft\"");
+        let html = "<p>Hello&nbsp;<b>World</b> &amp; &quot;Craft&quot;</p><p>Next line<br>New line</p>";
+        let mut text = String::new();
+        append_html_text(&mut text, html);
+        assert_eq!(normalize_description(&text), "Hello World & \"Craft\"\n\nNext line\nNew line");
+    }
+
+    #[test]
+    fn formats_modrinth_descriptions_with_html_badges_and_markdown() {
+        let body = "# Features\n\n<a href=\"https://example.org\"><img alt=\"Badge\" src=\"x\"></a>\n<br>\n\n\
+            Change menus with **themes**. Read the [guide](https://example.org).\n\n\
+            [![Badge](https://example.org/badge)](https://example.org/)\n\n\
+            - First feature\n- Second feature\n\n\
+            <p>HTML with <b>formatting</b> and <a title=\"1 > 0\">links</a>.</p>";
+        assert_eq!(
+            format_project_markdown(body),
+            "Features\n\nChange menus with themes. Read the guide.\n\n• First feature\n• Second feature\n\nHTML with formatting and links.",
+        );
     }
 }

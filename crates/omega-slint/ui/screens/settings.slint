@@ -505,7 +505,7 @@ export component SettingsScreenView inherits Rectangle {
                             alignment: space-between;
                             VerticalLayout {
                                 Text {
-                                    text: I18n.ram-section-title;
+                                    text: I18n.ram-section-title + " · " + (Math.round(SettingsState.ram-mb * 100.0 / 1024.0) / 100.0) + " GB";
                                     color: #ffffff;
                                     font-size: 15px;
                                     font-weight: 800;
@@ -531,7 +531,7 @@ export component SettingsScreenView inherits Rectangle {
                                 horizontal-stretch: 1;
                                 height: 36px;
                                 text: gb + " GB";
-                                active: Math.round(SettingsState.ram-mb / 1024) == gb;
+                                active: SettingsState.ram-mb == gb * 1024;
                                 clicked => { SettingsActions.set-ram(gb * 1024); }
                             }
                         }

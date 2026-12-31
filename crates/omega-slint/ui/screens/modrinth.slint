@@ -98,6 +98,7 @@ export global CatalogState {
     in-out property <string> detail-downloads: "";
     in-out property <image> detail-icon;
     in-out property <bool> detail-has-icon: false;
+    in-out property <color> detail-accent: Theme.accent-sky;
     in-out property <[CatalogDetailVersionEntry]> detail-versions: [];
     in-out property <string> detail-selected-version-id: "";
     in-out property <bool> detail-installing: false;
@@ -146,11 +147,9 @@ component CatalogInstancePicker inherits Rectangle {
     property <bool> available: CatalogState.targets.length > 0;
     property <int> highlighted: -1;
     property <length> row-height: 48px;
-    background: Theme.panel-bg;
+    background: trigger.has-focus ? Theme.surface-active
+        : hit.has-hover && available ? Theme.surface-btn-hover : Theme.panel-bg;
     border-radius: Theme.button-radius;
-    border-width: trigger.has-focus ? 2px : 1px;
-    border-color: trigger.has-focus ? Theme.accent-focus
-        : hit.has-hover && available ? #ffffff38 : Theme.panel-border;
     accessible-role: button;
     accessible-label: I18n.cart-target + " " + HudState.active-instance-name;
     accessible-action-default => { root.open(); }
@@ -383,12 +382,12 @@ export component CatalogHeader inherits Rectangle {
 export component ModrinthScreenView inherits Rectangle {
     background: transparent;
 
-    VerticalLayout {
+    catalog-layout := VerticalLayout {
         spacing: 12px;
         padding: 4px;
 
         // Filter & Search Row (Custom Obsidian Dropdowns)
-        HorizontalLayout {
+        filter-row := HorizontalLayout {
             spacing: 10px;
 
             Rectangle {
@@ -434,7 +433,7 @@ export component ModrinthScreenView inherits Rectangle {
             }
 
             // Custom Loader Filter Pill
-            Rectangle {
+            loader-filter := Rectangle {
                 width: 146px;
                 height: 38px;
                 border-radius: 10px;
@@ -445,9 +444,11 @@ export component ModrinthScreenView inherits Rectangle {
                 HorizontalLayout {
                     padding-left: 12px;
                     padding-right: 10px;
-                    alignment: space-between;
+                    spacing: 6px;
                     Text {
-                        text: I18n.loader-prefix + " " + (CatalogState.loader == "" ? I18n.all-loaders : CatalogState.loader);
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        text: CatalogState.loader == "" ? I18n.all-loaders : I18n.loader-prefix + " " + CatalogState.loader;
                         color: #e6e8ec;
                         font-family: Theme.font-ui;
                         font-size: 12px;
@@ -473,7 +474,7 @@ export component ModrinthScreenView inherits Rectangle {
             }
 
             // Custom Sort Pill
-            Rectangle {
+            sort-filter := Rectangle {
                 width: 170px;
                 height: 38px;
                 border-radius: 10px;
@@ -746,10 +747,11 @@ export component ModrinthScreenView inherits Rectangle {
                                     // Right Info & Footer Column
                                     VerticalLayout {
                                         horizontal-stretch: 1;
-                                        alignment: space-between;
-                                        spacing: 6px;
+                                        alignment: stretch;
+                                        spacing: 4px;
 
                                         HorizontalLayout {
+                                            height: 20px;
                                             spacing: 8px;
                                             Text {
                                                 horizontal-stretch: 1;
@@ -770,7 +772,9 @@ export component ModrinthScreenView inherits Rectangle {
                                         }
 
                                         Text {
+                                            min-height: 0px;
                                             vertical-stretch: 1;
+                                            vertical-alignment: top;
                                             text: card.desc;
                                             color: #b4b9c2;
                                             font-family: Theme.font-ui;
@@ -854,9 +858,9 @@ export component ModrinthScreenView inherits Rectangle {
 
     // Floating Loader Dropdown Menu
     if CatalogState.loader-dropdown-open : Rectangle {
-        x: parent.width - 330px;
-        y: 94px;
-        width: 146px;
+        x: catalog-layout.x + filter-row.x + loader-filter.x;
+        y: catalog-layout.y + filter-row.y + loader-filter.y + loader-filter.height + 4px;
+        width: loader-filter.width;
         height: loader-menu.preferred-height;
         border-radius: 10px;
         background: #0d1117fa;
@@ -893,9 +897,9 @@ export component ModrinthScreenView inherits Rectangle {
 
     // Floating Sort Dropdown Menu
     if CatalogState.sort-dropdown-open : Rectangle {
-        x: parent.width - 174px;
-        y: 94px;
-        width: 170px;
+        x: catalog-layout.x + filter-row.x + sort-filter.x;
+        y: catalog-layout.y + filter-row.y + sort-filter.y + sort-filter.height + 4px;
+        width: sort-filter.width;
         height: sort-menu.preferred-height;
         border-radius: 10px;
         background: #0d1117fa;
