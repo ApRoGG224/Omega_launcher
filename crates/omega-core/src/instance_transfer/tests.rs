@@ -421,6 +421,68 @@ async fn interrupted_download_reuses_only_verified_unregistered_files() {
 }
 
 #[tokio::test]
+async fn confirmed_transfer_resumes_a_checkpoint_from_an_interrupted_attempt() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let (dir, mut plan) = fixture();
+    let stop = AtomicBool::new(false);
+    let data = dir.path();
+    let bytes = fs::read(data.join("instances/source/minecraft/mods/карта.jar.disabled")).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    plan.rows[0].reuse = false;
+    plan.rows[0].release.as_mut().unwrap().url = format!("http://{}/file", listener.local_addr().unwrap());
+
+    let stage = tempfile::Builder::new()
+        .prefix("inst_transfer_")
+        .rand_bytes(24)
+        .tempdir_in(data.join("instances"))
+        .unwrap()
+        .keep();
+    let pending = recovery::Pending::begin(data, &stage, &plan, &stop).unwrap();
+    let row = &plan.rows[0];
+    let destination = row.destination().unwrap();
+    let game = stage.join("minecraft");
+    let part_directory = game.join(Path::new(&destination).parent().unwrap());
+    fs::create_dir_all(&part_directory).unwrap();
+    let part = part_directory.join("omega-release-example.part");
+    fs::write(&part, &bytes[..10]).unwrap();
+    pending.checkpoint(0, row).unwrap().record(
+        &part,
+        Some(&reqwest::header::HeaderValue::from_static("\"stable\"")),
+    ).unwrap();
+    drop(pending);
+
+    let server = async {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut stream = tokio::io::BufReader::new(socket);
+        let mut headers = String::new();
+        loop {
+            let mut line = String::new();
+            assert_ne!(stream.read_line(&mut line).await.unwrap(), 0);
+            if line == "\r\n" { break; }
+            headers.push_str(&line.to_ascii_lowercase());
+        }
+        assert!(headers.contains("range: bytes=10-\r\n"));
+        assert!(headers.contains("if-range: \"stable\"\r\n"));
+        let len = bytes.len();
+        let headers = format!(
+            "HTTP/1.1 206 Partial Content\r\nETag: \"stable\"\r\nContent-Range: bytes 10-{}/{len}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            len - 1, len - 10,
+        );
+        stream.write_all(headers.as_bytes()).await.unwrap();
+        stream.write_all(&bytes[10..]).await.unwrap();
+    };
+    let (instance, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(plan.install(data, &stop), server)
+    }).await.unwrap();
+    let instance = instance.unwrap();
+    let published = validate::instance_minecraft_dir(data, &instance.id).unwrap().join(destination);
+    assert_eq!(fs::read(published).unwrap(), bytes);
+    assert!(!data.join("instances").join(instance.id).join(".omega-transfer-downloads").exists());
+}
+
+#[tokio::test]
 async fn unsafe_archive_paths_fail_even_when_the_checksum_is_correct() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("source.jar");

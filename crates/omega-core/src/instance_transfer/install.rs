@@ -13,11 +13,12 @@ fn rewind(output: &mut fs::File) -> Result<()> {
 async fn download(
     c: &reqwest::Client,
     r: &Release,
-    output: &mut fs::File,
+    output: &mut tempfile::NamedTempFile,
+    checkpoint: Option<&recovery::Checkpoint>,
+    mut etag: Option<HeaderValue>,
     stop: &AtomicBool,
 ) -> Result<()> {
-    let mut etag: Option<HeaderValue> = None;
-    let mut offset = 0;
+    let mut offset = output.as_file_mut().stream_position().map_err(err)?;
     let mut delay = 0;
     for attempt in 0..4 {
         if delay > 60 {
@@ -35,7 +36,10 @@ async fn download(
                 .header(RANGE, format!("bytes={offset}-"))
                 .header(IF_RANGE, tag);
         } else {
-            rewind(output)?;
+            if let Some(checkpoint) = checkpoint {
+                checkpoint.clear();
+            }
+            rewind(output.as_file_mut())?;
             offset = 0;
         }
         let Ok(mut response) = request.send().await else {
@@ -44,15 +48,16 @@ async fn download(
         match response.status().as_u16() {
             200 => {
                 // A full response to If-Range replaces the prefix, never appends to it.
-                rewind(output)?;
+                rewind(output.as_file_mut())?;
                 offset = 0;
                 etag = response
                     .headers()
                     .get(ETAG)
-                    .filter(|tag| {
-                        tag.as_bytes().starts_with(b"\"") && tag.as_bytes().ends_with(b"\"")
-                    })
+                    .filter(|tag| recovery::strong_etag(tag))
                     .cloned();
+                if let Some(checkpoint) = checkpoint {
+                    checkpoint.record(output.path(), etag.as_ref())?;
+                }
             }
             206 if offset > 0 => {
                 let range = format!("bytes {offset}-{}/{}", r.size - 1, r.size);
@@ -110,34 +115,81 @@ pub(super) async fn write_release(
     path: &Path,
     stop: &AtomicBool,
 ) -> Result<()> {
+    write_release_with_checkpoint(c, r, source, path, None, stop).await
+}
+
+async fn write_release_with_checkpoint(
+    c: &reqwest::Client,
+    r: &Release,
+    source: Option<&Path>,
+    path: &Path,
+    checkpoint: Option<recovery::Checkpoint>,
+    stop: &AtomicBool,
+) -> Result<()> {
     let mut output = tempfile::Builder::new()
+        .prefix(recovery::PART_PREFIX)
         .suffix(".part")
         .tempfile_in(path.parent().ok_or("Invalid destination")?)
         .map_err(err)?;
     if let Some(path) = source {
-        let mut file = fs::File::open(path).map_err(err)?;
-        let mut buf = vec![0; 65536];
-        loop {
-            check(stop)?;
-            let n = file.read(&mut buf).map_err(err)?;
-            if n == 0 {
-                break;
-            }
-            output.write_all(&buf[..n]).map_err(err)?;
-        }
+        copy_prefix(
+            fs::File::open(path).map_err(err)?.take(r.size.saturating_add(1)),
+            output.as_file_mut(),
+            stop,
+        )?;
     } else {
-        download(c, r, output.as_file_mut(), stop).await?;
+        let mut tag = None;
+        if let Some((checkpoint, previous)) = checkpoint.as_ref()
+            .and_then(|checkpoint| checkpoint.previous.as_ref().map(|previous| (checkpoint, previous)))
+        {
+            if let Ok(file) = fs::File::open(&previous.path) {
+                let copied = copy_prefix(file.take(r.size), output.as_file_mut(), stop)?;
+                if copied > 0 && copied < r.size {
+                    tag = Some(previous.etag.clone());
+                    checkpoint.record(output.path(), tag.as_ref())?;
+                }
+            }
+        }
+        download(c, r, &mut output, checkpoint.as_ref(), tag, stop).await?;
         if !verified(output.path(), r, stop)? {
             check(stop)?;
-            download(c, r, output.as_file_mut(), stop).await?;
+            download(c, r, &mut output, checkpoint.as_ref(), None, stop).await?;
         } else {
-            return finish_release(output, path, r, stop);
+            return finish_checkpoint(output, path, r, checkpoint, stop);
         }
     }
     if !verified(output.path(), r, stop)? {
         return Err(format!("Checksum mismatch · {}", r.filename));
     }
-    finish_release(output, path, r, stop)
+    finish_checkpoint(output, path, r, checkpoint, stop)
+}
+
+fn copy_prefix(mut input: impl Read, output: &mut fs::File, stop: &AtomicBool) -> Result<u64> {
+    let mut buf = vec![0; 65536];
+    let mut total = 0;
+    loop {
+        check(stop)?;
+        let count = input.read(&mut buf).map_err(err)?;
+        if count == 0 {
+            return Ok(total);
+        }
+        output.write_all(&buf[..count]).map_err(err)?;
+        total += count as u64;
+    }
+}
+
+fn finish_checkpoint(
+    output: tempfile::NamedTempFile,
+    path: &Path,
+    r: &Release,
+    checkpoint: Option<recovery::Checkpoint>,
+    stop: &AtomicBool,
+) -> Result<()> {
+    finish_release(output, path, r, stop)?;
+    if let Some(checkpoint) = checkpoint {
+        checkpoint.clear();
+    }
+    Ok(())
 }
 
 fn finish_release(
@@ -299,7 +351,7 @@ impl Plan {
         let client = catalog::client()?;
         let mut records = vec![];
         let mut jobs = vec![];
-        for row in &self.rows {
+        for (index, row) in self.rows.iter().enumerate() {
             check(stop)?;
             let Some(r) = &row.release else { continue };
             let dest = game.join(row.destination().unwrap());
@@ -307,7 +359,8 @@ impl Plan {
             let source = pending
                 .source(row, stop)?
                 .or_else(|| row.reuse.then(|| src.join(&row.path)));
-            jobs.push((r, source, dest));
+            let checkpoint = source.is_none().then(|| pending.checkpoint(index, row)).transpose()?;
+            jobs.push((r, source, dest, checkpoint));
             records.push(db::DbModRecord {
                 instance_id: id.clone(),
                 mod_id: r.project.split_once(':').unwrap().1.into(),
@@ -316,9 +369,11 @@ impl Plan {
             });
         }
         stream::iter(jobs)
-            .map(|(r, source, dest)| {
+            .map(|(r, source, dest, checkpoint)| {
                 let client = &client;
-                async move { write_release(client, r, source.as_deref(), &dest, stop).await }
+                async move {
+                    write_release_with_checkpoint(client, r, source.as_deref(), &dest, checkpoint, stop).await
+                }
             })
             .buffer_unordered(3)
             .try_collect::<Vec<_>>()
