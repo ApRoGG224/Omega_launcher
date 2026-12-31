@@ -24,7 +24,10 @@ cargo test --locked -p omega-slint
 
 ## Releases
 
-Run `bash scripts/build-native.sh` to create a release archive in `build/`. GitHub Actions builds archives for Linux, Windows, and macOS and attaches them to a draft release when a `v*` tag is pushed. Extract the archive together with its `backgrounds/` directory, then run `omega-slint` or `omega-slint.exe`.
+Run `bash scripts/build-native.sh` to create a release archive in `build/`. GitHub Actions builds archives for Linux, Windows, and macOS and attaches them to a draft release when a `v*` tag is pushed.
+
+- On macOS, extract `Omega Launcher.app`, move it to Applications, then open it from Finder. The app is ad hoc signed. For Finder launches, put Supabase configuration in `.env` under `~/Library/Application Support/omega-launcher/` or the existing `com.soroqn.omega-launcher/` data directory.
+- On Linux and Windows, extract the executable together with `backgrounds/`, then run `omega-slint` or `omega-slint.exe`.
 
 ## Omega accounts and database
 

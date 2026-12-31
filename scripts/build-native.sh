@@ -15,9 +15,14 @@ cargo build --locked --release -p omega-slint
 
 staging=$(mktemp -d)
 trap 'rm -rf "$staging"' EXIT
-cp "${CARGO_TARGET_DIR:-target}/release/$binary" "$staging/"
-cp -R public/backgrounds "$staging/"
-cp public/icons/128x128.png "$staging/icon.png"
+executable="${CARGO_TARGET_DIR:-target}/release/$binary"
+if [[ "$platform" == macos ]]; then
+    bash scripts/bundle-macos.sh "$executable" "$staging/Omega Launcher.app"
+else
+    cp "$executable" "$staging/"
+    cp -R public/backgrounds "$staging/"
+    cp public/icons/128x128.png "$staging/icon.png"
+fi
 
 mkdir -p build
 archive="build/omega-slint-$platform-$(uname -m).tar.gz"
