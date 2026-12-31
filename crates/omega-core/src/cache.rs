@@ -284,6 +284,7 @@ pub async fn clear_temp_files(cache_dir: &Path, data_dir: &Path) -> Result<u64, 
 }
 
 pub fn get_system_memory_info() -> SystemMemoryInfo {
+    #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(unused_mut))]
     let mut info = SystemMemoryInfo::default();
 
     #[cfg(target_os = "linux")]
@@ -319,7 +320,82 @@ pub fn get_system_memory_info() -> SystemMemoryInfo {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    read_macos_memory(&mut info);
+
     info
+}
+
+#[cfg(target_os = "macos")]
+fn read_macos_memory(info: &mut SystemMemoryInfo) {
+    const MIB: u64 = 1024 * 1024;
+    extern "C" {
+        fn mach_port_deallocate(task: libc::mach_port_t, name: libc::mach_port_t) -> libc::kern_return_t;
+    }
+    let mut total_bytes = 0u64;
+    let mut total_size = std::mem::size_of_val(&total_bytes);
+    // SAFETY: The sysctl name is NUL-terminated, and the output buffer is the supplied size.
+    let status = unsafe {
+        libc::sysctlbyname(
+            c"hw.memsize".as_ptr(),
+            (&mut total_bytes as *mut u64).cast(),
+            &mut total_size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if status == 0 && total_size == std::mem::size_of::<u64>() {
+        info.total_ram_mb = total_bytes / MIB;
+    }
+
+    let mut vm = std::mem::MaybeUninit::<libc::vm_statistics64>::zeroed();
+    let mut vm_count = libc::HOST_VM_INFO64_COUNT;
+    // SAFETY: The count describes the allocated VM statistics buffer. The host port
+    // returned by mach_host_self is released after the query, including on failure.
+    #[allow(deprecated)]
+    let (status, page_size) = unsafe {
+        let host = libc::mach_host_self();
+        let status = libc::host_statistics64(
+            host,
+            libc::HOST_VM_INFO64,
+            vm.as_mut_ptr().cast(),
+            &mut vm_count,
+        );
+        mach_port_deallocate(libc::mach_task_self(), host);
+        (status, libc::sysconf(libc::_SC_PAGESIZE))
+    };
+    if status == libc::KERN_SUCCESS && page_size > 0 && info.total_ram_mb > 0 {
+        // SAFETY: The previously zeroed buffer now holds the VM statistics.
+        let vm = unsafe { vm.assume_init() };
+        // The free count already includes speculative pages.
+        let available = (u64::from(vm.free_count) + u64::from(vm.inactive_count))
+            * page_size as u64 / MIB;
+        info.available_ram_mb = available.min(info.total_ram_mb);
+        info.used_ram_mb = info.total_ram_mb - info.available_ram_mb;
+    }
+
+    let mut usage = std::mem::MaybeUninit::<libc::rusage_info_v0>::zeroed();
+    // SAFETY: The output buffer matches RUSAGE_INFO_V0 and the PID is our own.
+    let status = unsafe {
+        libc::proc_pid_rusage(
+            libc::getpid(),
+            libc::RUSAGE_INFO_V0,
+            usage.as_mut_ptr().cast(),
+        )
+    };
+    if status == 0 {
+        // SAFETY: proc_pid_rusage filled the usage record successfully.
+        info.launcher_rss_mb = unsafe { usage.assume_init() }.ri_resident_size / MIB;
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn reports_system_memory_and_current_resident_size_on_macos() {
+    let info = get_system_memory_info();
+    assert!(info.total_ram_mb > 0);
+    assert!(info.launcher_rss_mb > 0);
+    assert_eq!(info.available_ram_mb + info.used_ram_mb, info.total_ram_mb);
 }
 
 pub async fn optimize_launcher_backend(

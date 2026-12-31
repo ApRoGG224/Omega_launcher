@@ -3748,6 +3748,7 @@ dependencies = [
  "futures-util",
  "hex",
  "image",
+ "libc",
  "md-5",
  "reqwest",
  "rusqlite",
