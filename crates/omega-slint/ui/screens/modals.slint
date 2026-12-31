@@ -1266,12 +1266,6 @@ export component CartQueueModal inherits ModalShell {
                     font-size: 16px;
                     font-weight: 800;
                 }
-                Text {
-                    text: I18n.cart-target + " " + HudState.active-instance-name + " (" + HudState.active-instance-loader + " " + HudState.active-instance-version + ")";
-                    color: #94a3b8;
-                    font-family: Theme.font-ui;
-                    font-size: 11.5px;
-                }
             }
             ObsidianIconButton {
                 width: 32px;
@@ -1295,7 +1289,7 @@ export component CartQueueModal inherits ModalShell {
                 }
 
                 for item[idx] in CatalogState.cart : Rectangle {
-                    height: 56px;
+                    height: 68px;
                     border-radius: 10px;
                     background: Theme.control-bg;
                     border-width: 1px;
@@ -1315,7 +1309,7 @@ export component CartQueueModal inherits ModalShell {
                                 y: (parent.height - self.height) / 2;
                                 text: item.checked ? "✓" : "";
                                 active: item.checked;
-                                enabled: !CatalogState.cart-installing;
+                                enabled: !CatalogState.cart-installing && item.status != "done";
                                 accessible-role: checkbox;
                                 accessible-label: item.title;
                                 accessible-checked: item.checked;
@@ -1363,9 +1357,16 @@ export component CartQueueModal inherits ModalShell {
                                 overflow: elide;
                             }
                             Text {
+                                text: item.target.name + " · " + item.target.loader + " " + item.target.mc-version;
+                                color: #94a3b8;
+                                font-family: Theme.font-ui;
+                                font-size: 11px;
+                                overflow: elide;
+                            }
+                            if item.status != "pending" : Text {
                                 text: item.status == "done" ? I18n.installed-badge
                                     : (item.status == "installing" ? I18n.downloading-dot
-                                    : (item.status == "error" ? item.error-msg : item.project-type));
+                                    : item.error-msg);
                                 color: item.status == "done" ? #34d399
                                      : (item.status == "error" ? #f87171 : #94a3b8);
                                 font-family: Theme.font-ui;
@@ -1405,7 +1406,7 @@ export component CartQueueModal inherits ModalShell {
                 width: 170px;
                 primary: true;
                 text: CatalogState.cart-installing ? I18n.installing-dot : I18n.install-all;
-                enabled: !CatalogState.cart-installing && CatalogState.cart.length > 0;
+                enabled: !CatalogState.cart-installing && CatalogState.cart-has-pending;
                 clicked => { CatalogActions.install-cart-all(); }
             }
         }

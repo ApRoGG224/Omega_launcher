@@ -767,6 +767,18 @@ pub fn sync_hud_accounts_and_shortcuts(
         })
         .collect();
     hud.set_shortcuts(ModelRc::new(VecModel::from(shortcuts)));
+    let catalog = ui.global::<crate::CatalogState>();
+    let targets = catalog.get_targets();
+    let updated_targets = instances.iter().map(|inst| crate::CatalogInstance {
+        id: inst.id.as_str().into(),
+        name: inst.name.as_str().into(),
+        mc_version: inst.mc_version.as_str().into(),
+        loader: inst.loader.as_str().into(),
+        icon: inst.icon.as_deref().unwrap_or("diamond_sword").into(),
+    });
+    if !targets.iter().eq(updated_targets.clone()) {
+        catalog.set_targets(ModelRc::new(VecModel::from_iter(updated_targets)));
+    }
 
     if let Some(inst) = instances.iter().find(|i| i.id == active_instance_id) {
         let changed = hud.get_active_instance_id() != inst.id;
@@ -784,6 +796,14 @@ pub fn sync_hud_accounts_and_shortcuts(
         if changed {
             ui.global::<crate::CatalogActions>().invoke_refresh_installed();
         }
+    } else if !hud.get_active_instance_id().is_empty() {
+        hud.set_active_instance_id("".into());
+        hud.set_active_instance_name("".into());
+        hud.set_active_instance_loader("".into());
+        hud.set_active_instance_version("".into());
+        hud.set_active_instance_icon("".into());
+        hud.set_active_instance_playtime(0);
+        ui.global::<crate::CatalogActions>().invoke_refresh_installed();
     }
 }
 

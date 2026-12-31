@@ -37,7 +37,10 @@ export global Theme {
     in-out property <color> panel-border: #ffffff14;
     in-out property <color> card-bg: #0d1117;
     in-out property <color> card-border: #ffffff14;
-    in-out property <color> control-bg: #2c333b;
+    in-out property <color> control-bg: #070a0f;
+    in-out property <color> control-border: #26292d;
+    in-out property <color> settings-selected-bg: #bda277;
+    in-out property <color> settings-selected-text: #070a0f;
     in-out property <color> surface-btn: #1a1d24;
     in-out property <color> surface-btn-hover: #22262e;
     in-out property <color> surface-active: #252e40;
@@ -443,6 +446,7 @@ export global HudState {
 }
 
 export global HudActions {
+    callback toggle-launcher-fullscreen();
     callback navigate(string);
     callback toggle-play();
     callback play-instance(string);

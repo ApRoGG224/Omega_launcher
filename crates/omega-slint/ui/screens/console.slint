@@ -10,9 +10,12 @@ export struct ConsoleLogLine {
     message: string,
 }
 
+export enum GeminiConfigStatus { unchecked, ready, missing, invalid }
+
 export global GeminiState {
     in-out property <string> email;
     in-out property <string> error;
+    in-out property <GeminiConfigStatus> config-status: unchecked;
     in-out property <bool> busy;
     in-out property <bool> session-only;
     in-out property <bool> auto-send;
@@ -109,6 +112,24 @@ export component GeminiAccountControls inherits VerticalLayout {
         keyboard: true;
         text: I18n.localize("Вимкнути автонадсилання", "Отключить автоотправку", "Disable automatic sending");
         clicked => { GeminiActions.set-auto-send(false); }
+    }
+    if GeminiState.config-status == GeminiConfigStatus.missing : Text {
+        text: I18n.localize(
+            "Для входу потрібен файл gemini_oauth_client.json із налаштуваннями Google для настільного застосунку. Додайте його до папки даних Minecraft і повторіть вхід.",
+            "Для входа нужен файл gemini_oauth_client.json с настройками Google для настольного приложения. Добавьте его в папку данных Minecraft и повторите вход.",
+            "Sign-in needs gemini_oauth_client.json with a Google Desktop OAuth client. Add it to the Minecraft data folder and try again.");
+        color: Theme.text-muted;
+        font-size: 12px;
+        wrap: word-wrap;
+    }
+    if GeminiState.config-status == GeminiConfigStatus.invalid : Text {
+        text: I18n.localize(
+            "Не вдалося прочитати налаштування Google. Перевірте, що файл містить OAuth-клієнт типу Desktop app, і повторіть вхід.",
+            "Не удалось прочитать настройки Google. Проверьте, что файл содержит OAuth-клиент типа Desktop app, и повторите вход.",
+            "Could not read the Google configuration. Check that the file contains a Desktop app OAuth client and try again.");
+        color: Theme.danger-text;
+        font-size: 12px;
+        wrap: word-wrap;
     }
     if GeminiState.error != "" : Text {
         text: GeminiState.error;

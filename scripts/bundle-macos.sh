@@ -25,6 +25,9 @@ contents="$app/Contents"
 mkdir -p "$contents/MacOS" "$contents/Resources"
 cp "$executable" "$contents/MacOS/omega-slint"
 cp -R "$root/public/backgrounds" "$contents/Resources/"
+if [[ -n "${OMEGA_GEMINI_OAUTH_CLIENT_FILE:-}" ]]; then
+    cp "$OMEGA_GEMINI_OAUTH_CLIENT_FILE" "$contents/Resources/gemini_oauth_client.json"
+fi
 # Keep the executable-relative resource lookup shared with the other platforms.
 ln -s ../Resources/backgrounds "$contents/MacOS/backgrounds"
 sips -s format icns "$root/public/icons/128x128.png" --out "$contents/Resources/OmegaLauncher.icns" >/dev/null

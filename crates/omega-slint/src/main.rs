@@ -214,6 +214,12 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let ui = MainWindow::new()?;
+    let fullscreen_ui = ui.as_weak();
+    ui.global::<HudActions>().on_toggle_launcher_fullscreen(move || {
+        if let Some(ui) = fullscreen_ui.upgrade() {
+            window_geometry::toggle_fullscreen(ui.window());
+        }
+    });
     let _ = slint::set_xdg_app_id("omega-launcher");
     let settings_init = state::load_or_init_settings(&data_dir);
 

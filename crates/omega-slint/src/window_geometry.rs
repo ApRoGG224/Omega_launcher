@@ -8,6 +8,22 @@ use serde::{Deserialize, Serialize};
 
 thread_local! {
     static HIDDEN_WINDOW: Cell<Option<WindowGeometry>> = const { Cell::new(None) };
+    static BEFORE_FULLSCREEN: Cell<Option<WindowGeometry>> = const { Cell::new(None) };
+}
+
+pub fn toggle_fullscreen(window: &slint::Window) {
+    if !window.is_fullscreen() {
+        BEFORE_FULLSCREEN.set(WindowGeometry::capture(window));
+        window.set_fullscreen(true);
+        return;
+    }
+
+    // The native window restores its windowed frame on exit from fullscreen.
+    window.set_fullscreen(false);
+    if let Some(previous) = BEFORE_FULLSCREEN.take() {
+        window.set_maximized(previous.maximized);
+        previous.restore_in_niri();
+    }
 }
 
 pub fn hide_for_game(
@@ -31,7 +47,7 @@ pub fn show_after_game(ui: &crate::MainWindow) -> Result<(), slint::PlatformErro
     use slint::ComponentHandle;
     let window = ui.window();
     let geometry = HIDDEN_WINDOW.get();
-    if let Some(geometry) = geometry {
+    if let Some(geometry) = geometry.filter(|g| !g.maximized && !g.fullscreen) {
         geometry.apply(window);
     }
     window.show()?;

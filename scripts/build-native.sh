@@ -22,6 +22,9 @@ else
     cp "$executable" "$staging/"
     cp -R public/backgrounds "$staging/"
     cp public/icons/128x128.png "$staging/icon.png"
+    if [[ -n "${OMEGA_GEMINI_OAUTH_CLIENT_FILE:-}" ]]; then
+        cp "$OMEGA_GEMINI_OAUTH_CLIENT_FILE" "$staging/gemini_oauth_client.json"
+    fi
 fi
 
 mkdir -p build

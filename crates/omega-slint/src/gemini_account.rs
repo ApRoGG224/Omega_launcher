@@ -1,4 +1,4 @@
-use crate::{ConsoleActions, ConsoleState, GeminiActions, GeminiState, MainWindow};
+use crate::{ConsoleActions, ConsoleState, GeminiActions, GeminiConfigStatus, GeminiState, MainWindow};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use reqwest::{Client, StatusCode, Url};
 use serde::{Deserialize, Serialize};
@@ -12,6 +12,7 @@ use tokio::net::TcpListener;
 use tokio::task::AbortHandle;
 
 const SIGNUP_URL: &str = "https://accounts.google.com/signup";
+const CLIENT_FILENAME: &str = "gemini_oauth_client.json";
 const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 const SCOPE: &str = "openid email https://www.googleapis.com/auth/generative-language.retriever https://www.googleapis.com/auth/cloud-platform";
 
@@ -27,21 +28,67 @@ struct OAuthClient {
     project_id: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ConfigProblem {
+    Missing,
+    Invalid,
+}
+
+impl From<ConfigProblem> for String {
+    fn from(problem: ConfigProblem) -> Self {
+        match problem {
+            ConfigProblem::Missing => "The Gemini Desktop OAuth client configuration is missing.",
+            ConfigProblem::Invalid => "Invalid Gemini Desktop OAuth client configuration.",
+        }.into()
+    }
+}
+
+impl From<ConfigProblem> for GeminiConfigStatus {
+    fn from(problem: ConfigProblem) -> Self {
+        match problem {
+            ConfigProblem::Missing => Self::Missing,
+            ConfigProblem::Invalid => Self::Invalid,
+        }
+    }
+}
+
 impl OAuthClient {
-    fn load(data_dir: &Path) -> Result<Self, String> {
-        let path = std::env::var_os("OMEGA_GEMINI_OAUTH_CLIENT_FILE")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| data_dir.join("gemini_oauth_client.json"));
-        let file = std::fs::File::open(path)
-            .map_err(|_| "Configure the Gemini Desktop OAuth client (gemini_oauth_client.json).")?;
+    fn load(data_dir: &Path) -> Result<Self, ConfigProblem> {
+        if let Some(path) = std::env::var_os("OMEGA_GEMINI_OAUTH_CLIENT_FILE") {
+            return Self::read(Path::new(&path));
+        }
+        let executable = std::env::current_exe().ok();
+        let bundled = executable.as_deref().and_then(Path::parent).map(|directory| {
+            if cfg!(target_os = "macos") && directory.ends_with("Contents/MacOS") {
+                directory.join("../Resources").join(CLIENT_FILENAME)
+            } else {
+                directory.join(CLIENT_FILENAME)
+            }
+        });
+        Self::load_from(data_dir.join(CLIENT_FILENAME), bundled)
+    }
+
+    fn load_from(local: PathBuf, bundled: Option<PathBuf>) -> Result<Self, ConfigProblem> {
+        match Self::read(&local) {
+            Err(ConfigProblem::Missing) => bundled
+                .map_or(Err(ConfigProblem::Missing), |path| Self::read(&path)),
+            result => result,
+        }
+    }
+
+    fn read(path: &Path) -> Result<Self, ConfigProblem> {
+        let file = std::fs::File::open(path).map_err(|error| match error.kind() {
+            std::io::ErrorKind::NotFound => ConfigProblem::Missing,
+            _ => ConfigProblem::Invalid,
+        })?;
         let config: DesktopConfig = serde_json::from_reader(std::io::Read::take(file, 16_384))
-            .map_err(|_| "Invalid Gemini Desktop OAuth client configuration.")?;
+            .map_err(|_| ConfigProblem::Invalid)?;
         let client = config.installed;
         if !client.client_id.ends_with(".apps.googleusercontent.com")
             || client.client_secret.is_empty()
             || client.project_id.is_empty()
         {
-            return Err("Incomplete Gemini Desktop OAuth client configuration.".into());
+            return Err(ConfigProblem::Invalid);
         }
         Ok(client)
     }
@@ -387,17 +434,27 @@ pub fn wire(ui: &MainWindow, data_dir: &Path) -> GeminiAccount {
                 if state.generation != 0 {
                     return;
                 }
-                if let Ok(Ok(result)) = result {
+                let status = win.global::<GeminiState>();
+                if let Ok(configuration) = result {
+                    let result = match configuration {
+                        Ok(result) => {
+                            status.set_config_status(GeminiConfigStatus::Ready);
+                            result
+                        }
+                        Err(problem) => {
+                            status.set_config_status(problem.into());
+                            return;
+                        }
+                    };
                     match result {
                         Ok(session) => {
                             state.session = session;
                             if let Some(session) = &state.session {
-                                let status = win.global::<GeminiState>();
                                 status.set_email(session.account.email.as_str().into());
                                 status.set_auto_send(session.account.auto_send_v1);
                             }
                         }
-                        Err(error) => win.global::<GeminiState>().set_error(error.into()),
+                        Err(error) => status.set_error(error.into()),
                     }
                 }
             });
@@ -420,13 +477,17 @@ pub fn wire(ui: &MainWindow, data_dir: &Path) -> GeminiAccount {
             let generation = state.generation;
             win.global::<GeminiState>().set_busy(true);
             win.global::<GeminiState>().set_error("".into());
+            win.global::<GeminiState>().set_config_status(GeminiConfigStatus::Unchecked);
             let ui = win.as_weak();
             let dir = dir.clone();
             let worker = account.clone();
             state.login_task = Some(
                 tokio::spawn(async move {
+                    let config = OAuthClient::load(&dir);
+                    let config_status = config.as_ref().err().copied()
+                        .map_or(GeminiConfigStatus::Ready, Into::into);
                     let result = async {
-                        let config = OAuthClient::load(&dir)?;
+                        let config = config?;
                         let session = sign_in(&config).await?;
                         let storage = worker.clone();
                         tokio::task::spawn_blocking(move || {
@@ -456,12 +517,16 @@ pub fn wire(ui: &MainWindow, data_dir: &Path) -> GeminiAccount {
                         state.login_task = None;
                         let status = win.global::<GeminiState>();
                         status.set_busy(false);
+                        status.set_config_status(config_status);
                         match result {
                             Ok((email, persisted)) => {
                                 status.set_email(email.into());
                                 status.set_session_only(!persisted);
                             }
-                            Err(error) => status.set_error(error.into()),
+                            Err(error) if config_status == GeminiConfigStatus::Ready => {
+                                status.set_error(error.into());
+                            }
+                            Err(_) => {}
                         }
                     });
                 })
@@ -585,6 +650,24 @@ pub fn wire(ui: &MainWindow, data_dir: &Path) -> GeminiAccount {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selects_a_bundled_oauth_client_only_if_the_local_file_is_absent() {
+        let dir = tempfile::tempdir().unwrap();
+        let local = dir.path().join("local.json");
+        let bundled = dir.path().join("bundled.json");
+        std::fs::write(&bundled, r#"{"installed":{"client_id":"test.apps.googleusercontent.com","client_secret":"test","project_id":"omega-test"}}"#).unwrap();
+        let bundled_client = OAuthClient::load_from(local.clone(), Some(bundled.clone())).unwrap();
+        assert_eq!(bundled_client.project_id, "omega-test");
+
+        std::fs::write(&local, "{}").unwrap();
+        assert!(matches!(
+            OAuthClient::load_from(local.clone(), Some(bundled)),
+            Err(ConfigProblem::Invalid)
+        ));
+        std::fs::remove_file(&local).unwrap();
+        assert!(matches!(OAuthClient::load_from(local, None), Err(ConfigProblem::Missing)));
+    }
 
     #[tokio::test]
     async fn callback_rejects_a_different_state_before_accepting_the_code() {

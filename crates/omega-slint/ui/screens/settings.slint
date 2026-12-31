@@ -124,6 +124,47 @@ export global SettingsActions {
     callback optimize-all();
 }
 
+component SettingsChoice inherits ObsidianButton {
+    settings-choice: true;
+    keyboard: true;
+}
+
+component SettingsOptionRow inherits Rectangle {
+    in property <bool> selected;
+    in property <string> label;
+    out property <color> title-color: selected ? Theme.settings-selected-text : Theme.text-primary;
+    out property <color> detail-color: selected ? Theme.settings-selected-text : #94a3b8;
+    callback chosen();
+    forward-focus: key;
+    border-radius: 8px;
+    border-width: key.has-focus ? 2px : 1px;
+    border-color: key.has-focus ? Theme.accent-focus
+        : selected ? (hit.has-hover ? #f7dfb6 : Theme.settings-selected-bg)
+        : hit.has-hover ? #ffffff38 : Theme.control-border;
+    background: selected ? Theme.settings-selected-bg : Theme.control-bg;
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => { root.chosen(); }
+
+    @children
+    key := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                if (!event.repeat) { root.chosen(); }
+                return accept;
+            }
+            return reject;
+        }
+    }
+    hit := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            key.focus();
+            root.chosen();
+        }
+    }
+}
+
 component AppearanceTabs inherits HorizontalLayout {
     spacing: 8px;
 
@@ -131,7 +172,7 @@ component AppearanceTabs inherits HorizontalLayout {
         { id: "background", label: I18n.subtab-backgrounds },
         { id: "topbar", label: I18n.subtab-topbar },
         { id: "bottombar", label: I18n.subtab-bottombar },
-    ] : ObsidianButton {
+    ] : SettingsChoice {
         horizontal-stretch: 1;
         text: tab.label;
         active: SettingsState.appearance-subtab == tab.id;
@@ -170,7 +211,7 @@ component BackgroundSettings inherits VerticalLayout {
             vertical-alignment: center;
             overflow: elide;
         }
-        ObsidianButton {
+        SettingsChoice {
             height: 34px;
             text: I18n.autoplay-prefix + " " + (SettingsState.bg-autoplay ? I18n.on-word : I18n.off-word);
             active: SettingsState.bg-autoplay;
@@ -202,8 +243,8 @@ component BackgroundSettings inherits VerticalLayout {
                     property <BackgroundEntry> bg: SettingsState.backgrounds[index];
                     border-radius: 10px;
                     background: Theme.control-bg;
-                    border-width: 1px;
-                    border-color: bg.id == SettingsState.selected-background-id ? Theme.accent-focus : #ffffff18;
+                    border-width: bg.id == SettingsState.selected-background-id ? 2px : 1px;
+                    border-color: bg.id == SettingsState.selected-background-id ? Theme.settings-selected-bg : #ffffff18;
                     clip: true;
 
                     if bg.has-preview : Image {
@@ -308,7 +349,7 @@ export component SettingsScreenView inherits Rectangle {
                     { id: "language", label: I18n.settings-tab-language },
                     { id: "optimization", label: I18n.settings-tab-optimization },
                     { id: "gemini", label: "Gemini" }
-                ] : ObsidianButton {
+                ] : SettingsChoice {
                     height: 38px;
                     text: item.label;
                     active: SettingsState.active-tab == item.id;
@@ -389,7 +430,7 @@ export component SettingsScreenView inherits Rectangle {
 
                         HorizontalLayout {
                             spacing: 8px;
-                            for gb in [2, 3, 4, 6, 8, 12, 16] : ObsidianButton {
+                            for gb in [2, 3, 4, 6, 8, 12, 16] : SettingsChoice {
                                 horizontal-stretch: 1;
                                 height: 36px;
                                 text: gb + " GB";
@@ -406,7 +447,7 @@ export component SettingsScreenView inherits Rectangle {
                         }
                         HorizontalLayout {
                             spacing: 8px;
-                            for gc in ["G1GC", "ZGC", "Shenandoah"] : ObsidianButton {
+                            for gc in ["G1GC", "ZGC", "Shenandoah"] : SettingsChoice {
                                 horizontal-stretch: 1;
                                 height: 36px;
                                 text: gc;
@@ -483,19 +524,18 @@ export component SettingsScreenView inherits Rectangle {
                             }
                         }
 
-                        for j in SettingsState.system-javas : Rectangle {
+                        for j in SettingsState.system-javas : java-row := SettingsOptionRow {
                             height: 40px;
-                            border-radius: 8px;
-                            background: SettingsState.java-path == j.path ? #252e40 : Theme.control-bg;
-                            border-width: 1px;
-                            border-color: SettingsState.java-path == j.path ? #ffffff42 : #ffffff14;
+                            selected: SettingsState.java-path == j.path;
+                            label: "Java " + j.version + " (" + j.vendor + ")";
+                            chosen => { SettingsActions.select-java(j.path); }
                             HorizontalLayout {
                                 padding-left: 12px;
                                 padding-right: 12px;
                                 spacing: 10px;
                                 Text {
-                                    text: "Java " + j.version + " (" + j.vendor + ")";
-                                    color: #ffffff;
+                                    text: java-row.label;
+                                    color: java-row.title-color;
                                     font-size: 12.5px;
                                     font-weight: 700;
                                     vertical-alignment: center;
@@ -503,15 +543,11 @@ export component SettingsScreenView inherits Rectangle {
                                 Text {
                                     horizontal-stretch: 1;
                                     text: j.path;
-                                    color: #94a3b8;
+                                    color: java-row.detail-color;
                                     font-size: 11px;
                                     vertical-alignment: center;
                                     overflow: elide;
                                 }
-                            }
-                            TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => { SettingsActions.select-java(j.path); }
                             }
                         }
                     }
@@ -531,34 +567,30 @@ export component SettingsScreenView inherits Rectangle {
                             { id: "hibernate", title: I18n.mode-hibernate, desc: I18n.hib-desc },
                             { id: "keep_open", title: I18n.mode-keep-open, desc: I18n.keep-desc },
                             { id: "close", title: I18n.mode-close, desc: I18n.close-desc }
-                        ] : Rectangle {
+                        ] : mode-row := SettingsOptionRow {
                             height: 62px;
                             border-radius: 10px;
-                            background: SettingsState.launch-window-mode == mode.id ? #252e40 : Theme.control-bg;
-                            border-width: 1px;
-                            border-color: SettingsState.launch-window-mode == mode.id ? #ffffff42 : #ffffff14;
+                            selected: SettingsState.launch-window-mode == mode.id;
+                            label: mode.title;
+                            chosen => { SettingsActions.set-launch-mode(mode.id); }
                             VerticalLayout {
                                 padding: 12px;
                                 spacing: 2px;
-                                Text { text: mode.title; color: #ffffff; font-size: 13.5px; font-weight: 700; }
-                                Text { text: mode.desc; color: #94a3b8; font-size: 11.5px; }
-                            }
-                            TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => { SettingsActions.set-launch-mode(mode.id); }
+                                Text { text: mode.title; color: mode-row.title-color; font-size: 13.5px; font-weight: 700; }
+                                Text { text: mode.desc; color: mode-row.detail-color; font-size: 11.5px; wrap: word-wrap; }
                             }
                         }
 
                         HorizontalLayout {
                             spacing: 10px;
-                            ObsidianButton {
+                            SettingsChoice {
                                 horizontal-stretch: 1;
                                 height: 40px;
                                 text: "Linux GameMode: " + (SettingsState.enable-gamemode ? I18n.on-word : I18n.off-word);
                                 active: SettingsState.enable-gamemode;
                                 clicked => { SettingsActions.toggle-gamemode(); }
                             }
-                            ObsidianButton {
+                            SettingsChoice {
                                 horizontal-stretch: 1;
                                 height: 40px;
                                 text: I18n.fullscreen-prefix + " " + (SettingsState.fullscreen ? I18n.on-word : I18n.off-word);
@@ -575,7 +607,7 @@ export component SettingsScreenView inherits Rectangle {
                         }
                         HorizontalLayout {
                             spacing: 8px;
-                            for res in ["default", "1280x720", "1600x900", "1920x1080"] : ObsidianButton {
+                            for res in ["default", "1280x720", "1600x900", "1920x1080"] : SettingsChoice {
                                 horizontal-stretch: 1;
                                 height: 34px;
                                 text: res == "default" ? I18n.res-default : res;
@@ -736,7 +768,7 @@ export component SettingsScreenView inherits Rectangle {
                                     { id: "left", label: I18n.align-left },
                                     { id: "right", label: I18n.align-right },
                                     { id: "space-between", label: I18n.align-stretch }
-                                ] : ObsidianButton {
+                                ] : SettingsChoice {
                                     horizontal-stretch: 1;
                                     height: 36px;
                                     text: al.label;
@@ -799,7 +831,7 @@ export component SettingsScreenView inherits Rectangle {
                             { code: "uk", name: "Українська (Ukrainian)" },
                             { code: "ru", name: "Русский (Russian)" },
                             { code: "en", name: "English" }
-                        ] : ObsidianButton {
+                        ] : SettingsChoice {
                             height: 44px;
                             text: l.name;
                             active: I18n.lang-code == l.code;
@@ -978,7 +1010,7 @@ export component MenuCustomizerModal inherits ModalShell {
                     { id: "topbar", label: I18n.subtab-topbar },
                     { id: "background", label: I18n.cust-background },
                     { id: "catalog", label: I18n.catalog-tooltip }
-                ] : ObsidianButton {
+                ] : SettingsChoice {
                     horizontal-stretch: 1;
                     height: 34px;
                     text: z.label;
@@ -989,7 +1021,7 @@ export component MenuCustomizerModal inherits ModalShell {
 
             HorizontalLayout {
                 alignment: space-between;
-                ObsidianButton {
+                SettingsChoice {
                     width: 180px;
                     height: 34px;
                     text: I18n.effect-prefix + " " + (SettingsState.customizer-enabled ? I18n.enabled-word : I18n.disabled-word);
@@ -1085,7 +1117,7 @@ export component MenuCustomizerModal inherits ModalShell {
 
                     HorizontalLayout {
                         spacing: 6px;
-                        for m in ["dynamic", "light", "dark"] : ObsidianButton {
+                        for m in ["dynamic", "light", "dark"] : SettingsChoice {
                             horizontal-stretch: 1;
                             height: 32px;
                             font-size: 11px;
@@ -1111,7 +1143,7 @@ export component MenuCustomizerModal inherits ModalShell {
                             border-radius: 7px;
                             background: col.c;
                             border-width: SettingsState.customizer-color == col.hex ? 2px : 1px;
-                            border-color: SettingsState.customizer-color == col.hex ? #ffffff : #ffffff26;
+                            border-color: SettingsState.customizer-color == col.hex ? Theme.settings-selected-bg : #ffffff26;
                             TouchArea {
                                 mouse-cursor: pointer;
                                 clicked => { SettingsActions.pick-swatch(col.hex); }

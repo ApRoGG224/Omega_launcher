@@ -19,8 +19,8 @@ import {
     EditorModRow, EditorWorldRow, EditorScreenshotRow, TransferRow
 } from "screens/instances.slint";
 import {
-    ModrinthScreenView, CatalogState, CatalogActions,
-    CatalogCardEntry, CatalogRow, CartItemEntry, CatalogDetailVersionEntry
+    ModrinthScreenView, CatalogHeader, CatalogState, CatalogActions,
+    CatalogCardEntry, CatalogRow, CatalogInstance, CartItemEntry, CatalogDetailVersionEntry
 } from "screens/modrinth.slint";
 import { AccountsScreenView, AccountsActions } from "screens/accounts.slint";
 import {
@@ -39,7 +39,7 @@ import {
     FriendRow, FriendRequestRow, SearchUserRow, ChatMessageRow
 } from "screens/friends.slint";
 import {
-    ConsoleScreenView, ConsoleState, ConsoleActions, GeminiState, GeminiActions,
+    ConsoleScreenView, ConsoleState, ConsoleActions, GeminiState, GeminiActions, GeminiConfigStatus,
     ConsoleLogLine
 } from "screens/console.slint";
 import {
@@ -52,11 +52,11 @@ export {
     StoreState, StoreActions, InsideSkinEntry, RecentSkinEntry, MicrosoftCapeEntry,
     InstancesState, InstancesActions, InstanceEntry, FolderEntry, VersionCatalogEntry,
     EditorModRow, EditorWorldRow, EditorScreenshotRow, TransferRow,
-    CatalogState, CatalogActions, CatalogCardEntry, CatalogRow, CartItemEntry, CatalogDetailVersionEntry,
+    CatalogState, CatalogActions, CatalogCardEntry, CatalogRow, CatalogInstance, CartItemEntry, CatalogDetailVersionEntry,
     AccountsActions, ModalState, ModalActions,
     ServersState, ServersActions, ServerEntry, MotdSpanEntry,
     FriendsState, FriendsActions, FriendRow, FriendRequestRow, SearchUserRow, ChatMessageRow,
-    ConsoleState, ConsoleActions, ConsoleLogLine, GeminiState, GeminiActions,
+    ConsoleState, ConsoleActions, ConsoleLogLine, GeminiState, GeminiActions, GeminiConfigStatus,
     SettingsState, SettingsActions, JavaEntry, BackgroundEntry, LayoutItemRow
 }
 export component MainWindow inherits Window {
@@ -71,6 +71,7 @@ export component MainWindow inherits Window {
 
     in-out property <string> active-screen: "home";
     in-out property <bool> is-game-running: false;
+    forward-focus: key-scope;
     property <bool> any-modal-open: InstancesState.create-modal-open || InstancesState.transfer-review
         || InstancesState.import-modal-open
         || InstancesState.export-modal-open
@@ -88,6 +89,10 @@ export component MainWindow inherits Window {
         width: 100%;
         height: 100%;
         capture-key-pressed(ev) => {
+            if (ev.text == Key.F11) {
+                if (!ev.repeat) { HudActions.toggle-launcher-fullscreen(); }
+                return accept;
+            }
             if (ev.text == Key.Escape) {
                 if (InstancesState.transfer-review) {
                     if (!InstancesState.create-busy) { InstancesActions.transfer-back(); }
@@ -227,7 +232,7 @@ export component MainWindow inherits Window {
 
         // Top Navigation Bar Spacer (reserves 48px in layout)
         Rectangle {
-            height: 48px;
+            height: 48px + (root.active-screen == "modrinth" ? catalog-header.extra-height : 0px);
         }
 
         // Center Content (Layer 4: Screens)
@@ -273,6 +278,14 @@ export component MainWindow inherits Window {
         x: (root.width - self.width) / 2;
         y: 14px;
         visible: !root.any-modal-open;
+    }
+
+    catalog-header := CatalogHeader {
+        x: 0px;
+        y: 20px;
+        width: root.width;
+        navigation-width: top_bar.width;
+        visible: !root.any-modal-open && root.active-screen == "modrinth";
     }
 
     // Left Flank: GitHub Button (aligned with TopBar center, home screen only like origin/master)

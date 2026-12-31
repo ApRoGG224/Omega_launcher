@@ -1,7 +1,8 @@
 // Modrinth & CurseForge Unified Catalog Screen with uniform 142px cards, pre-blurred ambient backdrops, & Cart.
 import { ScrollView } from "std-widgets.slint";
-import { Theme, I18n, HudState } from "../globals.slint";
+import { Theme, I18n, HudState, HudActions } from "../globals.slint";
 import { ObsidianButton, InstanceIconBadge } from "../components.slint";
+import { InstancesActions } from "instances.slint";
 
 export struct CatalogCardEntry {
     id: string,
@@ -26,10 +27,19 @@ export struct CatalogRow {
     cards: [CatalogCardEntry],
 }
 
+export struct CatalogInstance {
+    id: string,
+    name: string,
+    mc-version: string,
+    loader: string,
+    icon: string,
+}
+
 export struct CartItemEntry {
     id: string,
     title: string,
     project-type: string,
+    target: CatalogInstance,
     icon-image: image,
     has-icon: bool,
     checked: bool,
@@ -69,7 +79,9 @@ export global CatalogState {
     in-out property <string> error: "";
     in-out property <[CatalogRow]> rows: [];
 
+    in-out property <[CatalogInstance]> targets: [];
     in-out property <[CartItemEntry]> cart: [];
+    in-out property <bool> cart-has-pending;
     in-out property <bool> cart-open: false;
     in-out property <bool> cart-installing: false;
 
@@ -123,33 +135,248 @@ export global CatalogActions {
     callback install-cart-all();
 }
 
-component CatTabBtn inherits Rectangle {
-    in property <string> text: "";
-    in property <bool> active: false;
-    callback clicked;
+component CatalogTabButton inherits ObsidianButton {
+    keyboard: true;
+    min-width: 0px;
+}
 
+component CatalogInstancePicker inherits Rectangle {
+    width: 202px;
     height: 36px;
-    width: t.preferred-width + 20px;
+    property <bool> available: CatalogState.targets.length > 0;
+    property <int> highlighted: -1;
+    property <length> row-height: 48px;
+    background: Theme.panel-bg;
     border-radius: Theme.button-radius;
-    background: active ? #252e40 : (ta.has-hover ? #1c2230 : #121620cc);
-    border-width: 1px;
-    border-color: active ? #ffffff47 : (ta.has-hover ? #ffffff2e : #ffffff14);
+    border-width: trigger.has-focus ? 2px : 1px;
+    border-color: trigger.has-focus ? Theme.accent-focus
+        : hit.has-hover && available ? #ffffff38 : Theme.panel-border;
+    accessible-role: button;
+    accessible-label: I18n.cart-target + " " + HudState.active-instance-name;
+    accessible-action-default => { root.open(); }
 
-    animate background { duration: 120ms; }
-
-    t := Text {
-        text: root.text;
-        color: root.active ? #ffffff : #cbd5e1;
-        font-family: Theme.font-ui;
-        font-size: 13px;
-        font-weight: 700;
-        horizontal-alignment: center;
-        vertical-alignment: center;
+    function open() {
+        if (available) {
+            root.highlighted = -1;
+            menu.show();
+        }
     }
 
-    ta := TouchArea {
+    function choose(index: int) {
+        if (index >= 0 && index < CatalogState.targets.length) {
+            InstancesActions.select-instance(CatalogState.targets[index].id);
+            menu.close();
+            trigger.focus();
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 6px;
+        InstanceIconBadge {
+            width: 22px;
+            height: 22px;
+            y: (parent.height - self.height) / 2;
+            icon-id: HudState.active-instance-icon;
+            icon-size: 16px;
+        }
+        Text {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            text: HudState.active-instance-name == "" ? I18n.tab-modpacks
+                : HudState.active-instance-name + " · " + HudState.active-instance-version;
+            color: Theme.text-primary;
+            font-size: 12px;
+            font-weight: 700;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Image {
+            width: 14px;
+            height: 14px;
+            y: (parent.height - self.height) / 2;
+            source: @image-url("../../assets/svg/chevron_down.svg");
+            colorize: Theme.text-muted;
+        }
+    }
+
+    trigger := FocusScope {
+        enabled: root.available;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " " || event.text == Key.DownArrow) {
+                if (!event.repeat) { root.open(); }
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    hit := TouchArea {
+        enabled: root.available;
         mouse-cursor: pointer;
-        clicked => { root.clicked(); }
+        clicked => {
+            trigger.focus();
+            root.open();
+        }
+    }
+
+    menu := PopupWindow {
+        x: min(0px, root.width - self.width);
+        y: root.height + 4px;
+        width: 270px;
+        height: min(268px, root.row-height * CatalogState.targets.length + 12px);
+        close-policy: close-on-click-outside;
+        forward-focus: menu-keys;
+
+        Rectangle {
+            background: #101520;
+            border-radius: 12px;
+            border-width: 1px;
+            border-color: #ffffff26;
+        }
+
+        menu-keys := FocusScope {
+            key-pressed(event) => {
+                if (event.text == Key.Escape) {
+                    menu.close();
+                    trigger.focus();
+                    return accept;
+                }
+                if (event.text == Key.F11) {
+                    if (!event.repeat) {
+                        menu.close();
+                        trigger.focus();
+                        HudActions.toggle-launcher-fullscreen();
+                    }
+                    return accept;
+                }
+                if (event.text == Key.Return || event.text == " ") {
+                    if (!event.repeat) { root.choose(root.highlighted); }
+                    return accept;
+                }
+                if (event.text == Key.DownArrow || event.text == Key.UpArrow) {
+                    if (root.highlighted < 0) {
+                        root.highlighted = event.text == Key.DownArrow ? 0 : CatalogState.targets.length - 1;
+                    } else {
+                        root.highlighted = clamp(root.highlighted + (event.text == Key.DownArrow ? 1 : -1),
+                            0, CatalogState.targets.length - 1);
+                    }
+                    let top = root.highlighted * root.row-height;
+                    list.content-y = clamp(list.content-y, max(0px, top + root.row-height - list.height), top);
+                    return accept;
+                }
+                return reject;
+            }
+
+            list := ScrollView {
+                x: 6px;
+                y: 6px;
+                width: parent.width - 12px;
+                height: parent.height - 12px;
+
+                VerticalLayout {
+                    for item[index] in CatalogState.targets : Rectangle {
+                        property <bool> selected: item.id == HudState.active-instance-id;
+                        height: root.row-height;
+                        border-radius: 8px;
+                        background: index == root.highlighted || row-hit.has-hover ? Theme.surface-btn-hover
+                            : selected ? Theme.surface-active : transparent;
+                        border-width: index == root.highlighted ? 1px : 0px;
+                        border-color: Theme.accent-focus;
+                        accessible-role: button;
+                        accessible-label: item.name + ", " + item.loader + " " + item.mc-version;
+                        accessible-action-default => { root.choose(index); }
+
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            spacing: 8px;
+                            InstanceIconBadge {
+                                width: 28px;
+                                height: 28px;
+                                y: (parent.height - self.height) / 2;
+                                icon-id: item.icon;
+                                icon-size: 18px;
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                Text {
+                                    text: item.name;
+                                    color: Theme.text-primary;
+                                    font-size: 13px;
+                                    font-weight: 700;
+                                    overflow: elide;
+                                }
+                                Text {
+                                    text: item.loader + " · " + item.mc-version;
+                                    color: Theme.text-muted;
+                                    font-size: 11px;
+                                    overflow: elide;
+                                }
+                            }
+                            if selected : Image {
+                                width: 14px;
+                                height: 14px;
+                                y: (parent.height - self.height) / 2;
+                                source: @image-url("../../assets/svg/check.svg");
+                                colorize: Theme.text-primary;
+                            }
+                        }
+
+                        row-hit := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.choose(index); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component CatalogHeader inherits Rectangle {
+    in property <length> navigation-width;
+    property <length> side-space: (self.width - navigation-width) / 2 - 28px;
+    property <bool> beside-navigation: categories.width <= side-space && sources.width <= side-space;
+    property <bool> stacked: !beside-navigation && categories.width + sources.width + 52px > self.width;
+    out property <length> extra-height: beside-navigation ? 0px : stacked ? 84px : 44px;
+    height: 36px + extra-height;
+
+    categories := HorizontalLayout {
+        x: 20px;
+        y: root.beside-navigation ? 0px : 48px;
+        width: self.preferred-width;
+        height: 36px;
+        spacing: 6px;
+
+        for category in [
+            { id: "mods", label: I18n.tab-mods },
+            { id: "shaders", label: I18n.tab-shaders },
+            { id: "tex", label: I18n.tab-textures },
+            { id: "modpacks", label: I18n.tab-modpacks },
+        ] : CatalogTabButton {
+            text: category.label;
+            active: CatalogState.tab == category.id;
+            clicked => { CatalogActions.switch-tab(category.id); }
+        }
+    }
+
+    sources := HorizontalLayout {
+        x: root.width - self.width - 20px;
+        y: root.beside-navigation ? 0px : root.stacked ? 88px : 48px;
+        width: self.preferred-width;
+        height: 36px;
+        spacing: 6px;
+
+        CatalogInstancePicker {}
+
+        for provider in ["Modrinth", "CurseForge"] : CatalogTabButton {
+            text: provider;
+            active: CatalogState.source == provider;
+            clicked => { CatalogActions.switch-source(provider); }
+        }
     }
 }
 
@@ -159,103 +386,6 @@ export component ModrinthScreenView inherits Rectangle {
     VerticalLayout {
         spacing: 12px;
         padding: 4px;
-
-        // Category tabs, target instance, and source switcher
-        HorizontalLayout {
-            alignment: space-between;
-            spacing: 10px;
-
-            HorizontalLayout {
-                spacing: 8px;
-                CatTabBtn {
-                    text: I18n.tab-mods;
-                    active: CatalogState.tab == "mods";
-                    clicked => { CatalogActions.switch-tab("mods"); }
-                }
-                CatTabBtn {
-                    text: I18n.tab-shaders;
-                    active: CatalogState.tab == "shaders";
-                    clicked => { CatalogActions.switch-tab("shaders"); }
-                }
-                CatTabBtn {
-                    text: I18n.tab-textures;
-                    active: CatalogState.tab == "tex";
-                    clicked => { CatalogActions.switch-tab("tex"); }
-                }
-                CatTabBtn {
-                    text: I18n.tab-modpacks;
-                    active: CatalogState.tab == "modpacks";
-                    clicked => { CatalogActions.switch-tab("modpacks"); }
-                }
-            }
-
-            HorizontalLayout {
-                spacing: 8px;
-
-                // Target instance badge
-                Rectangle {
-                    height: 36px;
-                    width: Math.min(200px, inst-lbl.preferred-width + 42px);
-                    border-radius: 10px;
-                    background: #101520e0;
-                    border-width: 1px;
-                    border-color: #ffffff18;
-
-                    HorizontalLayout {
-                        padding-left: 8px;
-                        padding-right: 10px;
-                        spacing: 7px;
-
-                        InstanceIconBadge {
-                            width: 22px;
-                            height: 22px;
-                            y: 7px;
-                            icon-id: HudState.active-instance-icon;
-                            icon-size: 16px;
-                            corner-radius: 5px;
-                        }
-                        inst-lbl := Text {
-                            horizontal-stretch: 1;
-                            text: HudState.active-instance-name + " · " + HudState.active-instance-version;
-                            color: #cbd5e1;
-                            font-family: Theme.font-ui;
-                            font-size: 11.5px;
-                            font-weight: 700;
-                            vertical-alignment: center;
-                            overflow: elide;
-                        }
-                    }
-                }
-
-                // Modrinth / CurseForge Toggle
-                Rectangle {
-                    height: 36px;
-                    border-radius: 10px;
-                    background: #0d1118e6;
-                    border-width: 1px;
-                    border-color: #ffffff1a;
-
-                    HorizontalLayout {
-                        padding: 3px;
-                        spacing: 4px;
-
-                        CatTabBtn {
-                            height: 28px;
-                            text: "Modrinth";
-                            active: CatalogState.source == "Modrinth";
-                            clicked => { CatalogActions.switch-source("Modrinth"); }
-                        }
-                        CatTabBtn {
-                            height: 28px;
-                            text: "CurseForge";
-                            active: CatalogState.source == "CurseForge";
-                            clicked => { CatalogActions.switch-source("CurseForge"); }
-                        }
-                    }
-                }
-
-            }
-        }
 
         // Filter & Search Row (Custom Obsidian Dropdowns)
         HorizontalLayout {

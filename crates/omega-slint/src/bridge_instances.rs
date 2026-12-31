@@ -626,6 +626,9 @@ pub fn wire_instances(ui: &MainWindow, data_dir: PathBuf) {
         let dir_c = data_dir.clone();
         actions.on_select_instance(move |id| {
             if let Some(w) = ui_w.upgrade() {
+                if !w.global::<crate::CatalogState>().get_targets().iter().any(|target| target.id == id) {
+                    return;
+                }
                 mutate_and_save_settings(&dir_c, None, |cfg| {
                     cfg.active_instance_id = id.to_string();
                 });
