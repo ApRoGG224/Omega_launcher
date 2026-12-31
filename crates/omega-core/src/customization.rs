@@ -1,6 +1,8 @@
 use image::RgbaImage;
 use serde::{Deserialize, Serialize};
 
+pub mod theme_file;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LaunchWindowMode {
     KeepOpen,

@@ -7,6 +7,7 @@ mod bridge_instances;
 mod bridge_transfer;
 mod bridge_launch;
 mod bridge_settings;
+mod bridge_themes;
 mod bridge_social;
 mod bridge_store;
 mod catalog_feed;
@@ -251,6 +252,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     bridge_catalog::wire_catalog(&ui, data_dir.clone());
     bridge_social::wire_social(&ui, social_rt.clone(), stage_char);
     bridge_settings::wire_settings(&ui, data_dir.clone());
+    bridge_themes::wire(&ui, data_dir.clone());
     bridge_launch::wire_launch_and_console(&ui, data_dir.clone(), social_rt, console);
 
     // Handle external second-instance messages (shortcut launch or window focus)

@@ -25,7 +25,11 @@ export struct LayoutItemRow {
 
 export global SettingsState {
     in-out property <string> active-tab: "memory"; // "memory"|"launch"|"appearance"|"language"|"optimization"
-    in-out property <string> appearance-subtab: "background"; // "background"|"topbar"|"bottombar"
+    in-out property <string> appearance-subtab: "background"; // "background"|"topbar"|"bottombar"|"themes"
+    in-out property <string> theme-preview-name;
+    in-out property <[color]> theme-preview-colors: [];
+    in-out property <bool> theme-busy;
+    in-out property <bool> theme-can-restore;
 
     // Memory, Java & JVM
     in-out property <int> ram-mb: 4096;
@@ -95,6 +99,12 @@ export global SettingsActions {
     callback remove-background(string);
     callback refresh-backgrounds();
     callback toggle-bg-autoplay();
+    callback preview-theme(string);
+    callback import-theme();
+    callback export-theme();
+    callback apply-theme();
+    callback cancel-theme();
+    callback restore-theme();
 
     callback move-topbar-item(int, int);
     callback remove-topbar-item(int);
@@ -172,6 +182,7 @@ component AppearanceTabs inherits HorizontalLayout {
         { id: "background", label: I18n.subtab-backgrounds },
         { id: "topbar", label: I18n.subtab-topbar },
         { id: "bottombar", label: I18n.subtab-bottombar },
+        { id: "themes", label: I18n.localize("Теми", "Темы", "Themes") },
     ] : SettingsChoice {
         horizontal-stretch: 1;
         text: tab.label;
@@ -181,6 +192,92 @@ component AppearanceTabs inherits HorizontalLayout {
                 SettingsState.appearance-subtab = tab.id;
                 SettingsActions.refresh-backgrounds();
             }
+        }
+    }
+}
+
+component ThemeSettings inherits VerticalLayout {
+    spacing: 12px;
+
+    HorizontalLayout {
+        spacing: 6px;
+        for preset in ["Omega", "Midnight", "Cyber", "Blue", "Green"] : SettingsChoice {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            text: preset;
+            active: SettingsState.theme-preview-name == preset;
+            enabled: !SettingsState.theme-busy;
+            clicked => { SettingsActions.preview-theme(preset); }
+        }
+    }
+    if SettingsState.theme-preview-name != "" : VerticalLayout {
+        spacing: 8px;
+        Text {
+            text: I18n.localize("Попередній перегляд", "Предпросмотр", "Preview")
+                + " · " + SettingsState.theme-preview-name;
+            color: Theme.text-primary;
+            font-size: 14px;
+            font-weight: 700;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            for name[index] in [I18n.subtab-topbar, I18n.subtab-backgrounds, I18n.catalog-tooltip] : VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 4px;
+                Rectangle {
+                    height: 40px;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: Theme.panel-border;
+                    background: SettingsState.theme-preview-colors[index];
+                }
+                Text {
+                    text: name;
+                    color: Theme.text-muted;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                }
+            }
+        }
+        HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            ObsidianButton {
+                primary: true;
+                keyboard: true;
+                text: I18n.localize("Застосувати", "Применить", "Apply");
+                enabled: !SettingsState.theme-busy;
+                clicked => { SettingsActions.apply-theme(); }
+            }
+            ObsidianButton {
+                keyboard: true;
+                text: I18n.cancel;
+                enabled: !SettingsState.theme-busy;
+                clicked => { SettingsActions.cancel-theme(); }
+            }
+        }
+    }
+    HorizontalLayout {
+        alignment: start;
+        spacing: 8px;
+        ObsidianButton {
+            keyboard: true;
+            text: I18n.localize("Імпортувати JSON", "Импорт JSON", "Import JSON");
+            enabled: !SettingsState.theme-busy;
+            clicked => { SettingsActions.import-theme(); }
+        }
+        ObsidianButton {
+            keyboard: true;
+            text: I18n.localize("Експортувати JSON", "Экспорт JSON", "Export JSON");
+            enabled: !SettingsState.theme-busy;
+            clicked => { SettingsActions.export-theme(); }
+        }
+        ObsidianButton {
+            keyboard: true;
+            text: I18n.localize("Повернути попередню", "Вернуть предыдущую", "Restore previous");
+            enabled: !SettingsState.theme-busy && SettingsState.theme-can-restore;
+            clicked => { SettingsActions.restore-theme(); }
         }
     }
 }
@@ -622,6 +719,8 @@ export component SettingsScreenView inherits Rectangle {
                         spacing: 14px;
 
                         AppearanceTabs {}
+
+                        if SettingsState.appearance-subtab == "themes" : ThemeSettings {}
 
                         if SettingsState.appearance-subtab == "topbar" : VerticalLayout {
                             spacing: 10px;
