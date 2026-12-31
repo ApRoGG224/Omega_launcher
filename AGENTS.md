@@ -2,20 +2,16 @@
 
 ## Project Structure & Module Organization
 
-- `src/` contains the React + TypeScript UI (`App.tsx`, `main.tsx`, shared styles, and i18n helpers).
-- `src-tauri/` contains the Rust backend, Tauri config, native assets, and app capabilities.
-- Keep frontend-only logic in `src/` and Tauri/native integration in `src-tauri/src/`.
-- Static icons and platform assets live under `src-tauri/icons/`.
+- `crates/omega-slint/ui/` contains the native Slint interface. Its Rust bindings are in `crates/omega-slint/src/`.
+- `crates/omega-core/` contains the game, persistence, account, and network logic shared by the launcher screens.
+- Native assets are in `crates/omega-slint/assets/` and `public/`.
 
 ## Build, Test, and Development Commands
 
-- `npm install` — install frontend dependencies.
-- `npm run dev` — start the Vite dev server for the UI.
-- `npm run build` — type-check the frontend and produce a production build.
-- `npm run preview` — preview the production build locally.
-- `npm run tauri` — run the Tauri CLI for native app tasks.
-- Rust-side checks should be run from `src-tauri/` when needed, for example with `cargo check` or `cargo test`.
-- `just build` — apply pending Supabase migrations, then build frontend + run tests + `cargo check` (needs `just` and `SUPABASE_ACCESS_TOKEN` in `.env`).
+- `cargo run --locked -p omega-slint` — run the native launcher.
+- `cargo check --locked --workspace` — check the Rust and Slint workspace.
+- `just build` — check, test, and build the native launcher.
+- `just package` — build the native release archive.
 - `just migration` / `just migration-new <name>` / `just migration-status` / `just migration-import` — Supabase DB migrations.
 
 ## Database Migrations
@@ -26,17 +22,13 @@
 
 ## Coding Style & Naming Conventions
 
-- Use TypeScript with React function components and explicit, readable props/state names.
-- Follow the existing formatting style: 2-space indentation in frontend code, short imports, and small focused components.
-- Prefer `PascalCase` for React components, `camelCase` for variables/functions, and descriptive file names.
-- Keep Rust code idiomatic and small; separate pure logic from Tauri command handlers where possible.
+- Keep Slint components focused and use explicit property and callback names.
+- Keep Rust code idiomatic and small. Separate pure logic from the desktop UI bindings where possible.
 
 ## Testing Guidelines
 
-- No dedicated test runner is currently defined in `package.json`.
-- Before opening a PR, at minimum run `npm run build`.
-- If you touch native code, also run the relevant Cargo checks in `src-tauri/`.
-- Add tests near the code they cover when introducing new test infrastructure.
+- Before opening a PR, run `just build` or the equivalent Cargo checks, tests, and build.
+- Keep tests near the code they cover.
 
 ## Commit & Pull Request Guidelines
 
@@ -44,7 +36,7 @@
 - Keep commits focused on one change.
 - PRs should include a concise summary, validation steps, and screenshots or screen recordings for UI changes.
 - Mention any platform-specific impact, especially for Windows, Linux, or macOS packaging behavior.
-- **IMPORTANT: The user has requested that every change made during a working session must be committed and pushed to `origin/master` (github.com/ApRoGG224/Omega_launcher, auth via `gh` at `~/.local/bin/gh`).** After completing any task or logical group of changes: run `npm run build` (+ `cargo check` in `src-tauri` if native code touched), then `git add -A`, commit with a conventional message describing the bug fix / feature, and `git push origin HEAD`. Do not wait to be asked.
+- **IMPORTANT: The user has requested that every change made during a working session must be committed and pushed to `origin/master` (github.com/ApRoGG224/Omega_launcher).** Validate the changes with Cargo, then run `git add -A`, commit with a conventional message, and `git push origin HEAD` from `master`. Do not wait to be asked.
 
 ## Agent-Specific Instructions
 
@@ -53,5 +45,5 @@
 - Prefer small, repo-local edits that preserve the current architecture.
 - **Mandatory Skill Activation**: Before writing or reviewing frontend code, UI layouts, Slint templates, or optimizations, the agent MUST inspect and actively apply the installed skills in `.agents/skills/` (`slint-native`, `ui-ux-pro-max`, `react-best-practices`, `senior-frontend`, `ui-styling`, `design-system`, `unslop`, `trail`, `graft`, `ub-mode`, `prettier-validation`).
 - **Mentorship Mode**: The user is learning to code. Explain how and why solutions work in clear Russian with helpful analogies, while keeping all source code comments strictly in English.
-- **Live Launcher Auto-Restart**: Whenever working on the native launcher (`native-slint`), the agent MUST rebuild and restart the live running process (`cargo build -p omega-slint`, terminate old instance, run `./target/debug/omega-slint` in background) after completing changes so the user can immediately see and verify the changes in the live UI window.
+- **Live Launcher Auto-Restart**: Whenever working on the native launcher, rebuild and restart the live running process (`cargo build -p omega-slint`, terminate the old instance, run `./target/debug/omega-slint` in the background) so the user can verify it in the live window.
 

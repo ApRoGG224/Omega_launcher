@@ -835,8 +835,8 @@ pub fn create_desktop_launch_shortcut(
 
     // Resolve optional launcher PNG icon path next to repo or data dir
     let icon_line = [
+        Path::new(exe_path).with_file_name("icon.png"),
         PathBuf::from("public/icons/128x128.png"),
-        PathBuf::from("src-tauri/icons/128x128.png"),
         data_dir.join("icon.png"),
     ]
     .into_iter()

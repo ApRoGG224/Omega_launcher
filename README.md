@@ -1,56 +1,31 @@
 # Omega Launcher
 
-Omega Launcher is a desktop Minecraft launcher built with Tauri 2, Rust, React, TypeScript, and Vite. The interface is available in Russian and English and supports customizable accent colors.
+Omega Launcher is a native Minecraft launcher built with Rust and Slint. It manages instances, Java runtimes, accounts, servers, and game logs. The catalog supports Modrinth and CurseForge.
 
-## Features
+## Project structure
 
-- Create and manage separate Minecraft instances with configurable game versions, mod loaders, memory, and instance icons.
-- Launch Minecraft with Microsoft or offline accounts, automatically install the required Java runtime, and view live game logs.
-- Browse Modrinth projects and install or update mods, resource packs, shaders, data packs, and modpacks.
-- Import instances from Prism Launcher, CurseForge, Modrinth `.mrpack`, and Omega `.omega` archives; export supported modpack formats.
-- Save multiplayer servers, check server status and player counts, and launch an instance directly to a server.
-- Sign in to an Omega account to use profiles, friend codes, friend requests, online status, and join-game invitations.
-- Arrange and resize dashboard panels, including recent instances, servers, friends, and the game console.
-- Configure launcher language, accent color, and whether the launcher closes after the game starts.
-
-## Project Structure
-
-- `src/` contains the React and TypeScript interface, shared styles, translations, hooks, and frontend services.
-- `src-tauri/` contains the Rust backend, native Tauri configuration, Minecraft installation and launch logic, and platform assets.
-- `supabase/migrations/` contains the versioned database schema for Omega accounts and friends.
-- `docs/` contains implementation notes and technical documentation.
+- `crates/omega-slint/` contains the desktop app, Slint screens, and Rust bindings.
+- `crates/omega-core/` contains game installation and launch, account and instance management, SQLite storage, and network integrations.
+- `public/` contains the wallpapers and icon used by the native app.
+- `supabase/migrations/` contains the numbered database migrations.
 
 ## Development
 
-```bash
-npm install
-npm run dev
-```
-
-`npm run dev` starts the Vite development server. For a production frontend build, run:
+Install stable Rust and your platform's native build tools. On Ubuntu, install `libxkbcommon-dev`, `libfontconfig1-dev`, `libdbus-1-dev`, `libssl-dev`, and `libwayland-dev`. Linux file dialogs use `zenity` or `kdialog` when installed.
 
 ```bash
-npm run build
+cargo run --locked -p omega-slint
+cargo check --locked --workspace
+cargo test --locked -p omega-core --lib
+cargo test --locked -p omega-slint
 ```
 
-Run the Rust checks from `src-tauri/`:
-
-```bash
-cargo check
-```
-
-## Omega Accounts and Database
-
-Cloud account and friend features use Supabase Authentication, Postgres, and Realtime. Configure `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` in `.env` to enable them. Apply schema changes through new numbered SQL files in `supabase/migrations/`; do not edit migrations that have already been applied.
-
-Migration helpers require `just` and `SUPABASE_ACCESS_TOKEN`:
-
-```bash
-just migration
-just migration-status
-just migration-new descriptive_name
-```
+`just build` runs the checks, tests, and debug build. The live executable is `target/debug/omega-slint` (`omega-slint.exe` on Windows).
 
 ## Releases
 
-Release automation builds installers for Windows, Linux, and macOS when a `v*` tag is pushed. See the `justfile` for version and release commands.
+Run `bash scripts/build-native.sh` to create a release archive in `build/`. GitHub Actions builds archives for Linux, Windows, and macOS and attaches them to a draft release when a `v*` tag is pushed. Extract the archive together with its `backgrounds/` directory, then run `omega-slint` or `omega-slint.exe`.
+
+## Omega accounts and database
+
+Configure `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` in `.env` for Supabase accounts and friends. The Node.js migration helper uses the same project URL and `SUPABASE_ACCESS_TOKEN`. Create new numbered SQL files with `just migration-new <name>` and apply them with `just migration`.

@@ -1,45 +1,38 @@
 #!/usr/bin/env node
 
-import { readFileSync, writeFileSync, existsSync } from "node:fs";
-import { join, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
+import { spawnSync } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-const PART = process.argv[2] || "patch";
-
-const readJson = (p) => JSON.parse(readFileSync(join(ROOT, p), "utf8"));
-const writeJson = (p, data) => writeFileSync(join(ROOT, p), JSON.stringify(data, null, 2) + "\n");
-
-const pkgPath = join(ROOT, "package.json");
-const pkg = read(pkgPath);
-const [major, minor, patch] = pkg.version.split(".").map(Number);
-const next =
-  PART === "major" ? `${major + 1}.0.0` : PART === "minor" ? `${major}.${minor + 1}.0` : `${major}.${minor}.${patch + 1}`;
-
-pkg.version = next;
-write(pkgPath, pkg);
-
-const lockPath = join(ROOT, "package-lock.json");
-if (existsSync(lockPath)) {
-  const lock = read(lockPath);
-  lock.version = next;
-  if (lock.packages?.[""]) lock.packages[""].version = next;
-  write(lockPath, lock);
+const root = fileURLToPath(new URL('../', import.meta.url));
+const manifestPath = new URL('../crates/omega-slint/Cargo.toml', import.meta.url);
+const manifest = readFileSync(manifestPath, 'utf8');
+const versionLine = /^version = "(\d+)\.(\d+)\.(\d+)"$/m;
+const version = manifest.match(versionLine);
+if (!version) {
+  throw new Error('Missing launcher package version');
 }
 
-const tauriPath = join(ROOT, "src-tauri", "tauri.conf.json");
-if (existsSync(tauriPath)) {
-  const conf = read(tauriPath);
-  conf.version = next;
-  write(tauriPath, conf);
+const part = process.argv[2] ?? 'patch';
+if (part === '--current') {
+  console.log(version.slice(1).join('.'));
+  process.exit(0);
 }
 
-function read(p) {
-  return JSON.parse(readFileSync(p, "utf8"));
+const parts = ['major', 'minor', 'patch'];
+const index = parts.indexOf(part);
+if (index === -1) {
+  throw new Error('Version increment must be major, minor or patch');
 }
+const next = version.slice(1).map((value, position) => {
+  if (position < index) return Number(value);
+  return position === index ? Number(value) + 1 : 0;
+}).join('.');
 
-function write(p, data) {
-  writeFileSync(p, JSON.stringify(data, null, 2) + "\n");
+writeFileSync(manifestPath, manifest.replace(versionLine, `version = "${next}"`));
+const result = spawnSync('cargo', ['update', '--workspace'], { cwd: root, stdio: 'inherit' });
+if (result.error || result.status !== 0) {
+  writeFileSync(manifestPath, manifest);
+  throw result.error ?? new Error('Cargo could not update Cargo.lock');
 }
-
 console.log(next);

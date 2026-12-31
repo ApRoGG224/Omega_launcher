@@ -19,7 +19,10 @@ mod window_geometry;
 use image::RgbaImage;
 use slint::ComponentHandle;
 use std::io::{BufRead, BufReader, Read, Write};
+#[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
+#[cfg(windows)]
+use uds_windows::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::{Arc, Mutex as StdMutex};
 

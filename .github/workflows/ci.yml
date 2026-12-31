@@ -1,55 +1,63 @@
-name: "CI"
+name: Native Slint
 
 on:
   push:
-    branches: [master, main]
+    branches: [master]
+    tags: ['v*']
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
-  frontend:
-    name: Frontend (typecheck + tests + build)
-    runs-on: ubuntu-latest
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: 20
-          cache: npm
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Typecheck and build
-        run: npm run build
-
-      - name: Run frontend tests
-        run: npm run test
-
-  backend:
-    name: Backend (cargo check + tests)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install system dependencies
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
-
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Rust cache
-        uses: swatinem/rust-cache@v2
+          sudo apt-get install -y libxkbcommon-dev libfontconfig1-dev libdbus-1-dev libssl-dev libwayland-dev
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked -p omega-core --lib
+      - run: cargo test --locked -p omega-slint
+      - name: Build native archive
+        shell: bash
+        run: bash scripts/build-native.sh
+      - uses: actions/upload-artifact@v4
         with:
-          workspaces: src-tauri
+          name: omega-slint-${{ runner.os }}-${{ runner.arch }}
+          path: build/omega-slint-*.tar.gz
+          if-no-files-found: error
 
-      - name: cargo check
-        working-directory: src-tauri
-        run: cargo check --locked
-
-      - name: cargo test
-        working-directory: src-tauri
-        run: cargo test
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: omega-slint-*
+          merge-multiple: true
+          path: release
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if is_draft=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft); then
+            test "$is_draft" = true
+            gh release upload "$GITHUB_REF_NAME" release/*.tar.gz --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" release/*.tar.gz --verify-tag --draft \
+              --title "Omega Launcher $GITHUB_REF_NAME" --generate-notes
+          fi

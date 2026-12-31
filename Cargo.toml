@@ -2,8 +2,8 @@
 members = [
     "crates/omega-core",
     "crates/omega-slint",
-    "src-tauri",
 ]
+default-members = ["crates/omega-slint"]
 resolver = "2"
 
 [profile.dev.package.omega-slint]
