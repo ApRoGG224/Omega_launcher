@@ -1626,12 +1626,19 @@ pub fn wire_stage_3d(
         hud.set_stage_shadow_opacity(shadow_op);
     }
 
-    // Single persistent render thread + shared pixel slice to eliminate cross-thread glibc arena leaks
+    let gpu = crate::stage_gpu::StageGpu::attach(ui);
+
+    // Keep frame generation on a single persistent thread for both renderers.
     struct StageTick {
         dt: f32,
         win_w: f32,
         win_h: f32,
         align_code: u8,
+    }
+
+    enum StageFrame {
+        Gpu(slint::wgpu_30::wgpu::Texture),
+        Software(SharedPixelBuffer<Rgba8Pixel>),
     }
 
     let ui_loop = ui.as_weak();
@@ -1680,9 +1687,12 @@ pub fn wire_stage_3d(
                     let shadow_op = (0.55 - height_above * 0.018).max(0.0);
                     let shadow_w = 92.0 * shadow_scale;
                     let target_fps = g.target_fps();
-                    let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
-                        g.render_sprite(), StageCharacter::SPRITE_W, StageCharacter::SPRITE_H,
-                    );
+                    let frame = match gpu.render(&g) {
+                        Some(texture) => StageFrame::Gpu(texture),
+                        None => StageFrame::Software(SharedPixelBuffer::clone_from_slice(
+                            g.render_sprite(), StageCharacter::SPRITE_W, StageCharacter::SPRITE_H,
+                        )),
+                    };
                     drop(g);
 
                     let cx = feet_sx - (StageCharacter::SPRITE_W as f32) * 0.5;
@@ -1695,12 +1705,18 @@ pub fn wire_stage_3d(
                     let ui_c = ui_push.clone();
                     let done_ui = flight_done.clone();
                     let fps_ui = fps_ref.clone();
+                    let gpu_ui = gpu.clone();
                     if slint::invoke_from_event_loop(move || {
                         if let Some(w) = ui_c.upgrade().filter(|w| {
                             w.get_active_screen() == "home" && w.window().is_visible()
                         }) {
                             let hud = w.global::<HudState>();
-                            hud.set_stage_char_image(SlintImage::from_rgba8(buf));
+                            match frame {
+                                StageFrame::Gpu(texture) => gpu_ui.present_texture(&w, texture),
+                                StageFrame::Software(pixels) => {
+                                    hud.set_stage_char_image(SlintImage::from_rgba8(pixels));
+                                }
+                            }
                             hud.set_stage_char_x(cx);
                             hud.set_stage_char_y(cy);
                             hud.set_stage_shadow_x(sx);

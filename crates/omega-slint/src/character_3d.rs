@@ -1,4 +1,4 @@
-// High-performance CPU Z-Buffer 3D Stage, Roaming Physics, Articulated Limbs, Cape & Monarch Crown.
+// Character geometry, software rasterizer, and roaming physics.
 
 use image::{Rgba, RgbaImage};
 use std::collections::HashSet;
@@ -134,7 +134,7 @@ impl Mat4 {
 }
 
 #[derive(Clone, Copy)]
-enum FaceFill<'a> {
+pub(crate) enum FaceFill<'a> {
     Texture {
         img: &'a RgbaImage,
         u0: f32,
@@ -194,7 +194,25 @@ impl SoftRasterizer {
         let sy = (0.5 - ndc_y * 0.5) * self.height as f32;
         (sx, sy, depth)
     }
+}
 
+pub(crate) fn face_shade(p0: Vec3, p1: Vec3, p3: Vec3, double_sided: bool) -> Option<f32> {
+    // Winding is (TL, TR, BR, BL). The camera looks toward -Z from the origin.
+    let normal = p3.sub(p0).cross(p1.sub(p0)).normalize();
+    let facing = normal.dot(p0.scale(-1.0));
+    if !double_sided && facing <= 0.0 {
+        return None;
+    }
+    let normal = if facing < 0.0 {
+        normal.scale(-1.0)
+    } else {
+        normal
+    };
+    let light = Vec3::new(0.42, 0.72, 0.55).normalize();
+    Some((0.64 + normal.dot(light).max(0.0) * 0.42).min(1.06))
+}
+
+impl CharacterGeometry for SoftRasterizer {
     fn draw_quad_camera(
         &mut self,
         p0: Vec3,
@@ -204,23 +222,9 @@ impl SoftRasterizer {
         fill: FaceFill<'_>,
         double_sided: bool,
     ) {
-        let e1 = p1.sub(p0);
-        let e2 = p3.sub(p0);
-        // Winding is (TL, TR, BR, BL) so (p3 - p0) x (p1 - p0) points outward from the face
-        let norm = e2.cross(e1).normalize();
-
-        // Backface culling in camera space (camera looks toward -Z from origin)
-        let to_cam = Vec3::new(-p0.x, -p0.y, -p0.z);
-        let facing = norm.dot(to_cam);
-        if !double_sided && facing <= 0.0 {
+        let Some(shade) = face_shade(p0, p1, p3, double_sided) else {
             return;
-        }
-        let eff_norm = if facing < 0.0 { norm.scale(-1.0) } else { norm };
-
-        // Crisp matte Minecraft 3-point directional lighting
-        let light_dir = Vec3::new(0.42, 0.72, 0.55).normalize();
-        let diff = eff_norm.dot(light_dir).max(0.0);
-        let shade = (0.64 + diff * 0.42).min(1.06);
+        };
 
         let (x0, y0, z0) = self.project(p0);
         let (x1, y1, z1) = self.project(p1);
@@ -242,7 +246,9 @@ impl SoftRasterizer {
             fill,
         );
     }
+}
 
+impl SoftRasterizer {
     fn raster_tri(
         &mut self,
         a: (f32, f32, f32, f32, f32),
@@ -330,6 +336,18 @@ impl SoftRasterizer {
             }
         }
     }
+}
+
+pub(crate) trait CharacterGeometry {
+    fn draw_quad_camera(
+        &mut self,
+        p0: Vec3,
+        p1: Vec3,
+        p2: Vec3,
+        p3: Vec3,
+        fill: FaceFill<'_>,
+        double_sided: bool,
+    );
 
     fn draw_solid_box(
         &mut self,
@@ -528,7 +546,7 @@ impl SoftRasterizer {
 }
 
 /// Draw the 16-voxel 3D Monarch Crown attached cleanly in Head-pivot local space (neck = y:0, top = y:8).
-fn render_monarch_crown(r: &mut SoftRasterizer, head_view: Mat4) {
+fn render_monarch_crown(r: &mut impl CharacterGeometry, head_view: Mat4) {
     const GOLD: [u8; 4] = [245, 184, 27, 255];
     const RUBY: [u8; 4] = [223, 22, 56, 255];
 
@@ -604,12 +622,29 @@ pub fn render_player_into(
     cape: Option<&RgbaImage>,
     pose: &CharacterPose,
 ) {
-    r.tint = if pose.damage_flash {
-        [1.0, 0.34, 0.34]
-    } else {
-        [1.0, 1.0, 1.0]
-    };
+    r.tint = pose.tint();
+    draw_player(r, view_matrix, skin, is_alex, cape, pose);
+    r.tint = [1.0, 1.0, 1.0];
+}
 
+impl CharacterPose {
+    pub(crate) fn tint(&self) -> [f32; 3] {
+        if self.damage_flash {
+            [1.0, 0.34, 0.34]
+        } else {
+            [1.0; 3]
+        }
+    }
+}
+
+fn draw_player(
+    r: &mut impl CharacterGeometry,
+    view_matrix: Mat4,
+    skin: &RgbaImage,
+    is_alex: bool,
+    cape: Option<&RgbaImage>,
+    pose: &CharacterPose,
+) {
     let modern = skin.height() >= 64;
     let slim = is_alex || detect_skin_is_slim(skin);
     let arm_w = if slim { 3.0 } else { 4.0 };
@@ -724,8 +759,6 @@ pub fn render_player_into(
             cape_xf, cape_img, 0.0, -8.0, -0.5, 10.0, 16.0, 1.0, 0.0, 0.0, 10.0, 16.0, 1.0, true,
         );
     }
-
-    r.tint = [1.0, 1.0, 1.0];
 }
 
 // =========================================================================
@@ -834,6 +867,7 @@ pub struct StageCharacter {
 impl StageCharacter {
     pub const SPRITE_W: u32 = 260;
     pub const SPRITE_H: u32 = 350;
+    pub(crate) const SPRITE_FOV: f32 = 38.0;
     pub const FEET_OFFSET_FROM_BOTTOM_PX: f32 = 38.0;
 
     pub fn new(skin: RgbaImage, is_alex: bool, cape: Option<RgbaImage>, crown_equipped: bool) -> Self {
@@ -850,7 +884,7 @@ impl StageCharacter {
                 cape_rot_x: 0.18,
                 ..Default::default()
             },
-            ras: SoftRasterizer::new(Self::SPRITE_W, Self::SPRITE_H, 38.0),
+            ras: SoftRasterizer::new(Self::SPRITE_W, Self::SPRITE_H, Self::SPRITE_FOV),
             cur_x: 0.0,
             cur_y: -16.0,
             target_x: 0.0,
@@ -1494,17 +1528,31 @@ impl StageCharacter {
     /// Renders tight sprite buffer anchored to character feet.
     pub fn render_sprite(&mut self) -> &[u8] {
         self.ras.resize_clear(Self::SPRITE_W, Self::SPRITE_H);
-        // Place character feet (y=0) at 38px above sprite bottom so full 32u height + crown + waving arms fit unclipped
-        let cam_xf = Mat4::translation(0.0, -17.0, -63.0);
         render_player_into(
             &mut self.ras,
-            cam_xf,
+            Self::sprite_view(),
             &self.skin,
             self.is_alex,
             self.cape.as_ref(),
             &self.pose,
         );
         &self.ras.color
+    }
+
+    pub(crate) fn draw_sprite(&self, geometry: &mut impl CharacterGeometry) {
+        draw_player(
+            geometry,
+            Self::sprite_view(),
+            &self.skin,
+            self.is_alex,
+            self.cape.as_ref(),
+            &self.pose,
+        );
+    }
+
+    fn sprite_view() -> Mat4 {
+        // Leave room above the head for the crown and raised arms.
+        Mat4::translation(0.0, -17.0, -63.0)
     }
 }
 

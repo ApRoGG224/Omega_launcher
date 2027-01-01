@@ -12,6 +12,7 @@ mod bridge_social;
 mod bridge_store;
 mod catalog_feed;
 mod character_3d;
+mod stage_gpu;
 mod state;
 mod wallpapers;
 
@@ -186,11 +187,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
-    // Let winit select an accelerated renderer and fall back when unavailable.
-    if std::env::var_os("SLINT_BACKEND").is_none() {
-        std::env::set_var("SLINT_BACKEND", "winit");
-    }
-
     let launch_target = parse_launch_arg(std::env::args());
     let template_link = std::env::args().skip(1).find(|arg| {
         arg.len() <= 2100 && arg.starts_with(omega_core::instance_creation::TEMPLATE_PREFIX)
@@ -220,6 +216,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    let gpu_backend = stage_gpu::select_backend();
     let ui = MainWindow::new()?;
     let fullscreen_ui = ui.as_weak();
     ui.global::<HudActions>().on_toggle_launcher_fullscreen(move || {
@@ -261,6 +258,26 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     bridge_themes::wire(&ui, data_dir.clone());
     bridge_launch::wire_launch_and_console(&ui, data_dir.clone(), social_rt, console);
 
+    let geometry = window_geometry::WindowGeometry::load(&data_dir);
+    if let Some(geometry) = geometry { geometry.apply(ui.window()); }
+    if let Err(error) = ui.show() {
+        drop(single_listener);
+        let _ = std::fs::remove_file(&sock_path);
+        if !gpu_backend {
+            return Err(error.into());
+        }
+        eprintln!("Omega graphics: opening the GPU window failed, retrying with software: {error}");
+        std::process::Command::new(std::env::current_exe()?)
+            .args(std::env::args_os().skip(1))
+            .env("SLINT_BACKEND", "winit-software")
+            .spawn()?;
+        return Ok(());
+    }
+    if let Some(geometry) = geometry {
+        geometry.apply_mode(ui.window());
+        geometry.restore_in_niri();
+    }
+
     // Handle external second-instance messages (shortcut launch or window focus)
     if let Some(listener) = single_listener {
         let ui_ipc = ui.as_weak();
@@ -300,13 +317,6 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    let geometry = window_geometry::WindowGeometry::load(&data_dir);
-    if let Some(geometry) = geometry { geometry.apply(ui.window()); }
-    ui.show()?;
-    if let Some(geometry) = geometry {
-        geometry.apply_mode(ui.window());
-        geometry.restore_in_niri();
-    }
     if let Some(link) = template_link {
         open_template_import(&ui, link);
     } else if launch_target.is_some() {

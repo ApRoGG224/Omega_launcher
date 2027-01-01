@@ -5,7 +5,8 @@ edition = "2021"
 
 [dependencies]
 omega-core = { path = "../omega-core" }
-slint = "1.9"
+slint = { version = "~1.19.0", features = ["renderer-femtovg-wgpu", "unstable-wgpu-30"] }
+bytemuck = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net", "io-util"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -26,4 +27,4 @@ rfd = { version = "0.17.2", default-features = false }
 arboard = { version = "3.7.0", default-features = false }
 
 [build-dependencies]
-slint-build = "1.9"
+slint-build = "~1.19.0"
