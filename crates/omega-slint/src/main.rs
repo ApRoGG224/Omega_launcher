@@ -12,6 +12,7 @@ mod bridge_social;
 mod bridge_store;
 mod catalog_feed;
 mod character_3d;
+mod stage;
 mod stage_gpu;
 mod state;
 mod wallpapers;
@@ -216,7 +217,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    let gpu_backend = stage_gpu::select_backend();
+    let (gpu_backend, gpu) = stage_gpu::select_backend().await;
     let ui = MainWindow::new()?;
     let fullscreen_ui = ui.as_weak();
     ui.global::<HudActions>().on_toggle_launcher_fullscreen(move || {
@@ -229,13 +230,13 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     let init_skin_bytes = state::active_skin_bytes(&data_dir, &settings_init);
     let default_skin: RgbaImage = image::load_from_memory(&init_skin_bytes)
-        .map(|img| img.to_rgba8())
+        .map(|img| img.into_rgba8())
         .unwrap_or_else(|_| RgbaImage::new(64, 64));
     let init_cape = settings_init
         .active_cape_url
         .as_deref()
         .and_then(state::resolve_cape_bytes)
-        .and_then(|b| image::load_from_memory(&b).ok().map(|i| i.to_rgba8()));
+        .and_then(|b| image::load_from_memory(&b).ok().map(|i| i.into_rgba8()));
 
     let stage_char = Arc::new(StdMutex::new(character_3d::StageCharacter::new(
         default_skin,
@@ -248,7 +249,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let console = bridge_launch::ConsoleStore::new();
 
     state::wire_hud(&ui, data_dir.clone(), stage_char.clone());
-    state::wire_stage_3d(&ui, data_dir.clone(), stage_char.clone());
+    stage::wire(&ui, stage_char.clone(), gpu);
     bridge_store::wire_store(&ui, data_dir.clone(), stage_char.clone());
     bridge_instances::wire_instances(&ui, data_dir.clone(), console.clone());
     bridge_transfer::wire(&ui, data_dir.clone());
@@ -277,6 +278,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         geometry.apply_mode(ui.window());
         geometry.restore_in_niri();
     }
+
+    state::sync_renderers(&ui);
 
     // Handle external second-instance messages (shortcut launch or window focus)
     if let Some(listener) = single_listener {

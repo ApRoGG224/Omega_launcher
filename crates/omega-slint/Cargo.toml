@@ -5,7 +5,7 @@ edition = "2021"
 
 [dependencies]
 omega-core = { path = "../omega-core" }
-slint = { version = "~1.19.0", features = ["renderer-femtovg-wgpu", "unstable-wgpu-30"] }
+slint = { version = "~1.19.0", features = ["renderer-femtovg-wgpu", "unstable-wgpu-30", "unstable-winit-030"] }
 bytemuck = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net", "io-util"] }
 serde = { version = "1", features = ["derive"] }

@@ -5,6 +5,11 @@ unsafe extern "C" {
     fn malloc_trim(pad: usize) -> i32;
 }
 
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+}
+
 pub fn configure() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     // SAFETY: called at startup before the runtime or rendering threads exist.
@@ -16,6 +21,12 @@ pub fn configure() {
 }
 
 pub fn trim_process_heap() {
+    #[cfg(target_os = "macos")]
+    // SAFETY: NULL selects all malloc zones, and zero asks for all reclaimable pages.
+    unsafe {
+        malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
+    }
+
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     // SAFETY: malloc_trim is thread-safe and accepts zero padding.
     unsafe {
@@ -24,7 +35,7 @@ pub fn trim_process_heap() {
 }
 
 pub fn trim_later() {
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))]
     if let Ok(handle) = tokio::runtime::Handle::try_current() {
         handle.spawn_blocking(trim_process_heap);
     }

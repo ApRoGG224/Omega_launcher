@@ -1,7 +1,10 @@
-use crate::character_3d::{face_shade, CharacterGeometry, FaceFill, StageCharacter, Vec3};
+use crate::character_3d::{
+    detect_skin_is_slim, CharacterGeometry, Corner, FaceFill, StageCharacter, JOINT_COUNT,
+};
 use crate::{HudState, MainWindow};
 use bytemuck::{Pod, Zeroable};
 use image::RgbaImage;
+use slint::wgpu_30::wgpu::util::DeviceExt;
 use slint::wgpu_30::{wgpu, WGPUConfiguration, WGPUSettings};
 use slint::{ComponentHandle, GraphicsAPI, Image, RenderingState};
 use std::sync::{Arc, Mutex};
@@ -25,29 +28,79 @@ fn preferred_backends() -> &'static [wgpu::Backends] {
     }
 }
 
-pub fn select_backend() -> bool {
+// Sharing the device up front avoids an extra full-window flush per frame from
+// FemtoVG's rendering notifier. Metal can select its adapter before the window exists.
+#[cfg(target_os = "macos")]
+async fn shared_metal_device() -> Option<(WGPUConfiguration, StageGpu)> {
+    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+    descriptor.backends = wgpu::Backends::METAL;
+    let instance = wgpu::Instance::new(descriptor);
+    let adapter = instance
+        .request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::LowPower,
+            ..Default::default()
+        })
+        .await
+        .ok()?;
+    let (device, queue) = adapter
+        .request_device(&wgpu::DeviceDescriptor {
+            memory_hints: wgpu::MemoryHints::MemoryUsage,
+            required_limits: wgpu::Limits::downlevel_webgl2_defaults()
+                .using_resolution(adapter.limits()),
+            ..Default::default()
+        })
+        .await
+        .ok()?;
+    let context = GpuContext {
+        device: device.clone(),
+        queue: queue.clone(),
+        renderer: None,
+    };
+    Some((
+        WGPUConfiguration::Manual {
+            instance,
+            adapter,
+            device,
+            queue,
+        },
+        StageGpu(Arc::new(Mutex::new(Some(context)))),
+    ))
+}
+
+pub async fn select_backend() -> (bool, Option<StageGpu>) {
     if std::env::var_os("SLINT_BACKEND").is_some() {
-        return false;
+        return (false, None);
     }
     for &backends in preferred_backends() {
-        let mut settings = WGPUSettings::default();
-        settings.backends = backends;
-        settings.power_preference = wgpu::PowerPreference::LowPower;
+        #[cfg(target_os = "macos")]
+        let shared = shared_metal_device().await;
+        #[cfg(not(target_os = "macos"))]
+        let shared: Option<(WGPUConfiguration, StageGpu)> = None;
+        let (config, gpu) = match shared {
+            Some((config, gpu)) => (config, Some(gpu)),
+            None => {
+                // Select a surface-compatible adapter for Vulkan and Direct3D.
+                let mut settings = WGPUSettings::default();
+                settings.backends = backends;
+                settings.power_preference = wgpu::PowerPreference::LowPower;
+                (WGPUConfiguration::Automatic(settings), None)
+            }
+        };
         match slint::BackendSelector::new()
             .backend_name("winit".into())
             .renderer_name("femtovg-wgpu".into())
-            .require_wgpu_30(WGPUConfiguration::Automatic(settings))
+            .require_wgpu_30(config)
             .select()
         {
             Ok(()) => {
                 eprintln!("Omega graphics: selected {backends:?}");
-                return true;
+                return (true, gpu);
             }
             Err(error) => eprintln!("Omega graphics: {backends:?} unavailable: {error}"),
         }
     }
     std::env::set_var("SLINT_BACKEND", "winit-software");
-    false
+    (false, None)
 }
 
 #[derive(Clone, Default)]
@@ -79,12 +132,15 @@ impl StageGpu {
         ui.window().request_redraw();
     }
 
-    pub fn attach(window: &MainWindow) -> Self {
-        let gpu = Self::default();
+    pub fn attach(window: &MainWindow, shared: Option<Self>) -> Self {
         if std::env::var_os("OMEGA_STAGE_CPU").is_some() {
+            return Self::default();
+        }
+        if let Some(gpu) = shared {
             return gpu;
         }
 
+        let gpu = Self::default();
         let state = gpu.0.clone();
         let ui = window.as_weak();
         let _ = window
@@ -107,6 +163,12 @@ impl StageGpu {
                 _ => {}
             });
         gpu
+    }
+
+    pub fn release_renderer(&self) {
+        if let Some(context) = self.0.lock().unwrap().as_mut() {
+            context.renderer = None;
+        }
     }
 
     pub fn render(&self, stage: &StageCharacter) -> Option<wgpu::Texture> {
@@ -132,36 +194,34 @@ impl StageGpu {
     }
 }
 
+// One instance per face. The vertex shader expands its four corners into two triangles.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-struct Vertex {
-    position: [f32; 4],
-    uv: [f32; 2],
-    rgba: [f32; 4],
+struct Quad {
+    points: [[f32; 3]; 4],
+    joints: [u32; 4],
+    uv: [f32; 4],
+    color: [u8; 4],
     material: u32,
+    double_sided: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct PoseUniform {
+    joints: [[f32; 16]; JOINT_COUNT],
+    tint: [f32; 4],
+    projection: [f32; 4],
 }
 
 struct Mesh<'a> {
-    vertices: &'a mut Vec<Vertex>,
+    faces: Vec<Quad>,
     skin: &'a RgbaImage,
-    tint: [f32; 3],
-    projection_scale: [f32; 2],
 }
 
 impl CharacterGeometry for Mesh<'_> {
-    fn draw_quad_camera(
-        &mut self,
-        p0: Vec3,
-        p1: Vec3,
-        p2: Vec3,
-        p3: Vec3,
-        fill: FaceFill<'_>,
-        double_sided: bool,
-    ) {
-        let Some(shade) = face_shade(p0, p1, p3, double_sided) else {
-            return;
-        };
-        let (uv, mut rgba, material) = match fill {
+    fn draw_quad(&mut self, corners: [Corner; 4], fill: FaceFill<'_>, double_sided: bool) {
+        let (uv, color, material) = match fill {
             FaceFill::Texture {
                 img,
                 u0,
@@ -173,38 +233,52 @@ impl CharacterGeometry for Mesh<'_> {
                 let (left, right) = if flip_x { (u1, u0) } else { (u0, u1) };
                 let right = left + (right - left) * 0.999;
                 let bottom = v0 + (v1 - v0) * 0.999;
-                let uv = [[left, v0], [right, v0], [right, bottom], [left, bottom]];
-                (uv, [1.0; 4], u32::from(!std::ptr::eq(img, self.skin)))
+                (
+                    [left, v0, right, bottom],
+                    [255; 4],
+                    u32::from(!std::ptr::eq(img, self.skin)),
+                )
             }
-            FaceFill::Solid(color) => ([[0.0; 2]; 4], color.map(|c| f32::from(c) / 255.0), 2),
+            FaceFill::Solid(color) => ([0.0; 4], color, 2),
         };
-        for (color, tint) in rgba.iter_mut().zip(self.tint) {
-            *color *= shade * tint;
-        }
-
-        let points = [p0, p1, p2, p3];
-        self.vertices.extend([0, 1, 2, 0, 2, 3].map(|i| {
-            let p = points[i];
-            let depth = (-p.z).max(0.2);
-            Vertex {
-                position: [
-                    p.x * self.projection_scale[0],
-                    p.y * self.projection_scale[1],
-                    depth - 0.2,
-                    depth,
-                ],
-                uv: uv[i],
-                rgba,
-                material,
-            }
-        }));
+        self.faces.push(Quad {
+            points: corners.map(|c| [c.point.x, c.point.y, c.point.z]),
+            joints: corners.map(|c| c.joint.0 as u32),
+            uv,
+            color,
+            material,
+            double_sided: u32::from(double_sided),
+        });
     }
 }
 
 struct SkinTextures {
-    skin: RgbaImage,
-    cape: Option<RgbaImage>,
+    skin: Arc<RgbaImage>,
+    cape: Option<Arc<RgbaImage>>,
+    detected_slim: bool,
     bindings: wgpu::BindGroup,
+}
+
+impl SkinTextures {
+    fn matches(&self, stage: &StageCharacter) -> bool {
+        Arc::ptr_eq(&self.skin, &stage.skin)
+            && self.cape.as_ref().map(Arc::as_ptr) == stage.cape.as_ref().map(Arc::as_ptr)
+    }
+}
+
+#[derive(PartialEq, Eq)]
+struct ModelShape {
+    slim: bool,
+    modern: bool,
+    cape: bool,
+    crown: bool,
+    stars: bool,
+}
+
+struct Model {
+    shape: ModelShape,
+    faces: wgpu::Buffer,
+    count: u32,
 }
 
 struct Renderer {
@@ -213,8 +287,8 @@ struct Renderer {
     depth: wgpu::TextureView,
     pipeline: wgpu::RenderPipeline,
     textures: Option<SkinTextures>,
-    vertices: Vec<Vertex>,
-    vertex_buffer: wgpu::Buffer,
+    pose: wgpu::Buffer,
+    model: Option<Model>,
 }
 
 impl Renderer {
@@ -244,9 +318,12 @@ impl Renderer {
                 entry_point: None,
                 compilation_options: Default::default(),
                 buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<Vertex>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x2, 2 => Float32x4, 3 => Uint32],
+                    array_stride: std::mem::size_of::<Quad>() as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &wgpu::vertex_attr_array![
+                        0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x3,
+                        4 => Uint32x4, 5 => Float32x4, 6 => Unorm8x4, 7 => Uint32, 8 => Uint32
+                    ],
                 })],
             },
             fragment: Some(wgpu::FragmentState {
@@ -267,37 +344,33 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
-        let vertices = Vec::with_capacity(1536);
-        let vertex_buffer = Self::vertex_buffer(device, vertices.capacity());
+        let pose = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Omega character pose"),
+            size: std::mem::size_of::<PoseUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         Self {
             color,
             color_view,
             depth,
             pipeline,
             textures: None,
-            vertices,
-            vertex_buffer,
+            pose,
+            model: None,
         }
-    }
-
-    fn vertex_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
-        device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Omega character vertices"),
-            size: (capacity * std::mem::size_of::<Vertex>()) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        })
     }
 
     fn render(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, stage: &StageCharacter) {
         if !self
             .textures
             .as_ref()
-            .is_some_and(|textures| textures.skin == stage.skin && textures.cape == stage.cape)
+            .is_some_and(|textures| textures.matches(stage))
         {
             let skin = upload_texture(device, queue, Some(&stage.skin));
-            let cape = upload_texture(device, queue, stage.cape.as_ref());
+            let cape = upload_texture(device, queue, stage.cape.as_deref());
             self.textures = Some(SkinTextures {
+                detected_slim: detect_skin_is_slim(&stage.skin),
                 skin: stage.skin.clone(),
                 cape: stage.cape.clone(),
                 bindings: device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -312,29 +385,57 @@ impl Renderer {
                             binding: 1,
                             resource: wgpu::BindingResource::TextureView(&cape),
                         },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: self.pose.as_entire_binding(),
+                        },
                     ],
                 }),
             });
         }
 
+        let textures = self.textures.as_ref().unwrap();
+        let slim = stage.is_alex || textures.detected_slim;
+        let shape = ModelShape {
+            slim,
+            modern: stage.skin.height() >= 64,
+            cape: stage.cape.is_some(),
+            crown: stage.pose.crown_equipped,
+            stars: stage.pose.dizzy_phase.is_some(),
+        };
+        if self.model.as_ref().is_none_or(|model| model.shape != shape) {
+            let mut mesh = Mesh {
+                faces: Vec::with_capacity(224),
+                skin: &stage.skin,
+            };
+            stage.draw_sprite(&mut mesh, slim);
+            self.model = Some(Model {
+                shape,
+                count: mesh.faces.len() as u32,
+                faces: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("Omega character geometry"),
+                    contents: bytemuck::cast_slice(&mesh.faces),
+                    usage: wgpu::BufferUsages::VERTEX,
+                }),
+            });
+        }
+        let model = self.model.as_ref().unwrap();
         let scale = 1.0 / (StageCharacter::SPRITE_FOV.to_radians() * 0.5).tan();
-        self.vertices.clear();
-        stage.draw_sprite(&mut Mesh {
-            vertices: &mut self.vertices,
-            skin: &stage.skin,
-            tint: stage.pose.tint(),
-            projection_scale: [
+        let [red, green, blue] = stage.pose.tint();
+        let pose = PoseUniform {
+            joints: stage
+                .pose
+                .transforms(StageCharacter::sprite_view(), slim)
+                .map(|m| m.m),
+            tint: [red, green, blue, 1.0],
+            projection: [
                 scale * STAGE_SIZE.height as f32 / STAGE_SIZE.width as f32,
                 scale,
+                0.0,
+                0.0,
             ],
-        });
-        let vertex_bytes = bytemuck::cast_slice(&self.vertices);
-        if vertex_bytes.len() as u64 > self.vertex_buffer.size() {
-            self.vertex_buffer = Self::vertex_buffer(device, self.vertices.capacity());
-        }
-        if !vertex_bytes.is_empty() {
-            queue.write_buffer(&self.vertex_buffer, 0, vertex_bytes);
-        }
+        };
+        queue.write_buffer(&self.pose, 0, bytemuck::bytes_of(&pose));
 
         let mut commands = device.create_command_encoder(&Default::default());
         {
@@ -359,9 +460,9 @@ impl Renderer {
                 ..Default::default()
             });
             pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &self.textures.as_ref().unwrap().bindings, &[]);
-            pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
-            pass.draw(0..self.vertices.len() as u32, 0..1);
+            pass.set_bind_group(0, &textures.bindings, &[]);
+            pass.set_vertex_buffer(0, model.faces.slice(..));
+            pass.draw(0..6, 0..model.count);
         }
         queue.submit([commands.finish()]);
     }
@@ -487,7 +588,7 @@ mod tests {
             stage.pose.damage_flash = frame == 1;
             stage.pose.dizzy_phase = (frame == 2).then_some(1.2);
             if frame == 2 {
-                stage.skin = image::imageops::crop_imm(&steve, 0, 0, 64, 32).to_image();
+                stage.skin = Arc::new(image::imageops::crop_imm(&steve, 0, 0, 64, 32).to_image());
                 stage.is_alex = false;
                 stage.cape = None;
                 stage.pose.crown_equipped = false;
@@ -524,6 +625,7 @@ mod tests {
             std::hint::black_box(stage.render_sprite());
         }
         let software = started.elapsed();
+        let faces = gpu.model.as_ref().unwrap().faces.clone();
         let started = Instant::now();
         for frame in 0..FRAMES {
             pose(&mut stage, frame);
@@ -531,6 +633,7 @@ mod tests {
         }
         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
         let hardware = started.elapsed();
+        assert_eq!(gpu.model.as_ref().unwrap().faces, faces);
         eprintln!("{FRAMES} frames: CPU {software:?}; wgpu {hardware:?}");
     }
 }

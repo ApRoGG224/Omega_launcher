@@ -17,6 +17,28 @@ opt-level = 3
 [profile.dev.package.i-slint-renderer-software]
 opt-level = 3
 
+# The live launcher uses the GPU renderer in debug builds too.
+[profile.dev.package.i-slint-core]
+opt-level = 2
+
+[profile.dev.package.i-slint-renderer-femtovg]
+opt-level = 2
+
+[profile.dev.package.femtovg]
+opt-level = 2
+
+[profile.dev.package.wgpu-core]
+opt-level = 2
+
+[profile.dev.package.wgpu-hal]
+opt-level = 2
+
+[profile.dev.package.objc2]
+opt-level = 2
+
+[profile.dev.package.objc2-encode]
+opt-level = 2
+
 [profile.release]
 opt-level = 3
 lto = false

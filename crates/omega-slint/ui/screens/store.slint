@@ -46,6 +46,7 @@ export global StoreState {
     in-out property <string> skins-error: "";
     in-out property <[InsideSkinEntry]> inside-skins: [];
     in-out property <[RecentSkinEntry]> recent-skins: [];
+    in-out property <int> recent-count: -1;
 
     in-out property <bool> capes-loading: false;
     in-out property <string> capes-error: "";
@@ -149,7 +150,7 @@ export component StoreScreenView inherits Rectangle {
                     clicked => { StoreActions.switch-tab("skins"); }
                 }
                 StoreTabPill {
-                    label: I18n.tab-recent + " (" + StoreState.recent-skins.length + ")";
+                    label: I18n.tab-recent + " (" + Math.max(0, StoreState.recent-count) + ")";
                     active: StoreState.active-tab == "recent";
                     clicked => { StoreActions.switch-tab("recent"); }
                 }

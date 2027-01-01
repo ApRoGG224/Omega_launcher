@@ -17,8 +17,11 @@ thread_local! {
 /// Starts the Store 3D cosmetics preview timer only while Store -> Cosmetics is active.
 pub fn sync_cos_timer(ui: &MainWindow) {
     let st = ui.global::<StoreState>();
-    let store = ui.get_active_screen() == "store" && ui.window().is_visible();
+    let store = ui.get_active_screen() == "store" && crate::stage::window_active(ui);
     let active = store && st.get_active_tab() == "cos";
+    if ui.get_active_screen() != "store" || st.get_active_tab() != "recent" {
+        st.set_recent_skins(ModelRc::default());
+    }
     if ui.get_active_screen() != "store" || st.get_active_tab() != "capes" {
         st.set_capes(ModelRc::default());
     }
@@ -103,10 +106,15 @@ fn format_relative_time(ts_ms: u64, lang: &str) -> String {
 }
 
 fn refresh_recent_ui(ui: &MainWindow, data_dir: &std::path::Path) {
-    let settings = load_or_init_settings(data_dir);
     let recents = omega_core::db::init_db(data_dir)
         .map(|c| load_recent_skins(&c))
         .unwrap_or_default();
+    let st = ui.global::<StoreState>();
+    st.set_recent_count(recents.len() as i32);
+    if st.get_active_tab() != "recent" || ui.get_active_screen() != "store" {
+        return;
+    }
+    let settings = load_or_init_settings(data_dir);
     let rows: Vec<RecentSkinEntry> = recents
         .into_iter()
         .map(|item| {
@@ -123,8 +131,7 @@ fn refresh_recent_ui(ui: &MainWindow, data_dir: &std::path::Path) {
             }
         })
         .collect();
-    ui.global::<StoreState>()
-        .set_recent_skins(ModelRc::new(VecModel::from(rows)));
+    st.set_recent_skins(ModelRc::new(VecModel::from(rows)));
 }
 
 fn record_and_equip_skin(
@@ -163,7 +170,7 @@ fn record_and_equip_skin(
     let local_str = saved_path.to_string_lossy().to_string();
     {
         let mut character = stage.lock().unwrap();
-        character.skin = image.to_rgba8();
+        character.skin = Arc::new(image.into_rgba8());
         character.is_alex = model == "slim";
     }
 
@@ -410,7 +417,7 @@ fn load_microsoft_capes_async(
                     .find(|(c, _, _)| c.state.eq_ignore_ascii_case("ACTIVE"))
                 {
                     if let Ok(dyn_img) = image::load_from_memory(active_bytes) {
-                        stage.lock().unwrap().cape = Some(dyn_img.to_rgba8());
+                        stage.lock().unwrap().cape = Some(Arc::new(dyn_img.into_rgba8()));
                     }
                 }
 
@@ -470,8 +477,6 @@ pub fn wire_store(
         st.set_crown_equipped(settings.crown_equipped);
         st.set_skin_model(settings.active_skin_model.clone().into());
     }
-    refresh_recent_ui(ui, &data_dir);
-
     let skins_request_sequence = Arc::new(AtomicU64::new(0));
 
     // Crown live 24 FPS preview timer + single persistent worker thread (zero cross-thread buffer allocs)
@@ -556,7 +561,7 @@ pub fn wire_store(
                                 wras,
                                 &g.skin,
                                 g.is_alex,
-                                g.cape.as_ref(),
+                                g.cape.as_deref(),
                                 g.pose.crown_equipped,
                                 focus_zone,
                             );
@@ -571,7 +576,7 @@ pub fn wire_store(
                     let done_c = done.clone();
                     if slint::invoke_from_event_loop(move || {
                         if let Some(w) = ui_c.upgrade().filter(|w| {
-                            w.window().is_visible() && w.get_active_screen() == "store"
+                            crate::stage::window_active(w) && w.get_active_screen() == "store"
                                 && w.global::<StoreState>().get_active_tab() == "cos"
                         }) {
                             let st = w.global::<StoreState>();
@@ -602,7 +607,7 @@ pub fn wire_store(
                 };
                 if w.get_active_screen() != "store"
                     || w.global::<StoreState>().get_active_tab() != "cos"
-                    || !w.window().is_visible()
+                    || !crate::stage::window_active(&w)
                 {
                     return;
                 }
@@ -636,11 +641,12 @@ pub fn wire_store(
                 let st = w.global::<StoreState>();
                 st.set_active_tab(tab.clone());
                 sync_cos_timer(&w);
+                if tab == "recent" || st.get_recent_count() < 0 {
+                    refresh_recent_ui(&w, &dir_c);
+                }
                 if tab == "skins" && st.get_skins_last_page() == 0 && !st.get_skins_loading() {
                     w.global::<StoreActions>()
                         .invoke_search_skins(st.get_skin_query());
-                } else if tab == "recent" {
-                    refresh_recent_ui(&w, &dir_c);
                 } else if tab == "capes"
                     && w.global::<HudState>().get_active_account_type() == "microsoft"
                 {
@@ -913,7 +919,7 @@ pub fn wire_store(
                         });
                     } else if let Some(b) = resolve_cape_bytes(&cape_alias) {
                         if let Ok(img) = image::load_from_memory(&b) {
-                            st_u.lock().unwrap().cape = Some(img.to_rgba8());
+                            st_u.lock().unwrap().cape = Some(Arc::new(img.into_rgba8()));
                         }
                         mutate_and_save_settings(&dir_u, None, |cfg| {
                             cfg.active_cape_url = Some(cape_alias.clone());

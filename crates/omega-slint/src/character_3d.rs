@@ -2,7 +2,7 @@
 
 use image::{Rgba, RgbaImage};
 use std::collections::HashSet;
-use std::time::{Duration, Instant};
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Vec3 {
@@ -146,6 +146,34 @@ pub(crate) enum FaceFill<'a> {
     Solid([u8; 4]),
 }
 
+// Every corner is attached to one joint. Bending limbs share the middle ring.
+pub(crate) const JOINT_COUNT: usize = 18;
+pub(crate) type Transforms = [Mat4; JOINT_COUNT];
+
+#[derive(Clone, Copy)]
+pub(crate) struct Joint(pub usize);
+
+const BODY: Joint = Joint(0);
+const HEAD: Joint = Joint(1);
+const CAPE: Joint = Joint(2);
+const LEFT_ARM: [Joint; 3] = [Joint(3), Joint(4), Joint(5)];
+const RIGHT_ARM: [Joint; 3] = [Joint(6), Joint(7), Joint(8)];
+const LEFT_LEG: [Joint; 3] = [Joint(9), Joint(10), Joint(11)];
+const RIGHT_LEG: [Joint; 3] = [Joint(12), Joint(13), Joint(14)];
+const STARS: [Joint; 3] = [Joint(15), Joint(16), Joint(17)];
+
+#[derive(Clone, Copy)]
+pub(crate) struct Corner {
+    pub point: Vec3,
+    pub joint: Joint,
+}
+
+impl Joint {
+    fn corner(self, point: Vec3) -> Corner {
+        Corner { point, joint: self }
+    }
+}
+
 /// Reusable software rasterizer buffers avoiding heap allocations per animation tick.
 pub struct SoftRasterizer {
     pub width: u32,
@@ -154,6 +182,7 @@ pub struct SoftRasterizer {
     pub zbuf: Vec<f32>,
     pub fov_tan: f32,
     pub tint: [f32; 3],
+    transforms: Transforms,
 }
 
 impl SoftRasterizer {
@@ -166,6 +195,7 @@ impl SoftRasterizer {
             zbuf: vec![f32::INFINITY; len],
             fov_tan: (fov_deg.to_radians() * 0.5).tan(),
             tint: [1.0, 1.0, 1.0],
+            transforms: [Mat4::identity(); JOINT_COUNT],
         }
     }
 
@@ -196,7 +226,7 @@ impl SoftRasterizer {
     }
 }
 
-pub(crate) fn face_shade(p0: Vec3, p1: Vec3, p3: Vec3, double_sided: bool) -> Option<f32> {
+fn face_shade(p0: Vec3, p1: Vec3, p3: Vec3, double_sided: bool) -> Option<f32> {
     // Winding is (TL, TR, BR, BL). The camera looks toward -Z from the origin.
     let normal = p3.sub(p0).cross(p1.sub(p0)).normalize();
     let facing = normal.dot(p0.scale(-1.0));
@@ -213,15 +243,15 @@ pub(crate) fn face_shade(p0: Vec3, p1: Vec3, p3: Vec3, double_sided: bool) -> Op
 }
 
 impl CharacterGeometry for SoftRasterizer {
-    fn draw_quad_camera(
+    fn draw_quad(
         &mut self,
-        p0: Vec3,
-        p1: Vec3,
-        p2: Vec3,
-        p3: Vec3,
+        corners: [Corner; 4],
         fill: FaceFill<'_>,
         double_sided: bool,
     ) {
+        let [p0, p1, p2, p3] = corners.map(|corner| {
+            self.transforms[corner.joint.0].transform_point(corner.point)
+        });
         let Some(shade) = face_shade(p0, p1, p3, double_sided) else {
             return;
         };
@@ -339,19 +369,16 @@ impl SoftRasterizer {
 }
 
 pub(crate) trait CharacterGeometry {
-    fn draw_quad_camera(
+    fn draw_quad(
         &mut self,
-        p0: Vec3,
-        p1: Vec3,
-        p2: Vec3,
-        p3: Vec3,
+        corners: [Corner; 4],
         fill: FaceFill<'_>,
         double_sided: bool,
     );
 
     fn draw_solid_box(
         &mut self,
-        view_xf: Mat4,
+        joint: Joint,
         cx: f32,
         cy: f32,
         cz: f32,
@@ -364,14 +391,14 @@ pub(crate) trait CharacterGeometry {
         let hy = sy * 0.5;
         let hz = sz * 0.5;
         let verts = [
-            view_xf.transform_point(Vec3::new(cx - hx, cy - hy, cz + hz)), // 0 flb
-            view_xf.transform_point(Vec3::new(cx + hx, cy - hy, cz + hz)), // 1 frb
-            view_xf.transform_point(Vec3::new(cx + hx, cy + hy, cz + hz)), // 2 frt
-            view_xf.transform_point(Vec3::new(cx - hx, cy + hy, cz + hz)), // 3 flt
-            view_xf.transform_point(Vec3::new(cx - hx, cy - hy, cz - hz)), // 4 blb
-            view_xf.transform_point(Vec3::new(cx + hx, cy - hy, cz - hz)), // 5 brb
-            view_xf.transform_point(Vec3::new(cx + hx, cy + hy, cz - hz)), // 6 brt
-            view_xf.transform_point(Vec3::new(cx - hx, cy + hy, cz - hz)), // 7 blt
+            joint.corner(Vec3::new(cx - hx, cy - hy, cz + hz)), // 0 flb
+            joint.corner(Vec3::new(cx + hx, cy - hy, cz + hz)), // 1 frb
+            joint.corner(Vec3::new(cx + hx, cy + hy, cz + hz)), // 2 frt
+            joint.corner(Vec3::new(cx - hx, cy + hy, cz + hz)), // 3 flt
+            joint.corner(Vec3::new(cx - hx, cy - hy, cz - hz)), // 4 blb
+            joint.corner(Vec3::new(cx + hx, cy - hy, cz - hz)), // 5 brb
+            joint.corner(Vec3::new(cx + hx, cy + hy, cz - hz)), // 6 brt
+            joint.corner(Vec3::new(cx - hx, cy + hy, cz - hz)), // 7 blt
         ];
         let fill = FaceFill::Solid(color);
         let faces = [
@@ -383,7 +410,7 @@ pub(crate) trait CharacterGeometry {
             (0, 1, 5, 4), // bottom
         ];
         for (a, b, c, d) in faces {
-            self.draw_quad_camera(verts[a], verts[b], verts[c], verts[d], fill, false);
+            self.draw_quad([verts[a], verts[b], verts[c], verts[d]], fill, false);
         }
     }
 
@@ -392,12 +419,11 @@ pub(crate) trait CharacterGeometry {
     #[allow(clippy::too_many_arguments)]
     fn draw_mc_skinned_limb(
         &mut self,
-        root_xf: Mat4,
+        joints: [Joint; 3],
         img: &RgbaImage,
         sx: f32,
         sy: f32,
         sz: f32,
-        bend: f32,
         u: f32,
         v: f32,
         uw: f32,
@@ -412,25 +438,18 @@ pub(crate) trait CharacterGeometry {
         let joint_y = -uh * 0.5;
         let bot_y = joint_y - pad_y;
 
-        let mid_xf = root_xf
-            .mul(Mat4::translation(0.0, joint_y, 0.0))
-            .mul(Mat4::rot_x(bend * 0.5));
-        let bot_xf = root_xf
-            .mul(Mat4::translation(0.0, joint_y, 0.0))
-            .mul(Mat4::rot_x(bend));
-
-        let ring = |xf: Mat4, y: f32| -> [Vec3; 4] {
+        let ring = |joint: Joint, y: f32| {
             [
-                xf.transform_point(Vec3::new(-hx, y, hz)),  // 0 FL
-                xf.transform_point(Vec3::new(hx, y, hz)),   // 1 FR
-                xf.transform_point(Vec3::new(hx, y, -hz)),  // 2 BR
-                xf.transform_point(Vec3::new(-hx, y, -hz)), // 3 BL
+                joint.corner(Vec3::new(-hx, y, hz)),  // 0 FL
+                joint.corner(Vec3::new(hx, y, hz)),   // 1 FR
+                joint.corner(Vec3::new(hx, y, -hz)),  // 2 BR
+                joint.corner(Vec3::new(-hx, y, -hz)), // 3 BL
             ]
         };
 
-        let top = ring(root_xf, top_y);
-        let mid = ring(mid_xf, 0.0);
-        let bot = ring(bot_xf, bot_y);
+        let top = ring(joints[0], top_y);
+        let mid = ring(joints[1], 0.0);
+        let bot = ring(joints[2], bot_y);
 
         let st = v + ud;
         let smid = st + uh * 0.5;
@@ -445,38 +464,26 @@ pub(crate) trait CharacterGeometry {
         ];
 
         for &(a, b, u0, u1) in &side_specs {
-            self.draw_quad_camera(
-                top[a],
-                top[b],
-                mid[b],
-                mid[a],
+            self.draw_quad(
+                [top[a], top[b], mid[b], mid[a]],
                 FaceFill::Texture { img, u0, v0: st, u1, v1: smid, flip_x: false },
                 double_sided,
             );
-            self.draw_quad_camera(
-                mid[a],
-                mid[b],
-                bot[b],
-                bot[a],
+            self.draw_quad(
+                [mid[a], mid[b], bot[b], bot[a]],
                 FaceFill::Texture { img, u0, v0: smid, u1, v1: sbot, flip_x: false },
                 double_sided,
             );
         }
 
         // Top (+Y) & Bottom (-Y) caps
-        self.draw_quad_camera(
-            top[3],
-            top[2],
-            top[1],
-            top[0],
+        self.draw_quad(
+            [top[3], top[2], top[1], top[0]],
             FaceFill::Texture { img, u0: u + ud, v0: v, u1: u + ud + uw, v1: v + ud, flip_x: false },
             double_sided,
         );
-        self.draw_quad_camera(
-            bot[0],
-            bot[1],
-            bot[2],
-            bot[3],
+        self.draw_quad(
+            [bot[0], bot[1], bot[2], bot[3]],
             FaceFill::Texture {
                 img,
                 u0: u + ud + uw,
@@ -492,7 +499,7 @@ pub(crate) trait CharacterGeometry {
     #[allow(clippy::too_many_arguments)]
     fn draw_mc_box(
         &mut self,
-        view_xf: Mat4,
+        joint: Joint,
         img: &RgbaImage,
         cx: f32,
         cy: f32,
@@ -511,14 +518,14 @@ pub(crate) trait CharacterGeometry {
         let hy = sy * 0.5;
         let hz = sz * 0.5;
         let verts = [
-            view_xf.transform_point(Vec3::new(cx - hx, cy - hy, cz + hz)),
-            view_xf.transform_point(Vec3::new(cx + hx, cy - hy, cz + hz)),
-            view_xf.transform_point(Vec3::new(cx + hx, cy + hy, cz + hz)),
-            view_xf.transform_point(Vec3::new(cx - hx, cy + hy, cz + hz)),
-            view_xf.transform_point(Vec3::new(cx - hx, cy - hy, cz - hz)),
-            view_xf.transform_point(Vec3::new(cx + hx, cy - hy, cz - hz)),
-            view_xf.transform_point(Vec3::new(cx + hx, cy + hy, cz - hz)),
-            view_xf.transform_point(Vec3::new(cx - hx, cy + hy, cz - hz)),
+            joint.corner(Vec3::new(cx - hx, cy - hy, cz + hz)),
+            joint.corner(Vec3::new(cx + hx, cy - hy, cz + hz)),
+            joint.corner(Vec3::new(cx + hx, cy + hy, cz + hz)),
+            joint.corner(Vec3::new(cx - hx, cy + hy, cz + hz)),
+            joint.corner(Vec3::new(cx - hx, cy - hy, cz - hz)),
+            joint.corner(Vec3::new(cx + hx, cy - hy, cz - hz)),
+            joint.corner(Vec3::new(cx + hx, cy + hy, cz - hz)),
+            joint.corner(Vec3::new(cx - hx, cy + hy, cz - hz)),
         ];
 
         let st = v + ud;
@@ -533,11 +540,8 @@ pub(crate) trait CharacterGeometry {
             (0, 1, 5, 4, u + ud + uw, v, u + ud + uw * 2.0, v + ud),             // Bottom (-Y)
         ];
         for (a, b, c, d, u0, v0, u1, v1) in faces {
-            self.draw_quad_camera(
-                verts[a],
-                verts[b],
-                verts[c],
-                verts[d],
+            self.draw_quad(
+                [verts[a], verts[b], verts[c], verts[d]],
                 FaceFill::Texture { img, u0, v0, u1, v1, flip_x: false },
                 double_sided,
             );
@@ -546,29 +550,29 @@ pub(crate) trait CharacterGeometry {
 }
 
 /// Draw the 16-voxel 3D Monarch Crown attached cleanly in Head-pivot local space (neck = y:0, top = y:8).
-fn render_monarch_crown(r: &mut impl CharacterGeometry, head_view: Mat4) {
+fn render_monarch_crown(r: &mut impl CharacterGeometry) {
     const GOLD: [u8; 4] = [245, 184, 27, 255];
     const RUBY: [u8; 4] = [223, 22, 56, 255];
 
     // Sit cleanly outside the 8.8x8.8x8.8 hat outer layer (+/-4.4, top y=8.4) so nothing clips or z-fights
-    r.draw_solid_box(head_view, 0.0, 7.95, 4.65, 9.7, 1.3, 0.4, GOLD);
-    r.draw_solid_box(head_view, 0.0, 7.95, -4.65, 9.7, 1.3, 0.4, GOLD);
-    r.draw_solid_box(head_view, -4.65, 7.95, 0.0, 0.4, 1.3, 8.9, GOLD);
-    r.draw_solid_box(head_view, 4.65, 7.95, 0.0, 0.4, 1.3, 8.9, GOLD);
+    r.draw_solid_box(HEAD, 0.0, 7.95, 4.65, 9.7, 1.3, 0.4, GOLD);
+    r.draw_solid_box(HEAD, 0.0, 7.95, -4.65, 9.7, 1.3, 0.4, GOLD);
+    r.draw_solid_box(HEAD, -4.65, 7.95, 0.0, 0.4, 1.3, 8.9, GOLD);
+    r.draw_solid_box(HEAD, 4.65, 7.95, 0.0, 0.4, 1.3, 8.9, GOLD);
 
     for (cx, cz) in [(-4.65, -4.65), (4.65, -4.65), (-4.65, 4.65), (4.65, 4.65)] {
-        r.draw_solid_box(head_view, cx, 8.95, cz, 0.8, 1.2, 0.8, GOLD);
+        r.draw_solid_box(HEAD, cx, 8.95, cz, 0.8, 1.2, 0.8, GOLD);
     }
 
-    r.draw_solid_box(head_view, 0.0, 9.25, 4.65, 1.6, 1.9, 0.5, GOLD);
-    r.draw_solid_box(head_view, 0.0, 9.15, -4.65, 1.6, 1.7, 0.5, GOLD);
-    r.draw_solid_box(head_view, -4.65, 9.15, 0.0, 0.5, 1.7, 1.6, GOLD);
-    r.draw_solid_box(head_view, 4.65, 9.15, 0.0, 0.5, 1.7, 1.6, GOLD);
+    r.draw_solid_box(HEAD, 0.0, 9.25, 4.65, 1.6, 1.9, 0.5, GOLD);
+    r.draw_solid_box(HEAD, 0.0, 9.15, -4.65, 1.6, 1.7, 0.5, GOLD);
+    r.draw_solid_box(HEAD, -4.65, 9.15, 0.0, 0.5, 1.7, 1.6, GOLD);
+    r.draw_solid_box(HEAD, 4.65, 9.15, 0.0, 0.5, 1.7, 1.6, GOLD);
 
-    r.draw_solid_box(head_view, 0.0, 9.0, 4.75, 0.65, 0.65, 0.65, RUBY);
-    r.draw_solid_box(head_view, 0.0, 9.0, -4.75, 0.65, 0.65, 0.65, RUBY);
-    r.draw_solid_box(head_view, -4.75, 9.0, 0.0, 0.65, 0.65, 0.65, RUBY);
-    r.draw_solid_box(head_view, 4.75, 9.0, 0.0, 0.65, 0.65, 0.65, RUBY);
+    r.draw_solid_box(HEAD, 0.0, 9.0, 4.75, 0.65, 0.65, 0.65, RUBY);
+    r.draw_solid_box(HEAD, 0.0, 9.0, -4.75, 0.65, 0.65, 0.65, RUBY);
+    r.draw_solid_box(HEAD, -4.75, 9.0, 0.0, 0.65, 0.65, 0.65, RUBY);
+    r.draw_solid_box(HEAD, 4.75, 9.0, 0.0, 0.65, 0.65, 0.65, RUBY);
 }
 
 /// Detects 3px slim (Alex) arm layout when a 64x64 skin leaves the 2px Steve-only arm columns transparent.
@@ -623,7 +627,9 @@ pub fn render_player_into(
     pose: &CharacterPose,
 ) {
     r.tint = pose.tint();
-    draw_player(r, view_matrix, skin, is_alex, cape, pose);
+    let slim = is_alex || detect_skin_is_slim(skin);
+    r.transforms = pose.transforms(view_matrix, slim);
+    draw_player(r, skin, slim, cape, pose);
     r.tint = [1.0, 1.0, 1.0];
 }
 
@@ -635,128 +641,140 @@ impl CharacterPose {
             [1.0; 3]
         }
     }
+
+    pub(crate) fn transforms(&self, view: Mat4, slim: bool) -> Transforms {
+        let mut joints = [Mat4::identity(); JOINT_COUNT];
+        let root = view
+            .mul(Mat4::translation(0.0, 16.0, 0.0))
+            .mul(Mat4::rot_y(self.rot_y))
+            .mul(Mat4::rot_z(self.rot_z))
+            .mul(Mat4::translation(0.0, -16.0, 0.0));
+        let body = root
+            .mul(Mat4::translation(0.0, 12.0, 0.0))
+            .mul(Mat4::rot_x(self.body_rot_x));
+        let head = body
+            .mul(Mat4::translation(0.0, 12.0, 0.0))
+            .mul(Mat4::rot_y(self.head_rot_y))
+            .mul(Mat4::rot_x(self.head_rot_x))
+            .mul(Mat4::rot_z(self.head_rot_z));
+        joints[BODY.0] = body;
+        joints[HEAD.0] = head;
+        joints[CAPE.0] = body
+            .mul(Mat4::translation(0.0, 11.8, -2.6))
+            .mul(Mat4::rot_x(self.cape_rot_x.clamp(0.10, 1.35)));
+        if let Some(phase) = self.dizzy_phase {
+            for (i, joint) in STARS.iter().enumerate() {
+                let angle = phase + i as f32 * std::f32::consts::TAU / 3.0;
+                joints[joint.0] = head.mul(Mat4::translation(angle.cos() * 4.0, 9.2, angle.sin() * 4.0));
+            }
+        }
+
+        let arm_x = if slim { 5.5 } else { 6.0 };
+        let shoulder = |x, z_angle, x_angle| {
+            body.mul(Mat4::translation(x, 11.0, 0.0))
+                .mul(Mat4::rot_z(z_angle))
+                .mul(Mat4::rot_x(x_angle))
+                .mul(Mat4::translation(0.0, 1.0, 0.0))
+        };
+        let hip = |x, z_angle, x_angle| {
+            root.mul(Mat4::translation(x, 12.0, 0.0))
+                .mul(Mat4::rot_z(z_angle))
+                .mul(Mat4::rot_x(x_angle))
+        };
+        for ([top, middle, bottom], transform, bend) in [
+            (LEFT_ARM, shoulder(arm_x, self.l_arm_z, self.l_arm_x), -self.l_elbow.abs()),
+            (RIGHT_ARM, shoulder(-arm_x, self.r_arm_z, self.r_arm_x), -self.r_elbow.abs()),
+            (LEFT_LEG, hip(2.0, self.l_leg_z, self.l_leg_x), self.l_knee.abs()),
+            (RIGHT_LEG, hip(-2.0, self.r_leg_z, self.r_leg_x), self.r_knee.abs()),
+        ] {
+            let pivot = transform.mul(Mat4::translation(0.0, -6.0, 0.0));
+            joints[top.0] = transform;
+            joints[middle.0] = pivot.mul(Mat4::rot_x(bend * 0.5));
+            joints[bottom.0] = pivot.mul(Mat4::rot_x(bend));
+        }
+        joints
+    }
 }
 
 fn draw_player(
     r: &mut impl CharacterGeometry,
-    view_matrix: Mat4,
     skin: &RgbaImage,
-    is_alex: bool,
+    slim: bool,
     cape: Option<&RgbaImage>,
     pose: &CharacterPose,
 ) {
     let modern = skin.height() >= 64;
-    let slim = is_alex || detect_skin_is_slim(skin);
     let arm_w = if slim { 3.0 } else { 4.0 };
-    let arm_cx = 4.0 + arm_w * 0.5;
-
-    // Root origin sits at character feet (y=0..32 upward). Hip is y=12, Neck/Shoulder is y=24.
-    let root_xf = view_matrix
-        .mul(Mat4::translation(0.0, 16.0, 0.0))
-        .mul(Mat4::rot_y(pose.rot_y))
-        .mul(Mat4::rot_z(pose.rot_z))
-        .mul(Mat4::translation(0.0, -16.0, 0.0));
-
-    let body_xf = root_xf
-        .mul(Mat4::translation(0.0, 12.0, 0.0))
-        .mul(Mat4::rot_x(pose.body_rot_x));
 
     // Torso (0..12 above hip)
-    r.draw_mc_box(body_xf, skin, 0.0, 6.0, 0.0, 8.0, 12.0, 4.0, 16.0, 16.0, 8.0, 12.0, 4.0, false);
+    r.draw_mc_box(BODY, skin, 0.0, 6.0, 0.0, 8.0, 12.0, 4.0, 16.0, 16.0, 8.0, 12.0, 4.0, false);
     if modern {
-        r.draw_mc_box(body_xf, skin, 0.0, 6.0, 0.0, 8.5, 12.5, 4.5, 16.0, 32.0, 8.0, 12.0, 4.0, true);
+        r.draw_mc_box(BODY, skin, 0.0, 6.0, 0.0, 8.5, 12.5, 4.5, 16.0, 32.0, 8.0, 12.0, 4.0, true);
     }
 
     // Head (neck at y=12 above hip)
-    let head_xf = body_xf
-        .mul(Mat4::translation(0.0, 12.0, 0.0))
-        .mul(Mat4::rot_y(pose.head_rot_y))
-        .mul(Mat4::rot_x(pose.head_rot_x))
-        .mul(Mat4::rot_z(pose.head_rot_z));
-    r.draw_mc_box(head_xf, skin, 0.0, 4.0, 0.0, 8.0, 8.0, 8.0, 0.0, 0.0, 8.0, 8.0, 8.0, false);
-    r.draw_mc_box(head_xf, skin, 0.0, 4.0, 0.0, 8.8, 8.8, 8.8, 32.0, 0.0, 8.0, 8.0, 8.0, true);
+    r.draw_mc_box(HEAD, skin, 0.0, 4.0, 0.0, 8.0, 8.0, 8.0, 0.0, 0.0, 8.0, 8.0, 8.0, false);
+    r.draw_mc_box(HEAD, skin, 0.0, 4.0, 0.0, 8.8, 8.8, 8.8, 32.0, 0.0, 8.0, 8.0, 8.0, true);
 
     if pose.crown_equipped {
-        render_monarch_crown(r, head_xf);
+        render_monarch_crown(r);
     }
 
-    if let Some(phase) = pose.dizzy_phase {
+    if pose.dizzy_phase.is_some() {
         const STAR_YELLOW: [u8; 4] = [255, 234, 49, 255];
-        for i in 0..3 {
-            let a = phase + (i as f32) * std::f32::consts::TAU / 3.0;
-            r.draw_solid_box(head_xf, a.cos() * 4.0, 9.2, a.sin() * 4.0, 0.78, 0.78, 0.78, STAR_YELLOW);
+        for joint in STARS {
+            r.draw_solid_box(joint, 0.0, 0.0, 0.0, 0.78, 0.78, 0.78, STAR_YELLOW);
         }
     }
 
     // Articulated Left Arm (viewer right, shoulder at +arm_cx, +12 above hip)
     let l_arm_u = if modern { 32.0 } else { 40.0 };
     let l_arm_v = if modern { 48.0 } else { 16.0 };
-    let l_arm_root = body_xf
-        .mul(Mat4::translation(arm_cx, 11.0, 0.0))
-        .mul(Mat4::rot_z(pose.l_arm_z))
-        .mul(Mat4::rot_x(pose.l_arm_x))
-        .mul(Mat4::translation(0.0, 1.0, 0.0));
     r.draw_mc_skinned_limb(
-        l_arm_root, skin, arm_w, 12.0, 4.0, -pose.l_elbow.abs(), l_arm_u, l_arm_v, arm_w, 12.0, 4.0, false,
+        LEFT_ARM, skin, arm_w, 12.0, 4.0, l_arm_u, l_arm_v, arm_w, 12.0, 4.0, false,
     );
     if modern {
         r.draw_mc_skinned_limb(
-            l_arm_root, skin, arm_w + 0.5, 12.4, 4.5, -pose.l_elbow.abs(), 48.0, 48.0, arm_w, 12.0, 4.0, true,
+            LEFT_ARM, skin, arm_w + 0.5, 12.4, 4.5, 48.0, 48.0, arm_w, 12.0, 4.0, true,
         );
     }
 
     // Articulated Right Arm
-    let r_arm_root = body_xf
-        .mul(Mat4::translation(-arm_cx, 11.0, 0.0))
-        .mul(Mat4::rot_z(pose.r_arm_z))
-        .mul(Mat4::rot_x(pose.r_arm_x))
-        .mul(Mat4::translation(0.0, 1.0, 0.0));
     r.draw_mc_skinned_limb(
-        r_arm_root, skin, arm_w, 12.0, 4.0, -pose.r_elbow.abs(), 40.0, 16.0, arm_w, 12.0, 4.0, false,
+        RIGHT_ARM, skin, arm_w, 12.0, 4.0, 40.0, 16.0, arm_w, 12.0, 4.0, false,
     );
     if modern {
         r.draw_mc_skinned_limb(
-            r_arm_root, skin, arm_w + 0.5, 12.4, 4.5, -pose.r_elbow.abs(), 40.0, 32.0, arm_w, 12.0, 4.0, true,
+            RIGHT_ARM, skin, arm_w + 0.5, 12.4, 4.5, 40.0, 32.0, arm_w, 12.0, 4.0, true,
         );
     }
 
     // Articulated Left Leg (hip pivot at y=12 from ground)
     let l_leg_u = if modern { 16.0 } else { 0.0 };
     let l_leg_v = if modern { 48.0 } else { 16.0 };
-    let l_leg_root = root_xf
-        .mul(Mat4::translation(2.0, 12.0, 0.0))
-        .mul(Mat4::rot_z(pose.l_leg_z))
-        .mul(Mat4::rot_x(pose.l_leg_x));
     r.draw_mc_skinned_limb(
-        l_leg_root, skin, 4.0, 12.0, 4.0, pose.l_knee.abs(), l_leg_u, l_leg_v, 4.0, 12.0, 4.0, false,
+        LEFT_LEG, skin, 4.0, 12.0, 4.0, l_leg_u, l_leg_v, 4.0, 12.0, 4.0, false,
     );
     if modern {
         r.draw_mc_skinned_limb(
-            l_leg_root, skin, 4.4, 12.4, 4.4, pose.l_knee.abs(), 0.0, 48.0, 4.0, 12.0, 4.0, true,
+            LEFT_LEG, skin, 4.4, 12.4, 4.4, 0.0, 48.0, 4.0, 12.0, 4.0, true,
         );
     }
 
     // Articulated Right Leg
-    let r_leg_root = root_xf
-        .mul(Mat4::translation(-2.0, 12.0, 0.0))
-        .mul(Mat4::rot_z(pose.r_leg_z))
-        .mul(Mat4::rot_x(pose.r_leg_x));
     r.draw_mc_skinned_limb(
-        r_leg_root, skin, 4.0, 12.0, 4.0, pose.r_knee.abs(), 0.0, 16.0, 4.0, 12.0, 4.0, false,
+        RIGHT_LEG, skin, 4.0, 12.0, 4.0, 0.0, 16.0, 4.0, 12.0, 4.0, false,
     );
     if modern {
         r.draw_mc_skinned_limb(
-            r_leg_root, skin, 4.4, 12.4, 4.4, pose.r_knee.abs(), 0.0, 32.0, 4.0, 12.0, 4.0, true,
+            RIGHT_LEG, skin, 4.4, 12.4, 4.4, 0.0, 32.0, 4.0, 12.0, 4.0, true,
         );
     }
 
     // Optional Cape (10x16x1 attached at back shoulders)
     if let Some(cape_img) = cape {
-        let cape_xf = body_xf
-            .mul(Mat4::translation(0.0, 11.8, -2.6))
-            .mul(Mat4::rot_x(pose.cape_rot_x.clamp(0.10, 1.35)));
         r.draw_mc_box(
-            cape_xf, cape_img, 0.0, -8.0, -0.5, 10.0, 16.0, 1.0, 0.0, 0.0, 10.0, 16.0, 1.0, true,
+            CAPE, cape_img, 0.0, -8.0, -0.5, 10.0, 16.0, 1.0, 0.0, 0.0, 10.0, 16.0, 1.0, true,
         );
     }
 }
@@ -806,9 +824,9 @@ fn wrap_angle_diff(target: f32, current: f32) -> f32 {
 }
 
 pub struct StageCharacter {
-    pub skin: RgbaImage,
+    pub skin: Arc<RgbaImage>,
     pub is_alex: bool,
-    pub cape: Option<RgbaImage>,
+    pub cape: Option<Arc<RgbaImage>>,
     pub pose: CharacterPose,
     pub ras: SoftRasterizer,
 
@@ -858,7 +876,6 @@ pub struct StageCharacter {
 
     pub cursor_world_x: Option<f32>,
     pub cursor_world_y: Option<f32>,
-    pub last_pointer_time: Instant,
     pub surface_y: f32,
     rng_seed: u64,
     accum: f32,
@@ -872,9 +889,9 @@ impl StageCharacter {
 
     pub fn new(skin: RgbaImage, is_alex: bool, cape: Option<RgbaImage>, crown_equipped: bool) -> Self {
         let mut s = Self {
-            skin,
+            skin: Arc::new(skin),
             is_alex,
-            cape,
+            cape: cape.map(Arc::new),
             pose: CharacterPose {
                 crown_equipped,
                 l_elbow: 0.14,
@@ -884,7 +901,7 @@ impl StageCharacter {
                 cape_rot_x: 0.18,
                 ..Default::default()
             },
-            ras: SoftRasterizer::new(Self::SPRITE_W, Self::SPRITE_H, Self::SPRITE_FOV),
+            ras: SoftRasterizer::new(0, 0, Self::SPRITE_FOV),
             cur_x: 0.0,
             cur_y: -16.0,
             target_x: 0.0,
@@ -924,7 +941,6 @@ impl StageCharacter {
             rising_timer: 0.0,
             cursor_world_x: None,
             cursor_world_y: None,
-            last_pointer_time: Instant::now(),
             surface_y: -26.0,
             rng_seed: 0x9E37_79B9_7F4A_7C15,
             accum: 0.0,
@@ -987,12 +1003,13 @@ impl StageCharacter {
         let d_max_x = (dock_left_px + dock_w - win_w * 0.5) / ppu;
         let d_top_y = (win_h * 0.5 - dock_top_px) / ppu;
 
-        self.platforms = vec![WorldPlatform {
+        self.platforms.clear();
+        self.platforms.push(WorldPlatform {
             min_x: d_min_x - 1.0,
             max_x: d_max_x + 1.0,
             top_y: d_top_y,
             is_ground_reaching: true,
-        }];
+        });
 
         if !self.is_dragging && self.state != RoamState::Rising {
             self.surface_y = self.find_surface_under(self.cur_x, self.cur_y);
@@ -1513,18 +1530,6 @@ impl StageCharacter {
         }
     }
 
-    pub fn target_fps(&self) -> u64 {
-        if self.is_dragging || matches!(self.state, RoamState::Dragged | RoamState::Falling) {
-            40
-        } else if !matches!(self.state, RoamState::Idle | RoamState::Unconscious) {
-            24
-        } else if self.last_pointer_time.elapsed() < Duration::from_millis(900) {
-            24
-        } else {
-            12
-        }
-    }
-
     /// Renders tight sprite buffer anchored to character feet.
     pub fn render_sprite(&mut self) -> &[u8] {
         self.ras.resize_clear(Self::SPRITE_W, Self::SPRITE_H);
@@ -1533,24 +1538,23 @@ impl StageCharacter {
             Self::sprite_view(),
             &self.skin,
             self.is_alex,
-            self.cape.as_ref(),
+            self.cape.as_deref(),
             &self.pose,
         );
         &self.ras.color
     }
 
-    pub(crate) fn draw_sprite(&self, geometry: &mut impl CharacterGeometry) {
+    pub(crate) fn draw_sprite(&self, geometry: &mut impl CharacterGeometry, slim: bool) {
         draw_player(
             geometry,
-            Self::sprite_view(),
             &self.skin,
-            self.is_alex,
-            self.cape.as_ref(),
+            slim,
+            self.cape.as_deref(),
             &self.pose,
         );
     }
 
-    fn sprite_view() -> Mat4 {
+    pub(crate) fn sprite_view() -> Mat4 {
         // Leave room above the head for the crown and raised arms.
         Mat4::translation(0.0, -17.0, -63.0)
     }
@@ -1598,8 +1602,9 @@ pub fn render_cape_3d_preview(
     let view_xf = Mat4::translation(0.0, 0.0, -33.0)
         .mul(Mat4::rot_x(0.12 + rot_x_offset))
         .mul(Mat4::rot_y(base_y + rot_y_offset));
+    ras.transforms[CAPE.0] = view_xf;
     ras.draw_mc_box(
-        view_xf, cape, 0.0, 0.0, 0.0, 10.0, 16.0, 1.0, 0.0, 0.0, 10.0, 16.0, 1.0, true,
+        CAPE, cape, 0.0, 0.0, 0.0, 10.0, 16.0, 1.0, 0.0, 0.0, 10.0, 16.0, 1.0, true,
     );
     RgbaImage::from_raw(w, h, ras.color).unwrap_or_else(|| RgbaImage::new(w, h))
 }
@@ -1616,7 +1621,8 @@ pub fn render_crown_3d_preview_into<'a>(
     let view_xf = Mat4::translation(0.0, -7.8 + bob_y, -24.0)
         .mul(Mat4::rot_x(0.38 + pitch_offset))
         .mul(Mat4::rot_y(time_secs * 0.9 + yaw_offset));
-    render_monarch_crown(ras, view_xf);
+    ras.transforms[HEAD.0] = view_xf;
+    render_monarch_crown(ras);
     &ras.color
 }
 

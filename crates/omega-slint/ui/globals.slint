@@ -435,7 +435,7 @@ export global HudState {
     in-out property <length> stage-shadow-x: 525px;
     in-out property <length> stage-shadow-y: 620px;
     in-out property <length> stage-shadow-w: 92px;
-    in-out property <float> stage-shadow-opacity: 0.52;
+    in-out property <float> stage-shadow-opacity: 0;
     in-out property <bool> stage-cursor-hover: false;
     in-out property <bool> stage-cursor-grabbing: false;
 
@@ -447,6 +447,7 @@ export global HudState {
 
 export global HudActions {
     callback toggle-launcher-fullscreen();
+    callback sync-renderers();
     callback navigate(string);
     callback toggle-play();
     callback play-instance(string);

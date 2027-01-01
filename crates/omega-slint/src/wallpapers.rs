@@ -1,14 +1,17 @@
-use crate::state::{find_backgrounds_dir, prepare_wallpaper_image, rgb_to_slint_image};
+use crate::state::{find_backgrounds_dir, prepare_wallpaper_image};
 use crate::{HudState, MainWindow};
 use image::{DynamicImage, ImageFormat, ImageReader, Limits, RgbImage};
 use omega_core::customization::{LauncherSettings, MINECRAFT_BACKGROUNDS};
-use slint::ComponentHandle;
+use slint::{ComponentHandle, Rgb8Pixel, SharedPixelBuffer};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 static WALLPAPER_REQUEST: AtomicU64 = AtomicU64::new(0);
 static PREVIEW_WRITE: AtomicU64 = AtomicU64::new(0);
+const DEFAULT_BG_MOUNTAINS: &[u8] =
+    include_bytes!("../assets/backgrounds/landscape_shader_mountains.png");
 
 pub struct Wallpaper {
     pub id: String,
@@ -224,9 +227,83 @@ pub fn next_request() -> u64 {
     WALLPAPER_REQUEST.fetch_add(1, Ordering::Relaxed) + 1
 }
 
+type WallpaperPixels = SharedPixelBuffer<Rgb8Pixel>;
+
+// Keep one display-ready RGB file per bundled wallpaper. Custom imports are already resized.
+fn display_cache_path(source: &Path) -> Option<PathBuf> {
+    let name = source.file_name()?.to_str()?;
+    if !MINECRAFT_BACKGROUNDS
+        .iter()
+        .any(|item| item.filename == name)
+    {
+        return None;
+    }
+    Some(
+        omega_core::util::app_cache_dir()
+            .join("wallpapers-v1")
+            .join(name)
+            .with_extension("rgb"),
+    )
+}
+
+fn read_display_cache(cache: &Path, source: &Path) -> Option<WallpaperPixels> {
+    let mut file = std::fs::File::open(cache).ok()?;
+    let metadata = file.metadata().ok()?;
+    if metadata.modified().ok()? < source.metadata().ok()?.modified().ok()? {
+        return None;
+    }
+    let mut header = [0; 8];
+    file.read_exact(&mut header).ok()?;
+    let width = u32::from_le_bytes(header[..4].try_into().ok()?);
+    let height = u32::from_le_bytes(header[4..].try_into().ok()?);
+    if !(1..=960).contains(&width)
+        || !(1..=540).contains(&height)
+        || metadata.len() != 8 + u64::from(width * height * 3)
+    {
+        return None;
+    }
+    let mut pixels = WallpaperPixels::new(width, height);
+    file.read_exact(pixels.make_mut_bytes()).ok()?;
+    Some(pixels)
+}
+
+fn write_display_cache(cache: &Path, image: &RgbImage) -> std::io::Result<()> {
+    let directory = cache.parent().expect("wallpaper cache directory");
+    std::fs::create_dir_all(directory)?;
+    let mut file = tempfile::NamedTempFile::new_in(directory)?;
+    file.write_all(&image.width().to_le_bytes())?;
+    file.write_all(&image.height().to_le_bytes())?;
+    file.write_all(image.as_raw())?;
+    file.persist(cache)?;
+    Ok(())
+}
+
+fn display_pixels(path: Option<&Path>) -> Option<WallpaperPixels> {
+    let cache = path.and_then(display_cache_path);
+    if let (Some(cache), Some(source)) = (&cache, path) {
+        if let Some(pixels) = read_display_cache(cache, source) {
+            return Some(pixels);
+        }
+    }
+    let image = if let Some(source) = path.and_then(|path| decode(path).ok()) {
+        let image = prepare_wallpaper_image(source);
+        if let Some(cache) = cache {
+            let _ = write_display_cache(&cache, &image);
+        }
+        image
+    } else {
+        prepare_wallpaper_image(image::load_from_memory(DEFAULT_BG_MOUNTAINS).ok()?)
+    };
+    Some(WallpaperPixels::clone_from_slice(
+        image.as_raw(),
+        image.width(),
+        image.height(),
+    ))
+}
+
 pub async fn load(ui_weak: slint::Weak<MainWindow>, request: u64, path: Option<PathBuf>) {
-    if let Ok(Some(image)) =
-        tokio::task::spawn_blocking(move || prepare_wallpaper_image(path.as_deref())).await
+    if let Ok(Some(pixels)) =
+        tokio::task::spawn_blocking(move || display_pixels(path.as_deref())).await
     {
         let _ = slint::invoke_from_event_loop(move || {
             if WALLPAPER_REQUEST.load(Ordering::Relaxed) != request {
@@ -237,10 +314,43 @@ pub async fn load(ui_weak: slint::Weak<MainWindow>, request: u64, path: Option<P
                     return;
                 }
                 ui.global::<HudState>()
-                    .set_bg_image(rgb_to_slint_image(&image));
-                drop(image);
+                    .set_bg_image(slint::Image::from_rgb8(pixels));
                 crate::memory::trim_later();
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wallpaper_cache_rejects_stale_and_malformed_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source.png");
+        let cache = dir.path().join("source.rgb");
+        let original = std::fs::File::create(&source).unwrap();
+        let image = RgbImage::from_pixel(3, 2, image::Rgb([3, 12, 41]));
+        write_display_cache(&cache, &image).unwrap();
+        let pixels = read_display_cache(&cache, &source).unwrap();
+        assert_eq!((pixels.width(), pixels.height()), (3, 2));
+        assert_eq!(pixels.as_bytes(), image.as_raw());
+
+        std::fs::write(&cache, [0xff; 8]).unwrap();
+        assert!(read_display_cache(&cache, &source).is_none());
+        write_display_cache(&cache, &image).unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&cache)
+            .unwrap()
+            .set_len(9)
+            .unwrap();
+        assert!(read_display_cache(&cache, &source).is_none());
+        write_display_cache(&cache, &image).unwrap();
+        original
+            .set_modified(SystemTime::now() + std::time::Duration::from_secs(10))
+            .unwrap();
+        assert!(read_display_cache(&cache, &source).is_none());
     }
 }

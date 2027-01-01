@@ -70,6 +70,7 @@ export component MainWindow inherits Window {
     default-font-family: Theme.font-ui;
 
     in-out property <string> active-screen: "home";
+    changed minimized => { HudActions.sync-renderers(); }
     in-out property <bool> is-game-running: false;
     forward-focus: key-scope;
     property <bool> any-modal-open: InstancesState.create-modal-open || InstancesState.transfer-review
@@ -190,25 +191,14 @@ export component MainWindow inherits Window {
             }
         }
 
-        // Soft layered contact shadow directly beneath character feet on floor / PlayDock
+        // Set alpha on the fill so moving the shadow needs no off-screen layer.
         if HudState.stage-shadow-opacity > 0.02 : Rectangle {
             x: HudState.stage-shadow-x;
             y: HudState.stage-shadow-y;
             width: HudState.stage-shadow-w;
             height: Math.max(10px, HudState.stage-shadow-w * 0.22);
             border-radius: self.height / 2;
-            background: #000000;
-            opacity: HudState.stage-shadow-opacity * 0.45;
-
-            Rectangle {
-                x: parent.width * 0.18;
-                y: parent.height * 0.18;
-                width: parent.width * 0.64;
-                height: parent.height * 0.64;
-                border-radius: self.height / 2;
-                background: #000000;
-                opacity: 0.72;
-            }
+            background: #000000.with-alpha(HudState.stage-shadow-opacity * 0.45);
         }
 
         // Tight-bounding-box 3D Minecraft character sprite positioned dynamically by RoamingCharacter
@@ -262,6 +252,7 @@ export component MainWindow inherits Window {
             background: transparent;
 
             dock_card := PlayDock {
+                cache-rendering-hint: true;
                 width: HudState.bottombar-alignment == "space-between"
                     ? Math.min(760px, parent.width - 16px)
                     : Math.min(560px, parent.width - 16px);
@@ -275,6 +266,7 @@ export component MainWindow inherits Window {
 
     // Center Floating HUD Capsule (Layer 2: HUD) — smoothly hidden while modal overlays are open
     top_bar := TopBar {
+        cache-rendering-hint: root.active-screen == "home";
         x: (root.width - self.width) / 2;
         y: 14px;
         visible: !root.any-modal-open;

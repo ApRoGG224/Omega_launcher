@@ -1,6 +1,6 @@
 // State synchronization, skin face extraction, background decoding/blurring, and HUD/Theme binding.
 
-use image::{imageops::FilterType, DynamicImage, GenericImageView, RgbImage, RgbaImage};
+use image::{imageops::FilterType, DynamicImage, RgbImage, RgbaImage};
 use omega_core::customization::{
     bake_themed_panel_rgba, compute_panel_theme, load_settings, parse_hex_rgb, save_settings,
     LauncherSettings, ZoneCustomizationConfig,
@@ -10,52 +10,33 @@ use omega_core::i18n::{strings, tr, Lang};
 use slint::{Color, Image as SlintImage, ModelRc, Rgb8Pixel, Rgba8Pixel, SharedPixelBuffer, VecModel};
 use std::path::PathBuf;
 
-use crate::character_3d::{RoamState, StageCharacter};
+use crate::character_3d::StageCharacter;
 use crate::{
     AccountEntry, DockShortcutEntry, HudActions, HudState, I18n, MainWindow, ModalState, Theme,
     ThemeGradient,
 };
 use slint::{ComponentHandle, Model, Timer, TimerMode};
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 static TOAST_GEN: AtomicU64 = AtomicU64::new(0);
 static IS_HOME_SCREEN: AtomicBool = AtomicBool::new(true);
 
 thread_local! {
     static TOAST_TIMER: RefCell<Option<Timer>> = const { RefCell::new(None) };
-    static RELEASE_STAGE: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
-    static STAGE_TIMER: RefCell<Option<Timer>> = const { RefCell::new(None) };
 }
 
 pub fn sync_renderers(ui: &MainWindow) {
-    let home = ui.get_active_screen() == "home" && ui.window().is_visible();
-    IS_HOME_SCREEN.store(home, Ordering::Relaxed);
-    STAGE_TIMER.with(|cell| {
-        if let Some(timer) = cell.borrow().as_ref() {
-            if home {
-                timer.restart();
-            } else if timer.running() {
-                timer.stop();
-                ui.global::<HudState>().set_stage_char_image(SlintImage::default());
-                RELEASE_STAGE.with(|release| {
-                    if let Some(send) = release.borrow().as_ref() {
-                        send();
-                    }
-                });
-            }
-        }
-    });
+    let active_home = crate::stage::sync(ui);
+    IS_HOME_SCREEN.store(active_home, Ordering::Relaxed);
     crate::bridge_store::sync_cos_timer(ui);
 }
 
 const DEFAULT_SKIN_APROGG: &[u8] = include_bytes!("../assets/skins/aprogg.png");
 const DEFAULT_SKIN_STEVE: &[u8] = include_bytes!("../assets/skins/steve.png");
 const DEFAULT_SKIN_ALEX: &[u8] = include_bytes!("../assets/skins/alex.png");
-const DEFAULT_BG_MOUNTAINS: &[u8] =
-    include_bytes!("../assets/backgrounds/landscape_shader_mountains.png");
 const MENU_PATTERN_TRANSPARENT: &[u8] =
     include_bytes!("../../../public/textures/menu_pattern_transparent.png");
 
@@ -128,7 +109,7 @@ pub fn sync_stage_skin(
 ) {
     if let Ok(image) = image::load_from_memory(&active_skin_bytes(data_dir, settings)) {
         let mut stage = stage.lock().unwrap();
-        stage.skin = image.to_rgba8();
+        stage.skin = Arc::new(image.into_rgba8());
         stage.is_alex = settings.active_skin_model == "slim";
     }
 }
@@ -229,20 +210,15 @@ pub fn rgb_to_slint_image(rgb: &RgbImage) -> SlintImage {
     SlintImage::from_rgb8(pixels)
 }
 
-/// Loads and prepares the capped-resolution wallpaper off the UI thread.
-pub fn prepare_wallpaper_image(path: Option<&std::path::Path>) -> Option<RgbImage> {
-    let dyn_img = path
-        .and_then(|path| crate::wallpapers::decode(path).ok())
-        .or_else(|| image::load_from_memory(DEFAULT_BG_MOUNTAINS).ok())?;
-
+/// Prepares the capped-resolution wallpaper off the UI thread.
+pub fn prepare_wallpaper_image(dyn_img: DynamicImage) -> RgbImage {
     // Cap sharp wallpaper to 960x540 and pre-bake edge-framing gradients off the UI thread
     // so Slint's CPU Software Renderer does zero per-frame gradient shading.
-    let (w, h) = dyn_img.dimensions();
-    let mut sharp = if w > 960 || h > 540 {
-        dyn_img.resize(960, 540, FilterType::Triangle).to_rgba8()
+    let mut sharp = if dyn_img.width() > 960 || dyn_img.height() > 540 {
+        dyn_img.resize(960, 540, FilterType::Triangle)
     } else {
-        dyn_img.to_rgba8()
-    };
+        dyn_img
+    }.into_rgba8();
 
     let (sw, sh) = sharp.dimensions();
     let top_h = (sh as f32 * 0.37).max(1.0);
@@ -280,7 +256,7 @@ pub fn prepare_wallpaper_image(path: Option<&std::path::Path>) -> Option<RgbImag
             *channel = ((u16::from(*channel) * alpha + base * (255 - alpha) + 127) / 255) as u8;
         }
     }
-    Some(DynamicImage::ImageRgba8(sharp).into_rgb8())
+    DynamicImage::ImageRgba8(sharp).into_rgb8()
 }
 
 #[inline]
@@ -1237,7 +1213,7 @@ pub fn wire_hud(ui: &MainWindow, data_dir: PathBuf, stage: Arc<StdMutex<StageCha
                                                 return;
                                             }
                                             if let Ok(img) = image::load_from_memory(&fresh) {
-                                                st_u.lock().unwrap().skin = img.to_rgba8();
+                                                st_u.lock().unwrap().skin = Arc::new(img.into_rgba8());
                                             }
                                             sync_hud_accounts_and_shortcuts(
                                                 &win,
@@ -1466,339 +1442,6 @@ pub fn resolve_cape_bytes(cape_id: &str) -> Option<Vec<u8>> {
         return std::fs::read(cached).ok();
     }
     None
-}
-
-pub fn wire_stage_3d(
-    ui: &MainWindow,
-    data_dir: PathBuf,
-    stage: Arc<StdMutex<StageCharacter>>,
-) {
-    let press_origin: Arc<StdMutex<Option<(f32, f32, Instant)>>> = Arc::new(StdMutex::new(None));
-    let align_cache: Arc<StdMutex<String>> = Arc::new(StdMutex::new("center".to_string()));
-    let current_fps = Arc::new(AtomicU32::new(24));
-    {
-        let s = load_or_init_settings(&data_dir);
-        let align = match s.bottombar_alignment {
-            omega_core::customization::BottomBarAlignment::Left => "left",
-            omega_core::customization::BottomBarAlignment::Right => "right",
-            omega_core::customization::BottomBarAlignment::SpaceBetween => "space-between",
-            omega_core::customization::BottomBarAlignment::Center => "center",
-        };
-        *align_cache.lock().unwrap() = align.to_string();
-    }
-
-    let actions = ui.global::<HudActions>();
-
-    {
-        let ui_w = ui.as_weak();
-        let st = stage.clone();
-        let al = align_cache.clone();
-        let fps_move = current_fps.clone();
-        actions.on_stage_pointer_move(move |px, py, ww, wh| {
-            let align_str = al.lock().unwrap().clone();
-            let mut guard = st.lock().unwrap();
-            guard.last_pointer_time = Instant::now();
-            guard.update_window_bounds(ww, wh, &align_str);
-            let (wx, wy) = guard.screen_to_world(px, py, ww, wh);
-            guard.cursor_world_x = Some(wx);
-            guard.cursor_world_y = Some(wy);
-            let is_dragging_now = guard.is_dragging;
-            let hovering = if is_dragging_now {
-                guard.update_drag(wx, wy);
-                false
-            } else if py < wh * 0.25 {
-                false
-            } else {
-                guard.is_pointer_over(wx, wy)
-            };
-            drop(guard);
-
-            let desired_fps = if is_dragging_now { 40 } else { 24 };
-            if fps_move.load(Ordering::Relaxed) < desired_fps {
-                fps_move.store(desired_fps, Ordering::Relaxed);
-                let ms = 1000 / u64::from(desired_fps);
-                STAGE_TIMER.with(|tc| {
-                    if let Some(t) = tc.borrow().as_ref() {
-                        t.set_interval(Duration::from_millis(ms));
-                    }
-                });
-            }
-
-            if let Some(w) = ui_w.upgrade() {
-                let hud = w.global::<HudState>();
-                if hud.get_stage_cursor_hover() != hovering {
-                    hud.set_stage_cursor_hover(hovering);
-                }
-            }
-        });
-    }
-
-    {
-        let ui_w = ui.as_weak();
-        let st = stage.clone();
-        let po = press_origin.clone();
-        let al = align_cache.clone();
-        let fps_down = current_fps.clone();
-        actions.on_stage_pointer_down(move |px, py, ww, wh| {
-            if py < wh * 0.25 {
-                return;
-            }
-            let align_str = al.lock().unwrap().clone();
-            let mut guard = st.lock().unwrap();
-            guard.last_pointer_time = Instant::now();
-            guard.update_window_bounds(ww, wh, &align_str);
-            let (wx, wy) = guard.screen_to_world(px, py, ww, wh);
-            if !matches!(guard.state, RoamState::Unconscious | RoamState::WakingUp)
-                && guard.is_pointer_over(wx, wy)
-            {
-                *po.lock().unwrap() = Some((px, py, Instant::now()));
-                guard.start_drag(wx, wy);
-                drop(guard);
-                fps_down.store(40, Ordering::Relaxed);
-                STAGE_TIMER.with(|tc| {
-                    if let Some(t) = tc.borrow().as_ref() {
-                        t.set_interval(Duration::from_millis(25));
-                    }
-                });
-                if let Some(w) = ui_w.upgrade() {
-                    let hud = w.global::<HudState>();
-                    hud.set_stage_cursor_grabbing(true);
-                    hud.set_stage_cursor_hover(false);
-                }
-            }
-        });
-    }
-
-    {
-        let ui_w = ui.as_weak();
-        let st = stage.clone();
-        let po = press_origin.clone();
-        actions.on_stage_pointer_up(move |px, py, ww, wh| {
-            let press = po.lock().unwrap().take();
-            let mut guard = st.lock().unwrap();
-            if guard.is_dragging {
-                if let Some((sx, sy, t0)) = press {
-                    let dist = (px - sx).hypot(py - sy);
-                    if dist < 8.0 && t0.elapsed() < Duration::from_millis(350) {
-                        let (wx, _) = guard.screen_to_world(px, py, ww, wh);
-                        guard.punch(wx);
-                    } else {
-                        guard.end_drag();
-                    }
-                } else {
-                    guard.end_drag();
-                }
-            }
-            drop(guard);
-            if let Some(w) = ui_w.upgrade() {
-                w.global::<HudState>().set_stage_cursor_grabbing(false);
-            }
-        });
-    }
-
-    // Render frame 0 immediately so the 3D character stands cleanly on startup
-    {
-        let align = align_cache.lock().unwrap().clone();
-        let mut g = stage.lock().unwrap();
-        g.update_window_bounds(960.0, 590.0, &align);
-        let (feet_sx, feet_sy) = g.world_to_screen(g.cur_x, g.cur_y, 960.0, 590.0);
-        let (_sh_sx, sh_sy) = g.world_to_screen(g.cur_x, g.surface_y, 960.0, 590.0);
-        let height_above = (g.cur_y - g.surface_y).max(0.0);
-        let shadow_scale = (1.0 - height_above * 0.02).max(0.35);
-        let shadow_op = (0.55 - height_above * 0.018).max(0.0);
-        let shadow_w = 92.0 * shadow_scale;
-        let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
-            g.render_sprite(),
-            StageCharacter::SPRITE_W,
-            StageCharacter::SPRITE_H,
-        );
-        let hud = ui.global::<HudState>();
-        hud.set_stage_char_image(SlintImage::from_rgba8(buf));
-        hud.set_stage_char_w(StageCharacter::SPRITE_W as f32);
-        hud.set_stage_char_h(StageCharacter::SPRITE_H as f32);
-        hud.set_stage_char_x(feet_sx - (StageCharacter::SPRITE_W as f32) * 0.5);
-        hud.set_stage_char_y(
-            feet_sy - (StageCharacter::SPRITE_H as f32 - StageCharacter::FEET_OFFSET_FROM_BOTTOM_PX),
-        );
-        hud.set_stage_shadow_x(feet_sx - shadow_w * 0.5);
-        hud.set_stage_shadow_y(sh_sy - 7.0);
-        hud.set_stage_shadow_w(shadow_w);
-        hud.set_stage_shadow_opacity(shadow_op);
-    }
-
-    let gpu = crate::stage_gpu::StageGpu::attach(ui);
-
-    // Keep frame generation on a single persistent thread for both renderers.
-    struct StageTick {
-        dt: f32,
-        win_w: f32,
-        win_h: f32,
-        align_code: u8,
-    }
-
-    enum StageFrame {
-        Gpu(slint::wgpu_30::wgpu::Texture),
-        Software(SharedPixelBuffer<Rgba8Pixel>),
-    }
-
-    let ui_loop = ui.as_weak();
-    let in_flight = Arc::new(AtomicBool::new(false));
-    let last_tick = Arc::new(StdMutex::new(Instant::now()));
-    let (tick_tx, tick_rx) = std::sync::mpsc::channel::<Option<StageTick>>();
-    let cleanup = tick_tx.clone();
-    RELEASE_STAGE.with(|slot| *slot.borrow_mut() = Some(Box::new(move || {
-        let _ = cleanup.send(None);
-    })));
-    let _ = &data_dir;
-
-    {
-        let stage_w = stage.clone();
-        let ui_push = ui_loop.clone();
-        let flight_done = in_flight.clone();
-        let fps_ref = current_fps.clone();
-        let _ = std::thread::Builder::new()
-            .name("omega-stage3d".to_string())
-            .spawn(move || {
-                while let Ok(tick) = tick_rx.recv() {
-                    let Some(tick) = tick else {
-                        let mut g = stage_w.lock().unwrap();
-                        g.ras.color = Vec::new();
-                        g.ras.zbuf = Vec::new();
-                        drop(g);
-                        crate::memory::trim_process_heap();
-                        continue;
-                    };
-                    let align = match tick.align_code {
-                        1 => "left",
-                        2 => "right",
-                        3 => "space-between",
-                        _ => "center",
-                    };
-                    let mut g = stage_w.lock().unwrap();
-                    g.update_window_bounds(tick.win_w, tick.win_h, align);
-                    g.update(tick.dt);
-
-                    let (feet_sx, feet_sy) =
-                        g.world_to_screen(g.cur_x, g.cur_y, tick.win_w, tick.win_h);
-                    let (_sh_sx, sh_sy) =
-                        g.world_to_screen(g.cur_x, g.surface_y, tick.win_w, tick.win_h);
-                    let height_above = (g.cur_y - g.surface_y).max(0.0);
-                    let shadow_scale = (1.0 - height_above * 0.02).max(0.35);
-                    let shadow_op = (0.55 - height_above * 0.018).max(0.0);
-                    let shadow_w = 92.0 * shadow_scale;
-                    let target_fps = g.target_fps();
-                    let frame = match gpu.render(&g) {
-                        Some(texture) => StageFrame::Gpu(texture),
-                        None => StageFrame::Software(SharedPixelBuffer::clone_from_slice(
-                            g.render_sprite(), StageCharacter::SPRITE_W, StageCharacter::SPRITE_H,
-                        )),
-                    };
-                    drop(g);
-
-                    let cx = feet_sx - (StageCharacter::SPRITE_W as f32) * 0.5;
-                    let cy = feet_sy
-                        - (StageCharacter::SPRITE_H as f32
-                            - StageCharacter::FEET_OFFSET_FROM_BOTTOM_PX);
-                    let sx = feet_sx - shadow_w * 0.5;
-                    let sy = sh_sy - 7.0;
-
-                    let ui_c = ui_push.clone();
-                    let done_ui = flight_done.clone();
-                    let fps_ui = fps_ref.clone();
-                    let gpu_ui = gpu.clone();
-                    if slint::invoke_from_event_loop(move || {
-                        if let Some(w) = ui_c.upgrade().filter(|w| {
-                            w.get_active_screen() == "home" && w.window().is_visible()
-                        }) {
-                            let hud = w.global::<HudState>();
-                            match frame {
-                                StageFrame::Gpu(texture) => gpu_ui.present_texture(&w, texture),
-                                StageFrame::Software(pixels) => {
-                                    hud.set_stage_char_image(SlintImage::from_rgba8(pixels));
-                                }
-                            }
-                            hud.set_stage_char_x(cx);
-                            hud.set_stage_char_y(cy);
-                            hud.set_stage_shadow_x(sx);
-                            hud.set_stage_shadow_y(sy);
-                            hud.set_stage_shadow_w(shadow_w);
-                            hud.set_stage_shadow_opacity(shadow_op);
-
-                            let target_fps = target_fps as u32;
-                            if fps_ui.swap(target_fps, Ordering::Relaxed) != target_fps {
-                                let ms = 1000 / u64::from(target_fps);
-                                STAGE_TIMER.with(|tc| {
-                                    if let Some(t) = tc.borrow().as_ref() {
-                                        t.set_interval(Duration::from_millis(ms));
-                                    }
-                                });
-                            }
-                        }
-                        done_ui.store(false, Ordering::Release);
-                    })
-                    .is_err()
-                    {
-                        flight_done.store(false, Ordering::Release);
-                        break;
-                    }
-                }
-            });
-    }
-
-    STAGE_TIMER.with(|cell| {
-        let timer = Timer::default();
-        timer.start(TimerMode::Repeated, Duration::from_millis(41), move || {
-            let Some(w) = ui_loop.upgrade() else {
-                return;
-            };
-            if w.get_active_screen() != "home" || !w.window().is_visible() {
-                *last_tick.lock().unwrap() = Instant::now();
-                return;
-            }
-            if in_flight.swap(true, Ordering::AcqRel) {
-                return;
-            }
-
-            let sz = w.window().size();
-            let sf = w.window().scale_factor().max(0.5);
-            let win_w = (sz.width as f32 / sf).max(640.0);
-            let win_h = (sz.height as f32 / sf).max(440.0);
-            let align_prop = w.global::<HudState>().get_bottombar_alignment();
-            let align_code = match align_prop.as_str() {
-                "left" => 1,
-                "right" => 2,
-                "space-between" => 3,
-                _ => 0,
-            };
-            {
-                let mut g = align_cache.lock().unwrap();
-                if g.as_str() != align_prop.as_str() {
-                    *g = align_prop.to_string();
-                }
-            }
-
-            let now = Instant::now();
-            let dt = {
-                let mut lt = last_tick.lock().unwrap();
-                let d = now.duration_since(*lt).as_secs_f32().min(0.1);
-                *lt = now;
-                d
-            };
-
-            if tick_tx
-                .send(Some(StageTick {
-                    dt,
-                    win_w,
-                    win_h,
-                    align_code,
-                }))
-                .is_err()
-            {
-                in_flight.store(false, Ordering::Release);
-            }
-        });
-        *cell.borrow_mut() = Some(timer);
-    });
 }
 
 pub fn sync_launch_state(ui: &MainWindow, state: &str, running: bool) {

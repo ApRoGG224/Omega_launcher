@@ -149,11 +149,15 @@ pub fn get_dir_size(path: &Path) -> u64 {
 
 pub async fn clear_launcher_cache(cache_dir: &Path) -> Result<u64, String> {
     let mut freed: u64 = 0;
-    let icons_dir = cache_dir.join("icons");
-    if icons_dir.exists() {
-        freed += get_dir_size(&icons_dir);
-        let _ = std::fs::remove_dir_all(&icons_dir);
-        let _ = std::fs::create_dir_all(&icons_dir);
+    for name in ["icons", "wallpapers-v1"] {
+        let directory = cache_dir.join(name);
+        if directory.exists() {
+            let size = get_dir_size(&directory);
+            if std::fs::remove_dir_all(&directory).is_ok() {
+                freed += size;
+                let _ = std::fs::create_dir_all(&directory);
+            }
+        }
     }
     let versions_file = cache_dir.join("versions.json");
     if versions_file.exists() {
