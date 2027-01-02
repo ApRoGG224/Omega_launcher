@@ -1,5 +1,5 @@
 // Modrinth & CurseForge Unified Catalog Screen with uniform cards, pre-blurred ambient backdrops, & Cart.
-import { ScrollView } from "std-widgets.slint";
+import { ListView, ScrollView } from "std-widgets.slint";
 import { Theme, I18n, HudState, HudActions } from "../globals.slint";
 import { ObsidianButton, InstanceIconBadge } from "../components.slint";
 import { LoaderBadge } from "../loaders.slint";
@@ -136,8 +136,9 @@ component CatalogInstancePicker inherits Rectangle {
     property <bool> available: CatalogState.targets.length > 0;
     property <int> highlighted: -1;
     property <length> row-height: 48px;
-    background: trigger.has-focus ? Theme.surface-active
-        : hit.has-hover && available ? Theme.surface-btn-hover : Theme.panel-bg;
+    background: Theme.menu-surface;
+    border-width: 1px;
+    border-color: trigger.has-focus ? Theme.accent-focus : hit.has-hover && available ? #ffffff42 : Theme.menu-border;
     border-radius: Theme.button-radius;
     accessible-role: button;
     accessible-label: I18n.cart-target + " " + HudState.active-instance-name;
@@ -218,7 +219,9 @@ component CatalogInstancePicker inherits Rectangle {
         forward-focus: menu-keys;
 
         Rectangle {
-            background: #101520;
+            background: Theme.menu-surface;
+            border-width: 1px;
+            border-color: Theme.menu-border;
             border-radius: 12px;
         }
 
@@ -249,7 +252,7 @@ component CatalogInstancePicker inherits Rectangle {
                             0, CatalogState.targets.length - 1);
                     }
                     let top = root.highlighted * root.row-height;
-                    list.content-y = clamp(list.content-y, max(0px, top + root.row-height - list.height), top);
+                    list.content-y = clamp(list.content-y, -top, min(0px, list.visible-height - top - root.row-height));
                     return accept;
                 }
                 return reject;
@@ -388,6 +391,7 @@ export component ModrinthScreenView inherits Rectangle {
 
         // Filter & Search Row (Custom Obsidian Dropdowns)
         filter-row := HorizontalLayout {
+            cache-rendering-hint: true;
             spacing: 10px;
 
             Rectangle {
@@ -396,7 +400,7 @@ export component ModrinthScreenView inherits Rectangle {
                 border-radius: 10px;
                 background: Theme.surface-btn;
                 border-width: 1px;
-                border-color: qin.has-focus ? Theme.accent-focus : transparent;
+                border-color: qin.has-focus ? Theme.accent-focus : Theme.menu-border;
 
                 qin := TextInput {
                     x: 12px;
@@ -538,14 +542,15 @@ export component ModrinthScreenView inherits Rectangle {
                 }
             }
 
-            if !CatalogState.loading && CatalogState.rows.length > 0 : ScrollView {
+            if !CatalogState.loading && CatalogState.rows.length > 0 : ListView {
                 horizontal-scrollbar-policy: always-off;
-                VerticalLayout {
-                    spacing: root.height < 410px ? 8px : 12px;
-                    padding-bottom: 4px;
 
-                    // Keep the last card half-width on odd pages.
-                    for row[row-idx] in CatalogState.rows : HorizontalLayout {
+                // Instantiate only the visible rows, including on 100-project pages.
+                for row[row-idx] in CatalogState.rows : Rectangle {
+                    height: root.card-height + (root.height < 410px ? 8px : 12px);
+                    HorizontalLayout {
+                        height: root.card-height;
+                        y: 0px;
                         spacing: 12px;
 
                         for card[col-idx] in row.cards : Rectangle {
@@ -731,6 +736,7 @@ export component ModrinthScreenView inherits Rectangle {
         }
 
         Rectangle {
+            cache-rendering-hint: true;
             height: 36px;
             ObsidianButton {
                 x: 0px;

@@ -28,6 +28,24 @@ export component FramePanel inherits Rectangle {
         QuadraticTo { control-x: root.w - 16; control-y: root.edge; x: root.w; y: root.edge; }
         Close {}
     }
+    // Baked customizer grain texture clipped smoothly inside border radius
+    if Theme.topbar-custom-enabled : Rectangle {
+        x: 1px;
+        y: 1px;
+        width: parent.width - 2px;
+        height: parent.height - 2px;
+        border-radius: 16px;
+        background: Theme.topbar-bg-brush;
+        clip: true;
+
+        Image {
+            width: 100%;
+            height: 100%;
+            source: Theme.topbar-baked-pattern;
+            image-fit: fill;
+        }
+    }
+
     TouchArea {}
     @children
 }

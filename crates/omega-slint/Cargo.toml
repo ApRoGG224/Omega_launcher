@@ -19,6 +19,9 @@ sha2 = "0.10"
 tempfile = "3"
 keyring = { version = "3.6.3", features = ["apple-native", "windows-native", "async-secret-service", "crypto-rust", "async-io"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+slint = { version = "~1.19.0", features = ["renderer-skia"] }
+
 [target.'cfg(windows)'.dependencies]
 uds_windows = "1.2.1"
 

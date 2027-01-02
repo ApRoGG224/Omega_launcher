@@ -75,6 +75,8 @@ pub async fn select_backend() -> (bool, Option<StageGpu>) {
     if std::env::var_os("SLINT_BACKEND").is_some() {
         return (false, None);
     }
+    // Skia batches the Metal draws for clipped cards into fewer command buffers.
+    let renderer = if cfg!(target_os = "macos") { "skia-wgpu" } else { "femtovg-wgpu" };
     for &backends in preferred_backends() {
         #[cfg(target_os = "macos")]
         let shared = shared_metal_device().await;
@@ -92,7 +94,7 @@ pub async fn select_backend() -> (bool, Option<StageGpu>) {
         };
         match slint::BackendSelector::new()
             .backend_name("winit".into())
-            .renderer_name("femtovg-wgpu".into())
+            .renderer_name(renderer.into())
             .require_wgpu_30(config)
             .select()
         {

@@ -183,37 +183,78 @@ fn sync_settings_ui(ui: &MainWindow, s: &LauncherSettings) {
     );
 }
 
-fn refresh_stats_and_javas(ui: &MainWindow, data_dir: &std::path::Path) {
+fn refresh_memory(ui: &MainWindow) {
     let mem = omega_core::cache::get_system_memory_info();
-    let cache_sz = omega_core::cache::get_launcher_cache_size(&omega_core::util::app_cache_dir());
-    let db_sz = omega_core::db::get_db_size(data_dir);
-    let javas = omega_core::java::list_system_javas();
-
     let st = ui.global::<SettingsState>();
     st.set_total_ram_mb(mem.total_ram_mb as i32);
     st.set_free_ram_mb(mem.available_ram_mb as i32);
     st.set_launcher_rss_mb(mem.launcher_rss_mb as f32);
+    st.set_launcher_footprint_mib(mem.launcher_footprint_mib.unwrap_or_default() as i32);
+}
+
+fn refresh_storage(ui: &MainWindow, data_dir: &std::path::Path) {
+    refresh_memory(ui);
+    let cache_sz = omega_core::cache::get_launcher_cache_size(&omega_core::util::app_cache_dir());
+    let db_sz = omega_core::db::get_db_size(data_dir);
+    let st = ui.global::<SettingsState>();
     st.set_cache_size_text(format_bytes_human(cache_sz).into());
     st.set_db_size_text(format_bytes_human(db_sz).into());
+}
 
-    let jrows: Vec<JavaEntry> = javas
-        .into_iter()
-        .map(|(path, major)| {
-            let vendor = if path.contains("temurin") || path.contains("adoptium") {
-                "Adoptium"
-            } else if path.contains("openjdk") {
-                "OpenJDK"
-            } else {
-                "System"
-            };
-            JavaEntry {
-                path: path.into(),
-                version: format!("Java {major}").into(),
-                vendor: vendor.into(),
+fn scan_javas(ui: &MainWindow, notify: Option<Lang>) {
+    let st = ui.global::<SettingsState>();
+    if st.get_scanning_java() {
+        return;
+    }
+    st.set_scanning_java(true);
+    let weak = ui.as_weak();
+    // Probing Java starts child processes. Never do this on the UI thread.
+    tokio::task::spawn_blocking(move || {
+        let javas = omega_core::java::list_system_javas();
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let st = ui.global::<SettingsState>();
+            st.set_scanning_java(false);
+            st.set_java_scanned(true);
+            let jrows: Vec<JavaEntry> = javas
+                .into_iter()
+                .map(|(path, major)| {
+                    let vendor = if path.contains("temurin") || path.contains("adoptium") {
+                        "Adoptium"
+                    } else if path.contains("openjdk") {
+                        "OpenJDK"
+                    } else {
+                        "System"
+                    };
+                    JavaEntry {
+                        path: path.into(),
+                        version: format!("Java {major}").into(),
+                        vendor: vendor.into(),
+                    }
+                })
+                .collect();
+            st.set_system_javas(ModelRc::new(VecModel::from(jrows)));
+            if let Some(lang) = notify {
+                show_toast(
+                    &ui,
+                    tr(lang, "Список Java оновлено", "Список Java обновлён", "Java installations updated"),
+                    false,
+                );
             }
-        })
-        .collect();
-    st.set_system_javas(ModelRc::new(VecModel::from(jrows)));
+        });
+    });
+}
+
+fn refresh_active_tab(ui: &MainWindow, data_dir: &std::path::Path) {
+    let st = ui.global::<SettingsState>();
+    if st.get_active_tab() == "optimization" {
+        refresh_storage(ui, data_dir);
+    } else {
+        refresh_memory(ui);
+        if st.get_active_tab() == "memory" && !st.get_java_scanned() {
+            scan_javas(ui, None);
+        }
+    }
 }
 
 static PREVIEW_REQUEST: AtomicU64 = AtomicU64::new(0);
@@ -389,7 +430,7 @@ pub fn wire_settings(ui: &MainWindow, data_dir: PathBuf) {
     crate::accent::wire(ui, data_dir.clone());
     let s = load_or_init_settings(&data_dir);
     sync_settings_ui(ui, &s);
-    refresh_stats_and_javas(ui, &data_dir);
+    refresh_memory(ui);
     ui.global::<SettingsState>()
         .set_zen_wheel_image(build_zen_wheel_image());
 
@@ -402,9 +443,7 @@ pub fn wire_settings(ui: &MainWindow, data_dir: PathBuf) {
             if let Some(w) = ui_w.upgrade() {
                 w.global::<SettingsState>().set_active_tab(tab.clone());
                 refresh_background_previews(&w, dir_c.clone());
-                if tab == "optimization" || tab == "memory" {
-                    refresh_stats_and_javas(&w, &dir_c);
-                }
+                refresh_active_tab(&w, &dir_c);
             }
         });
     }
@@ -494,13 +533,7 @@ pub fn wire_settings(ui: &MainWindow, data_dir: PathBuf) {
         let dir_c = data_dir.clone();
         acts.on_scan_javas(move || {
             if let Some(w) = ui_w.upgrade() {
-                refresh_stats_and_javas(&w, &dir_c);
-                let lang = active_lang(&dir_c);
-                show_toast(
-                    &w,
-                    tr(lang, "Список Java оновлено", "Список Java обновлён", "Java installations updated"),
-                    false,
-                );
+                scan_javas(&w, Some(active_lang(&dir_c)));
             }
         });
     }
@@ -994,9 +1027,15 @@ pub fn wire_settings(ui: &MainWindow, data_dir: PathBuf) {
     {
         let ui_w = ui.as_weak();
         let dir_c = data_dir.clone();
+        let stats = ui.as_weak();
+        acts.on_sample_memory(move || {
+            if let Some(w) = stats.upgrade() {
+                refresh_memory(&w);
+            }
+        });
         acts.on_refresh_stats(move || {
             if let Some(w) = ui_w.upgrade() {
-                refresh_stats_and_javas(&w, &dir_c);
+                refresh_active_tab(&w, &dir_c);
             }
         });
     }
@@ -1012,7 +1051,7 @@ pub fn wire_settings(ui: &MainWindow, data_dir: PathBuf) {
                     .unwrap_or(0);
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(w) = ui_inner.upgrade() {
-                        refresh_stats_and_javas(&w, &dir_u);
+                        refresh_storage(&w, &dir_u);
                         let sz = format_bytes_human(freed);
                         let msg = match active_lang(&dir_u) {
                             Lang::Uk => format!("Кеш очищено ({sz})"),
@@ -1035,7 +1074,7 @@ pub fn wire_settings(ui: &MainWindow, data_dir: PathBuf) {
                 let freed = omega_core::cache::clear_game_logs(&dir_u, None).await.unwrap_or(0);
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(w) = ui_inner.upgrade() {
-                        refresh_stats_and_javas(&w, &dir_u);
+                        refresh_storage(&w, &dir_u);
                         let sz = format_bytes_human(freed);
                         let msg = match active_lang(&dir_u) {
                             Lang::Uk => format!("Логи очищено ({sz})"),
@@ -1063,7 +1102,7 @@ pub fn wire_settings(ui: &MainWindow, data_dir: PathBuf) {
                 .unwrap_or(0);
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(w) = ui_inner.upgrade() {
-                        refresh_stats_and_javas(&w, &dir_u);
+                        refresh_storage(&w, &dir_u);
                         let sz = format_bytes_human(freed);
                         let msg = match active_lang(&dir_u) {
                             Lang::Uk => format!("Temp очищено ({sz})"),
@@ -1084,7 +1123,7 @@ pub fn wire_settings(ui: &MainWindow, data_dir: PathBuf) {
                 if let Ok(conn) = omega_core::db::init_db(&dir_c) {
                     let _ = omega_core::db::optimize_db(&conn);
                 }
-                refresh_stats_and_javas(&w, &dir_c);
+                refresh_storage(&w, &dir_c);
                 let lang = active_lang(&dir_c);
                 show_toast(
                     &w,
@@ -1126,7 +1165,7 @@ pub fn wire_settings(ui: &MainWindow, data_dir: PathBuf) {
 
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(w) = ui_inner.upgrade() {
-                        refresh_stats_and_javas(&w, &dir_u);
+                        refresh_storage(&w, &dir_u);
                         let sz = format_bytes_human(total_freed);
                         let msg = match active_lang(&dir_u) {
                             Lang::Uk => format!("Оптимізацію завершено! Звільнено {sz}"),

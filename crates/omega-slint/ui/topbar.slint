@@ -219,7 +219,7 @@ export component TopBarSlot inherits HorizontalLayout {
         height: 36px;
         width: prof-row.preferred-width;
         border-radius: 9px;
-        background: HudState.account-dropdown-open ? Theme.settings-selected-bg
+        background: HudState.account-dropdown-open ? Theme.menu-surface
                   : (prof-touch.has-hover ? Theme.hover-bg : transparent);
         animate background { duration: 120ms; }
 
@@ -453,24 +453,6 @@ export component TopBar inherits FramePanel {
     height: 52px;
     width: layout-row.preferred-width;
 
-    // Baked customizer grain texture clipped smoothly inside border radius
-    if Theme.topbar-custom-enabled : Rectangle {
-        x: 1px;
-        y: 1px;
-        width: parent.width - 2px;
-        height: parent.height - 2px;
-        border-radius: 16px;
-        background: Theme.topbar-bg-brush;
-        clip: true;
-
-        Image {
-            width: 100%;
-            height: 100%;
-            source: Theme.topbar-baked-pattern;
-            image-fit: fill;
-        }
-    }
-
     layout-row := HorizontalLayout {
         padding-left: 8px;
         padding-right: 8px;
@@ -490,9 +472,9 @@ export component TopBarAccountDropdown inherits Rectangle {
     width: 266px;
     height: acc-col.preferred-height;
     border-radius: 10px;
-    background: Theme.topbar-custom-enabled ? Theme.topbar-bg-brush : #0e1118;
+    background: Theme.menu-surface;
     border-width: 1px;
-    border-color: Theme.topbar-custom-enabled ? Theme.topbar-border : #ffffff1a;
+    border-color: Theme.menu-border;
 
     // Intercept clicks inside the popover so backdrop does not dismiss unintentionally
     TouchArea {}

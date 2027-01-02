@@ -1,6 +1,7 @@
 // Overlay Modals: CreateInstance (with 923+ Versions), ImportArchive, InstanceEditor, CartQueue, OmegaLogin, DeviceCode.
 import { Loaders } from "../loaders.slint";
-import { ComboBox, ScrollView } from "std-widgets.slint";
+import { CatalogPicker } from "catalog-picker.slint";
+import { ScrollView } from "std-widgets.slint";
 import { Theme, I18n, HudState } from "../globals.slint";
 import { ObsidianButton, ObsidianIconButton, ModalShell, InstanceIconBadge, PixelSpinner } from "../components.slint";
 import { InstancesState, InstancesActions } from "instances.slint";
@@ -296,11 +297,14 @@ export component CreateInstanceModal inherits ModalShell {
                     font-size: 12px;
                     vertical-alignment: center;
                 }
-                ComboBox {
+                CatalogPicker {
                     width: 180px;
-                    model: InstancesState.folder-labels;
-                    current-index: InstancesState.create-folder-index;
-                    selected(_) => { InstancesActions.select-create-folder(self.current-index); }
+                    height: 32px;
+                    kind: "folder";
+                    description: I18n.instance-folder;
+                    choices: InstancesState.folder-labels;
+                    selected-index: InstancesState.create-folder-index;
+                    chosen(i) => { InstancesActions.select-create-folder(i); }
                 }
                 if root.transferring : Text {
                     text: I18n.localize("Перевірка хешів", "Проверка хешей", "Hash lookup") + " · Modrinth, CurseForge";
@@ -1128,11 +1132,14 @@ export component InstanceEditorModal inherits ModalShell {
                     font-size: 12px;
                     vertical-alignment: center;
                 }
-                ComboBox {
+                CatalogPicker {
                     width: 180px;
-                    model: InstancesState.folder-labels;
-                    current-index: InstancesState.editor-folder-index;
-                    selected => { InstancesActions.set-editor-folder(self.current-index); }
+                    height: 32px;
+                    kind: "folder";
+                    description: I18n.instance-folder;
+                    choices: InstancesState.folder-labels;
+                    selected-index: InstancesState.editor-folder-index;
+                    chosen(i) => { InstancesActions.set-editor-folder(i); }
                 }
             }
 

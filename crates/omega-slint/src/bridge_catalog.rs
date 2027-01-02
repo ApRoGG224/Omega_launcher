@@ -32,15 +32,22 @@ struct CatalogIconJob {
 }
 
 fn decode_catalog_icon(path: &Path) -> Option<CatalogIcon> {
-    let bytes = std::fs::read(path).ok()?;
-    let image = image::load_from_memory(&bytes).ok()?;
+    // Stream from disk, bounding transient allocations even for oversized project logos.
+    let mut reader = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(4096);
+    limits.max_image_height = Some(4096);
+    limits.max_alloc = Some(32 * 1024 * 1024);
+    reader.limits(limits);
+    let image = reader.decode().ok()?;
     let thumbnail = if image.width() > 48 || image.height() > 48 {
-        image.resize(48, 48, FilterType::Triangle).to_rgba8()
+        image.resize(48, 48, FilterType::Triangle)
     } else {
-        image.to_rgba8()
+        image
     };
-    let backdrop = omega_core::cache::build_ambient_card_backdrop_from_image(&image, 120, 71);
-    Some((thumbnail, backdrop))
+    // The blur starts at 24px. Reuse the thumbnail instead of resampling the source twice.
+    let backdrop = omega_core::cache::build_ambient_card_backdrop_from_image(&thumbnail, 60, 36);
+    Some((thumbnail.into_rgba8(), backdrop))
 }
 
 fn catalog_icon_accent(icon: &slint::Image) -> Option<slint::Color> {
@@ -395,14 +402,22 @@ fn spawn_catalog_search(w: &MainWindow, feed: Arc<CatalogFeed>, page: i32) {
                             let Some((thumb, backdrop)) = icon else {
                                 continue;
                             };
-                            update_catalog_card(&st, &id, |card| {
-                                card.icon_image = rgba_to_slint_image(&thumb);
-                                card.ambient_backdrop = backdrop
-                                    .as_ref()
-                                    .map(rgba_to_slint_image)
-                                    .unwrap_or_default();
-                                card.has_icon = true;
-                            });
+                            // The response index is absolute, while the view contains a single page.
+                            let Some((cards, slot)) = catalog_card_slot(&st, (index - offset) as i32)
+                            else {
+                                continue;
+                            };
+                            let Some(mut card) = cards.row_data(slot) else { continue };
+                            if card.id != id {
+                                continue;
+                            }
+                            card.icon_image = rgba_to_slint_image(&thumb);
+                            card.ambient_backdrop = backdrop
+                                .as_ref()
+                                .map(rgba_to_slint_image)
+                                .unwrap_or_default();
+                            card.has_icon = true;
+                            cards.set_row_data(slot, card);
                         }
                     });
                     tokio::time::sleep(std::time::Duration::from_millis(24)).await;
@@ -990,6 +1005,21 @@ pub fn wire_catalog(ui: &MainWindow, data_dir: PathBuf) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catalog_decoding_keeps_only_small_previews_and_bounds_input_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("icon.png");
+        RgbaImage::new(192, 128).save(&path).unwrap();
+        let (icon, backdrop) = decode_catalog_icon(&path).unwrap();
+        assert_eq!(icon.dimensions(), (48, 32));
+        assert_eq!(backdrop.unwrap().dimensions(), (60, 36));
+
+        RgbaImage::new(4097, 1).save(&path).unwrap();
+        assert!(decode_catalog_icon(&path).is_none());
+        std::fs::write(&path, b"not an image").unwrap();
+        assert!(decode_catalog_icon(&path).is_none());
+    }
 
     #[test]
     fn catalog_badges_only_mark_pending_items_for_the_selected_instance() {

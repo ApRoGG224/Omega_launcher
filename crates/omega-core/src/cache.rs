@@ -25,6 +25,8 @@ pub struct SystemMemoryInfo {
     pub available_ram_mb: u64,
     pub used_ram_mb: u64,
     pub launcher_rss_mb: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub launcher_footprint_mib: Option<u64>,
 }
 
 #[derive(Serialize, Default, Clone, Debug)]
@@ -406,7 +408,9 @@ fn read_macos_memory(info: &mut SystemMemoryInfo) {
     };
     if status == 0 {
         // SAFETY: proc_pid_rusage filled the usage record successfully.
-        info.launcher_rss_mb = unsafe { usage.assume_init() }.ri_resident_size / MIB;
+        let usage = unsafe { usage.assume_init() };
+        info.launcher_rss_mb = usage.ri_resident_size / MIB;
+        info.launcher_footprint_mib = Some(usage.ri_phys_footprint / MIB);
     }
 }
 
@@ -416,6 +420,7 @@ fn reports_system_memory_and_current_resident_size_on_macos() {
     let info = get_system_memory_info();
     assert!(info.total_ram_mb > 0);
     assert!(info.launcher_rss_mb > 0);
+    assert!(info.launcher_footprint_mib.is_some_and(|size| size > 0));
     assert_eq!(info.available_ram_mb + info.used_ram_mb, info.total_ram_mb);
 }
 

@@ -3,12 +3,12 @@ use crate::state::{
 };
 use crate::{MainWindow, SettingsActions, SettingsState};
 use omega_core::customization::{
-    load_settings, parse_hex_rgb, save_settings, theme_file, LauncherSettings,
+    load_settings, save_settings, theme_file, LauncherSettings,
     MenusCustomizationState,
 };
 use omega_core::db::{init_db, kv_get, kv_set};
 use omega_core::i18n::tr;
-use slint::{Color, ComponentHandle, ModelRc, VecModel};
+use slint::ComponentHandle;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -35,21 +35,6 @@ fn commit_palette(
     save_settings(&tx, &settings)?;
     tx.commit().map_err(|e| e.to_string())?;
     Ok(settings)
-}
-
-fn display_preview(ui: &MainWindow, name: &str, theme: &MenusCustomizationState) {
-    let st = ui.global::<SettingsState>();
-    let swatches = [
-        (&theme.topbar, "#0e121a"),
-        (&theme.background, "#06080d"),
-        (&theme.catalog, "#0d1117"),
-    ]
-    .map(|(zone, fallback)| {
-        let (r, g, b) = parse_hex_rgb(if zone.enabled { &zone.color } else { fallback });
-        Color::from_rgb_u8(r, g, b)
-    });
-    st.set_theme_preview_colors(ModelRc::new(VecModel::from(swatches.to_vec())));
-    st.set_theme_preview_name(name.into());
 }
 
 fn persist_palette(ui: &MainWindow, data: PathBuf, draft: Option<MenusCustomizationState>) {
@@ -103,16 +88,6 @@ pub fn wire(ui: &MainWindow, data_dir: PathBuf) {
                         ui.global::<SettingsState>().set_theme_can_restore(true);
                     }
                 });
-            }
-        });
-    }
-    {
-        let ui = ui.as_weak();
-        let draft = draft.clone();
-        acts.on_preview_theme(move |name| {
-            if let (Some(ui), Some(theme)) = (ui.upgrade(), theme_file::preset(&name)) {
-                display_preview(&ui, &name, &theme);
-                *draft.lock().unwrap() = Some(theme);
             }
         });
     }
@@ -181,7 +156,7 @@ pub fn wire(ui: &MainWindow, data_dir: PathBuf) {
                     ui.global::<SettingsState>().set_theme_busy(false);
                     match result {
                         Ok(Ok(theme)) => {
-                            display_preview(&ui, &name, &theme);
+                            ui.global::<SettingsState>().set_theme_preview_name(name.into());
                             *draft.lock().unwrap() = Some(theme);
                         }
                         _ => show_toast(

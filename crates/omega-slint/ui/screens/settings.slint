@@ -28,7 +28,6 @@ export global SettingsState {
     in-out property <string> active-tab: "memory"; // "memory"|"launch"|"appearance"|"language"|"optimization"
     in-out property <string> appearance-subtab: "themes"; // "background"|"topbar"|"bottombar"|"themes"
     in-out property <string> theme-preview-name;
-    in-out property <[color]> theme-preview-colors: [];
     in-out property <bool> theme-busy;
     in-out property <bool> theme-can-restore;
 
@@ -64,7 +63,10 @@ export global SettingsState {
     in-out property <[LayoutItemRow]> bottombar-items: [];
 
     // Optimization & RSS Stats
-    in-out property <float> launcher-rss-mb: 28.0;
+    in-out property <float> launcher-rss-mb;
+    in-out property <int> launcher-footprint-mib;
+    in-out property <bool> scanning-java;
+    in-out property <bool> java-scanned;
     in-out property <string> cache-size-text: "0 MB";
     in-out property <string> db-size-text: "0 KB";
 
@@ -108,7 +110,6 @@ export global SettingsActions {
     callback remove-background(string);
     callback refresh-backgrounds();
     callback toggle-bg-autoplay();
-    callback preview-theme(string);
     callback import-theme();
     callback export-theme();
     callback apply-theme();
@@ -136,6 +137,7 @@ export global SettingsActions {
     callback reset-customizer-zone();
 
     callback refresh-stats();
+    callback sample-memory();
     callback clear-cache();
     callback clear-logs();
     callback clear-temp();
@@ -179,22 +181,32 @@ component SettingsOptionRow inherits Rectangle {
     }
 }
 
-component AppearanceTabs inherits HorizontalLayout {
-    spacing: 8px;
-
-    for tab in [
-        { id: "themes", label: I18n.localize("Кольори", "Цвета", "Colors") },
-        { id: "background", label: I18n.subtab-backgrounds },
-        { id: "topbar", label: I18n.subtab-topbar },
-        { id: "bottombar", label: I18n.subtab-bottombar },
-    ] : SettingsChoice {
-        horizontal-stretch: 1;
-        text: tab.label;
-        active: SettingsState.appearance-subtab == tab.id;
-        clicked => {
-            if (SettingsState.appearance-subtab != tab.id) {
-                SettingsState.appearance-subtab = tab.id;
-                SettingsActions.refresh-backgrounds();
+component AppearanceTabs inherits Rectangle {
+    height: 46px;
+    border-radius: 13px;
+    background: Theme.control-bg;
+    border-width: 1px;
+    border-color: Theme.menu-border;
+    HorizontalLayout {
+        padding: 5px;
+        spacing: 4px;
+        for tab in [
+            { id: "themes", label: I18n.localize("Кольори", "Цвета", "Colors") },
+            { id: "background", label: I18n.subtab-backgrounds },
+            { id: "topbar", label: I18n.subtab-topbar },
+            { id: "bottombar", label: I18n.subtab-bottombar },
+        ] : SettingsChoice {
+            horizontal-stretch: 1;
+            preferred-width: 0px;
+            min-width: 0px;
+            corner-radius: 9px;
+            text: tab.label;
+            active: SettingsState.appearance-subtab == tab.id;
+            clicked => {
+                if (SettingsState.appearance-subtab != tab.id) {
+                    SettingsState.appearance-subtab = tab.id;
+                    SettingsActions.refresh-backgrounds();
+                }
             }
         }
     }
@@ -349,53 +361,15 @@ component ThemeSettings inherits VerticalLayout {
     in property <int> columns;
     spacing: 16px;
     AccentSettings { columns: root.columns; }
-    Text {
-        text: I18n.localize("Теми панелей", "Темы панелей", "Panel themes");
-        color: Theme.text-primary;
-        font-size: 15px;
-        font-weight: 700;
-    }
-
-    HorizontalLayout {
-        spacing: 6px;
-        for preset in ["Omega", "Midnight", "Cyber", "Blue", "Green"] : SettingsChoice {
-            horizontal-stretch: 1;
-            min-width: 0px;
-            text: preset;
-            active: SettingsState.theme-preview-name == preset;
-            enabled: !SettingsState.theme-busy;
-            clicked => { SettingsActions.preview-theme(preset); }
-        }
-    }
     if SettingsState.theme-preview-name != "" : VerticalLayout {
         spacing: 8px;
         Text {
-            text: I18n.localize("Попередній перегляд", "Предпросмотр", "Preview")
+            text: I18n.localize("Імпорт з файлу", "Импорт из файла", "Import from file")
                 + " · " + SettingsState.theme-preview-name;
             color: Theme.text-primary;
             font-size: 14px;
             font-weight: 700;
             wrap: word-wrap;
-        }
-        HorizontalLayout {
-            spacing: 8px;
-            for name[index] in [I18n.subtab-topbar, I18n.subtab-backgrounds, I18n.catalog-tooltip] : VerticalLayout {
-                horizontal-stretch: 1;
-                spacing: 4px;
-                Rectangle {
-                    height: 40px;
-                    border-radius: 8px;
-                    border-width: 1px;
-                    border-color: Theme.panel-border;
-                    background: SettingsState.theme-preview-colors[index];
-                }
-                Text {
-                    text: name;
-                    color: Theme.text-muted;
-                    font-size: 11px;
-                    wrap: word-wrap;
-                }
-            }
         }
         HorizontalLayout {
             alignment: start;
@@ -577,6 +551,11 @@ component BackgroundSettings inherits VerticalLayout {
 }
 
 export component SettingsScreenView inherits Rectangle {
+    Timer {
+        interval: 2s;
+        running: true;
+        triggered => { SettingsActions.sample-memory(); }
+    }
     property <bool> show-backgrounds: SettingsState.active-tab == "appearance"
         && SettingsState.appearance-subtab == "background";
 
@@ -640,13 +619,16 @@ export component SettingsScreenView inherits Rectangle {
                         padding: 10px;
                         spacing: 2px;
                         Text {
-                            text: "RSS RAM (Native)";
+                            text: SettingsState.launcher-footprint-mib > 0
+                                ? I18n.localize("Пам’ять лаунчера", "Память лаунчера", "Launcher memory")
+                                : "Launcher RSS";
                             color: #94a3b8;
                             font-size: 10.5px;
                             font-weight: 700;
                         }
                         Text {
-                            text: Math.round(SettingsState.launcher-rss-mb) + " MB";
+                            text: (SettingsState.launcher-footprint-mib > 0
+                                ? SettingsState.launcher-footprint-mib : Math.round(SettingsState.launcher-rss-mb)) + " MiB";
                             color: #34d399;
                             font-size: 14px;
                             font-weight: 800;
@@ -764,6 +746,7 @@ export component SettingsScreenView inherits Rectangle {
                                 ObsidianButton {
                                     width: 130px;
                                     height: 32px;
+                                    enabled: !SettingsState.scanning-java;
                                     text: I18n.find-java-btn;
                                     clicked => { SettingsActions.scan-javas(); }
                                 }
@@ -1126,7 +1109,7 @@ export component SettingsScreenView inherits Rectangle {
                                 VerticalLayout {
                                     padding: 12px;
                                     Text { text: "Launcher RSS"; color: #94a3b8; font-size: 11px; }
-                                    Text { text: Math.round(SettingsState.launcher-rss-mb) + " MB"; color: #34d399; font-size: 16px; font-weight: 800; }
+                                    Text { text: Math.round(SettingsState.launcher-rss-mb) + " MiB"; color: #34d399; font-size: 16px; font-weight: 800; }
                                 }
                             }
                             Rectangle {

@@ -141,7 +141,7 @@ export component MainWindow inherits Window {
         height: root.height - Theme.rim * 2;
         border-radius: 22px;
         background: Theme.bg-deep;
-        clip: true;
+        clip: root.active-screen == "home";
 
         if root.active-screen == "home" : Image {
             source: HudState.bg-image;
@@ -266,7 +266,7 @@ export component MainWindow inherits Window {
 
     // Navigation joins the rim on every screen.
     top_bar := TopBar {
-        cache-rendering-hint: root.active-screen == "home";
+        cache-rendering-hint: true;
         x: (root.width - self.width) / 2;
         y: Theme.rim - 1px;
         compact: root.width < 940px;
@@ -274,6 +274,7 @@ export component MainWindow inherits Window {
     }
 
     catalog-header := CatalogHeader {
+        cache-rendering-hint: true;
         x: 0px;
         y: 14px;
         width: root.width;
