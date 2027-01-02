@@ -1,5 +1,6 @@
 // Omega Launcher Native Slint Entrypoint — modular 5-layer UI + ultra-low RAM engine.
 
+mod accent;
 mod bridge_catalog;
 mod bridge_crash;
 mod gemini_account;
@@ -88,6 +89,8 @@ fn bind_single_instance_listener(sock_path: &Path) -> Option<UnixListener> {
 fn open_template_import(ui: &MainWindow, link: String) {
     let st = ui.global::<InstancesState>();
     if st.get_create_busy() || st.get_import_busy() || st.get_transfer_review() { return; }
+    st.set_chooser_open(false);
+    st.set_import_from_chooser(false);
     if st.get_create_modal_open() { ui.global::<InstancesActions>().invoke_close_create_modal(); }
     let actions = ui.global::<InstancesActions>();
     actions.invoke_open_import_modal();
@@ -429,11 +432,19 @@ mod tests {
                     }
                 };
 
-                // 1) Modrinth screen + Loader dropdown open (checks opaque non-home backdrop + compact dropdown)
+                // 1) Catalog with a partial result page
                 w.set_active_screen("modrinth".into());
-                w.global::<CatalogState>().set_loader_dropdown_open(true);
-                save("verify_modrinth_dropdown.png");
-                w.global::<CatalogState>().set_loader_dropdown_open(false);
+                let catalog = w.global::<CatalogState>();
+                catalog.set_total(326);
+                assert_eq!(catalog.get_page_size(), 10);
+                assert_eq!(catalog.get_page_count(), 33);
+                for (i, size) in [5, 10, 15, 20, 50, 100].into_iter().enumerate() {
+                    catalog.set_size_index(i as i32);
+                    assert_eq!(catalog.get_page_size(), size);
+                    assert_eq!(catalog.get_page_count(), (326 + size - 1) / size);
+                }
+                catalog.set_size_index(1);
+                save("verify_modrinth.png");
 
                 // 2) Instances screen with the folder strip
                 w.set_active_screen("instances".into());
@@ -459,6 +470,12 @@ mod tests {
                         icon: "diamond_sword".into(), ..Default::default() }
                 ])));
                 save("verify_instances_folders.png");
+                instances.set_chooser_open(true);
+                save("verify_create_choices.png");
+                instances.set_chooser_open(false);
+                w.global::<HudState>().set_add_account_open(true);
+                save("verify_add_account.png");
+                w.global::<HudState>().set_add_account_open(false);
                 instances.set_folder_labels(slint::ModelRc::new(slint::VecModel::from(vec!["Без папки".into(), "Выживание".into()])));
                 instances.set_create_modal_open(true);
                 instances.set_transfer_source("source".into());

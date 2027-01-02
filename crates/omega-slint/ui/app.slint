@@ -7,6 +7,7 @@
 
 import { Theme, I18n, HudState, HudActions, AccountEntry, DockShortcutEntry, ThemeGradient } from "globals.slint";
 import { TopBar, GitHubButton, SoundButton, TopBarAccountDropdown } from "topbar.slint";
+import { AddAccountModal, CreateChooser } from "screens/choosers.slint";
 import { TransferReview } from "screens/transfer.slint";
 import { PlayDock } from "dock.slint";
 import {
@@ -66,14 +67,15 @@ export component MainWindow inherits Window {
     min-height: 520px;
     preferred-width: 960px;
     preferred-height: 590px;
-    background: #06090f;
+    background: Theme.frame;
     default-font-family: Theme.font-ui;
 
     in-out property <string> active-screen: "home";
     changed minimized => { HudActions.sync-renderers(); }
     in-out property <bool> is-game-running: false;
     forward-focus: key-scope;
-    property <bool> any-modal-open: InstancesState.create-modal-open || InstancesState.transfer-review
+    property <bool> any-modal-open: HudState.add-account-open || InstancesState.chooser-open
+        || InstancesState.create-modal-open || InstancesState.transfer-review
         || InstancesState.import-modal-open
         || InstancesState.export-modal-open
         || InstancesState.editor-open
@@ -95,19 +97,24 @@ export component MainWindow inherits Window {
                 return accept;
             }
             if (ev.text == Key.Escape) {
+                if (HudState.add-account-open) {
+                    if (HudState.offline-add-open) { HudState.offline-add-open = false; HudState.offline-error = ""; }
+                    else { HudActions.close-overlays(); }
+                    return accept;
+                }
+                if (InstancesState.chooser-open) {
+                    InstancesState.chooser-open = false;
+                    return accept;
+                }
                 if (InstancesState.transfer-review) {
                     if (!InstancesState.create-busy) { InstancesActions.transfer-back(); }
                     return accept;
                 }
                 if (HudState.account-dropdown-open
                     || InstancesState.folder-editing
-                    || CatalogState.loader-dropdown-open
-                    || CatalogState.sort-dropdown-open
                     || root.any-modal-open)
                 {
                     InstancesState.folder-editing = false;
-                    CatalogState.loader-dropdown-open = false;
-                    CatalogState.sort-dropdown-open = false;
                     if (InstancesState.create-modal-open) { InstancesActions.close-create-modal(); }
                     if (InstancesState.import-modal-open && !InstancesState.import-busy) { InstancesActions.close-import-modal(); }
                     if (InstancesState.export-modal-open && !InstancesState.export-busy) { InstancesActions.close-export-modal(); }
@@ -126,89 +133,82 @@ export component MainWindow inherits Window {
             return reject;
         }
 
-    // Layer 0: Atmosphere Background (Only mounted and visible on Home screen; edge gradients pre-baked)
-    if root.active-screen == "home" : Rectangle {
-        width: 100%;
-        height: 100%;
-        background: transparent;
+    // Keep the stage in window coordinates, including the inset around the scene.
+    Rectangle {
+        x: Theme.rim;
+        y: Theme.rim;
+        width: root.width - Theme.rim * 2;
+        height: root.height - Theme.rim * 2;
+        border-radius: 22px;
+        background: Theme.bg-deep;
+        clip: true;
 
-        Image {
-            width: 100%;
-            height: 100%;
+        if root.active-screen == "home" : Image {
             source: HudState.bg-image;
             image-fit: cover;
-        }
-
-        // Custom background color tint (MenuCustomizerModal)
-        if HudState.bg-tint-alpha > 0.01 : Rectangle {
             width: 100%;
             height: 100%;
+        }
+        if root.active-screen == "home" && HudState.bg-tint-alpha > 0.01 : Rectangle {
             background: Theme.wallpaper-tint-brush;
             opacity: HudState.bg-tint-alpha;
         }
-    }
 
-    // Solid matte obsidian backdrop on non-home screens (hides Home wallpaper & 3D stage completely)
-    if root.active-screen != "home" : Rectangle {
-        width: 100%;
-        height: 100%;
-        background: #06090f;
-    }
+        if root.active-screen == "home" : Rectangle {
+            x: -Theme.rim;
+            y: -Theme.rim;
+            width: root.width;
+            height: root.height;
 
-    // Layer 1: Interactive 3D Stage (Tight-Sprite Character + Ground Contact Shadow + Grab/Punch TouchArea)
-    if root.active-screen == "home" : Rectangle {
-        width: 100%;
-        height: 100%;
-        background: transparent;
-
-        stage-touch := TouchArea {
-            mouse-cursor: HudState.stage-cursor-grabbing ? grabbing
-                        : (HudState.stage-cursor-hover ? grab : default);
-            moved => {
-                HudActions.stage-pointer-move(
-                    self.mouse-x / 1px,
-                    self.mouse-y / 1px,
-                    root.width / 1px,
-                    root.height / 1px
-                );
-            }
-            pointer-event(ev) => {
-                if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
-                    HudActions.stage-pointer-down(
-                        self.mouse-x / 1px,
-                        self.mouse-y / 1px,
-                        root.width / 1px,
-                        root.height / 1px
-                    );
-                } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
-                    HudActions.stage-pointer-up(
+            stage-touch := TouchArea {
+                mouse-cursor: HudState.stage-cursor-grabbing ? grabbing
+                            : (HudState.stage-cursor-hover ? grab : default);
+                moved => {
+                    HudActions.stage-pointer-move(
                         self.mouse-x / 1px,
                         self.mouse-y / 1px,
                         root.width / 1px,
                         root.height / 1px
                     );
                 }
+                pointer-event(ev) => {
+                    if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                        HudActions.stage-pointer-down(
+                            self.mouse-x / 1px,
+                            self.mouse-y / 1px,
+                            root.width / 1px,
+                            root.height / 1px
+                        );
+                    } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                        HudActions.stage-pointer-up(
+                            self.mouse-x / 1px,
+                            self.mouse-y / 1px,
+                            root.width / 1px,
+                            root.height / 1px
+                        );
+                    }
+                }
             }
-        }
 
-        // Set alpha on the fill so moving the shadow needs no off-screen layer.
-        if HudState.stage-shadow-opacity > 0.02 : Rectangle {
-            x: HudState.stage-shadow-x;
-            y: HudState.stage-shadow-y;
-            width: HudState.stage-shadow-w;
-            height: Math.max(10px, HudState.stage-shadow-w * 0.22);
-            border-radius: self.height / 2;
-            background: #000000.with-alpha(HudState.stage-shadow-opacity * 0.45);
-        }
+            // Set alpha on the fill so moving the shadow needs no off-screen layer.
+            if HudState.stage-shadow-opacity > 0.02 : Rectangle {
+                x: HudState.stage-shadow-x;
+                y: HudState.stage-shadow-y;
+                width: HudState.stage-shadow-w;
+                height: Math.max(10px, HudState.stage-shadow-w * 0.22);
+                border-radius: self.height / 2;
+                background: #000000.with-alpha(HudState.stage-shadow-opacity * 0.45);
+            }
 
-        // Tight-bounding-box 3D Minecraft character sprite positioned dynamically by RoamingCharacter
-        Image {
-            x: HudState.stage-char-x;
-            y: HudState.stage-char-y;
-            width: HudState.stage-char-w;
-            height: HudState.stage-char-h;
-            source: HudState.stage-char-image;
-            image-fit: contain;
+            // Tight-bounding-box 3D Minecraft character sprite positioned dynamically by RoamingCharacter
+            Image {
+                x: HudState.stage-char-x;
+                y: HudState.stage-char-y;
+                width: HudState.stage-char-w;
+                height: HudState.stage-char-h;
+                source: HudState.stage-char-image;
+                image-fit: contain;
+            }
         }
     }
 
@@ -217,7 +217,7 @@ export component MainWindow inherits Window {
         padding-left: 20px;
         padding-right: 20px;
         padding-top: 14px;
-        padding-bottom: 16px;
+        padding-bottom: root.active-screen == "home" ? Theme.rim - 1px : 16px;
         spacing: 12px;
 
         // Top Navigation Bar Spacer (reserves 48px in layout)
@@ -248,7 +248,7 @@ export component MainWindow inherits Window {
 
         // Bottom Launch Dock (Layer 3: Dock) — only visible on Home screen, dynamic alignment
         if root.active-screen == "home" : Rectangle {
-            height: 88px;
+            height: 104px - Theme.rim + 1px;
             background: transparent;
 
             dock_card := PlayDock {
@@ -264,17 +264,18 @@ export component MainWindow inherits Window {
         }
     }
 
-    // Center Floating HUD Capsule (Layer 2: HUD) — smoothly hidden while modal overlays are open
+    // Navigation joins the rim on every screen.
     top_bar := TopBar {
         cache-rendering-hint: root.active-screen == "home";
         x: (root.width - self.width) / 2;
-        y: 14px;
+        y: Theme.rim - 1px;
+        compact: root.width < 940px;
         visible: !root.any-modal-open;
     }
 
     catalog-header := CatalogHeader {
         x: 0px;
-        y: 20px;
+        y: 14px;
         width: root.width;
         navigation-width: top_bar.width;
         visible: !root.any-modal-open && root.active-screen == "modrinth";
@@ -283,14 +284,14 @@ export component MainWindow inherits Window {
     // Left Flank: GitHub Button (aligned with TopBar center, home screen only like origin/master)
     GitHubButton {
         x: 18px;
-        y: 18px;
+        y: 14px;
         visible: !root.any-modal-open && root.active-screen == "home";
     }
 
     // Right Flank: Sound Mute Button (aligned with TopBar center, home screen only like origin/master)
     SoundButton {
         x: root.width - 18px - self.width;
-        y: 18px;
+        y: 14px;
         visible: !root.any-modal-open && root.active-screen == "home";
     }
 
@@ -311,6 +312,16 @@ export component MainWindow inherits Window {
     }
 
     // Layer 4 Overlays: CreateInstance, ImportArchive, ExportInstance, InstanceEditor, CartQueue, CatalogDetail, OmegaLogin, ElyLogin, DeviceCode
+    if HudState.add-account-open : Image {
+        x: Theme.rim;
+        y: Theme.rim;
+        width: root.width - 2 * Theme.rim;
+        height: root.height - 2 * Theme.rim;
+        source: HudState.account-backdrop;
+        image-fit: fill;
+    }
+    if HudState.add-account-open : AddAccountModal { scrim: #04070e7a; }
+    if InstancesState.chooser-open : CreateChooser {}
     if InstancesState.create-modal-open && !InstancesState.transfer-review : CreateInstanceModal {}
     if InstancesState.transfer-review : TransferReview {}
     if InstancesState.import-modal-open : ImportArchiveModal {}

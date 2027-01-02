@@ -11,20 +11,15 @@ export global AccountsActions {
 export component AccountsScreenView inherits Rectangle {
     background: transparent;
 
-    property <string> new-offline-nick: "";
-    property <string> offline-err: "";
-
     HorizontalLayout {
         spacing: 16px;
         padding: 4px;
 
         // Tier 1: Minecraft Profiles Management Card
         Rectangle {
-            horizontal-stretch: 2;
+            width: (root.width - 24px) * 0.54;
             border-radius: 14px;
             background: #0d1117ee;
-            border-width: 1px;
-            border-color: #ffffff1c;
 
             VerticalLayout {
                 padding: 18px;
@@ -34,6 +29,7 @@ export component AccountsScreenView inherits Rectangle {
                     alignment: space-between;
                     Text {
                         text: I18n.my-accounts;
+                        overflow: elide;
                         color: #ffffff;
                         font-family: Theme.font-ui;
                         font-size: 16px;
@@ -49,81 +45,13 @@ export component AccountsScreenView inherits Rectangle {
                     }
                 }
 
-                // Auth Buttons Row
-                HorizontalLayout {
-                    spacing: 10px;
-                    ObsidianButton {
-                        horizontal-stretch: 1;
-                        height: 40px;
-                        primary: true;
-                        text: HudState.ms-auth-busy ? I18n.authorizing : I18n.login-microsoft;
-                        enabled: !HudState.ms-auth-busy;
-                        clicked => { HudActions.login-microsoft(); }
-                    }
-                    ObsidianButton {
-                        horizontal-stretch: 1;
-                        height: 40px;
-                        enabled: HudState.active-account-type != "microsoft";
-                        text: self.enabled ? I18n.login-ely : I18n.ely-offline-only;
-                        clicked => { HudActions.login-ely(); }
-                    }
-                }
-
-                // Add Offline Account Input Row
-                VerticalLayout {
-                    spacing: 4px;
-                    HorizontalLayout {
-                        spacing: 8px;
-                        Rectangle {
-                            horizontal-stretch: 1;
-                            height: 38px;
-                            border-radius: 9px;
-                            background: #090c11;
-                            border-width: 1px;
-                            border-color: off-input.has-focus ? #5796dc : #ffffff18;
-
-                            off-input := TextInput {
-                                x: 12px;
-                                width: parent.width - 24px;
-                                height: 38px;
-                                text <=> root.new-offline-nick;
-                                color: #f8fafc;
-                                font-family: Theme.font-ui;
-                                font-size: 13px;
-                                vertical-alignment: center;
-                                accepted => {
-                                    HudActions.create-offline-account(root.new-offline-nick);
-                                    root.new-offline-nick = "";
-                                }
-                            }
-                            if root.new-offline-nick == "" : Text {
-                                x: 12px;
-                                width: parent.width - 24px;
-                                height: 38px;
-                                text: I18n.enter-nickname;
-                                color: #64748b;
-                                font-family: Theme.font-ui;
-                                font-size: 12.5px;
-                                vertical-alignment: center;
-                            }
-                        }
-
-                        ObsidianButton {
-                            width: 150px;
-                            height: 38px;
-                            text: "+ " + I18n.add-offline;
-                            clicked => {
-                                HudActions.create-offline-account(root.new-offline-nick);
-                                root.new-offline-nick = "";
-                            }
-                        }
-                    }
-                    if HudState.offline-error != "" : Text {
-                        text: HudState.offline-error;
-                        color: #f87171;
-                        font-family: Theme.font-ui;
-                        font-size: 11px;
-                    }
+                ObsidianButton {
+                    text: I18n.add-account;
+                    has-icon: true;
+                    keyboard: true;
+                    primary: true;
+                    icon-source: @image-url("../../assets/svg/plus.svg");
+                    clicked => { HudActions.open-add-account(); }
                 }
 
                 // Saved Accounts Scroll List
@@ -134,9 +62,7 @@ export component AccountsScreenView inherits Rectangle {
                         for acc[idx] in HudState.accounts : Rectangle {
                             height: 54px;
                             border-radius: 10px;
-                            background: acc.selected ? #252e40 : (at.has-hover ? #1a1d24 : #0d1117);
-                            border-width: 1px;
-                            border-color: acc.selected ? #ffffff47 : #ffffff14;
+                            background: acc.selected ? Theme.settings-selected-bg : (at.has-hover ? Theme.hover-bg : transparent);
 
                             at := TouchArea {
                                 mouse-cursor: pointer;
@@ -167,6 +93,8 @@ export component AccountsScreenView inherits Rectangle {
                                     spacing: 2px;
                                     Text {
                                         text: acc.name;
+                                        min-width: 0px;
+                                        overflow: elide;
                                         color: #ffffff;
                                         font-family: Theme.font-ui;
                                         font-size: 14px;
@@ -192,13 +120,12 @@ export component AccountsScreenView inherits Rectangle {
                                     }
                                 }
 
-                                if acc.selected : Text {
-                                    text: I18n.active-check;
-                                    color: #e6e8ec;
-                                    font-family: Theme.font-ui;
-                                    font-size: 12px;
-                                    font-weight: 700;
-                                    vertical-alignment: center;
+                                if acc.selected : Image {
+                                    width: 16px;
+                                    height: 16px;
+                                    y: (parent.height - self.height) / 2;
+                                    source: @image-url("../../assets/svg/check.svg");
+                                    colorize: Theme.accent-focus;
                                 }
 
                                 if HudState.accounts.length > 1 : ObsidianIconButton {
@@ -219,10 +146,9 @@ export component AccountsScreenView inherits Rectangle {
         // Tier 2: Omega Network Account Card (Friends, Presence, Invites, Chat)
         Rectangle {
             horizontal-stretch: 1;
+            min-width: 0px;
             border-radius: 14px;
             background: #0d1117ee;
-            border-width: 1px;
-            border-color: HudState.omega-logged-in ? #38bdf866 : #ffffff14;
 
             VerticalLayout {
                 padding: 18px;
@@ -252,14 +178,13 @@ export component AccountsScreenView inherits Rectangle {
                         height: 68px;
                         border-radius: 10px;
                         background: #141821;
-                        border-width: 1px;
-                        border-color: #38bdf855;
 
                         VerticalLayout {
                             padding: 12px;
                             spacing: 4px;
                             Text {
                                 text: HudState.omega-username;
+                                overflow: elide;
                                 color: #ffffff;
                                 font-family: Theme.font-ui;
                                 font-size: 15px;

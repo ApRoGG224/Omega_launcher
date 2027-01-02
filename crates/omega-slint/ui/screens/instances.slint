@@ -1,4 +1,5 @@
 // Instances Screen: Version/Modpack cards, Folder Filters, Search, Create & Import triggers.
+import { LoaderBadge } from "../loaders.slint";
 import { ScrollView } from "std-widgets.slint";
 import { Theme, I18n, HudState } from "../globals.slint";
 import { ObsidianButton, ObsidianIconButton, InstanceIconBadge, PixelSpinner } from "../components.slint";
@@ -97,6 +98,8 @@ export global InstancesState {
     in-out property <string> search-query: "";
 
     // Create Modal State & moj-v2 Version Catalog
+    in-out property <bool> chooser-open;
+    in-out property <bool> import-from-chooser;
     in-out property <bool> create-modal-open: false;
     in-out property <string> create-name: "";
     in-out property <string> create-icon: "diamond_sword";
@@ -254,7 +257,7 @@ export component InstancesScreenView inherits Rectangle {
                 border-radius: 10px;
                 background: #090c11eb;
                 border-width: 1px;
-                border-color: iq.has-focus ? #5796dc : #ffffff18;
+                border-color: iq.has-focus ? Theme.accent-focus : transparent;
 
                 iq := TextInput {
                     x: 12px;
@@ -291,7 +294,7 @@ export component InstancesScreenView inherits Rectangle {
                 width: 120px;
                 height: 38px;
                 text: I18n.import-instance;
-                clicked => { InstancesActions.open-import-modal(); }
+                clicked => { InstancesState.import-from-chooser = false; InstancesActions.open-import-modal(); }
             }
 
             ObsidianButton {
@@ -299,7 +302,8 @@ export component InstancesScreenView inherits Rectangle {
                 height: 38px;
                 primary: true;
                 text: I18n.create-instance;
-                clicked => { InstancesActions.open-create-modal(); }
+                keyboard: true;
+                clicked => { InstancesState.chooser-open = true; }
             }
         }
 
@@ -320,10 +324,8 @@ export component InstancesScreenView inherits Rectangle {
                         width: folder-label.preferred-width + 40px;
                         height: 32px;
                         border-radius: 8px;
-                        border-width: 1px;
-                        border-color: InstancesState.selected-folder-id == folder.id ? #ffffff47 : #ffffff18;
                         background: InstancesState.selected-folder-id == folder.id
-                            ? #252e40 : (folder-touch.has-hover ? #22262e : #151922);
+                            ? Theme.settings-selected-bg : (folder-touch.has-hover ? Theme.hover-bg : transparent);
                         InstanceIconBadge {
                             x: 7px;
                             y: 6px;
@@ -382,7 +384,7 @@ export component InstancesScreenView inherits Rectangle {
                 border-radius: 8px;
                 background: #090c11;
                 border-width: 1px;
-                border-color: folder-name.has-focus ? #5796dc : #ffffff18;
+                border-color: folder-name.has-focus ? Theme.accent-focus : transparent;
                 folder-name := TextInput {
                     x: 10px;
                     width: parent.width - 20px;
@@ -483,10 +485,7 @@ export component InstancesScreenView inherits Rectangle {
                 for inst in InstancesState.instances : Rectangle {
                     height: 82px;
                     border-radius: 14px;
-                    background: inst.selected ? #141821f5 : (row-t.has-hover ? #121722f0 : #0d1117eb);
-                    border-width: 1px;
-                    border-color: inst.selected ? #ffffff38 : (row-t.has-hover ? #ffffff2c : #ffffff14);
-
+                    background: inst.selected ? Theme.settings-selected-bg : (row-t.has-hover ? Theme.hover-bg : Theme.card-bg);
                     animate background { duration: 120ms; }
 
                     row-t := TouchArea {
@@ -526,12 +525,10 @@ export component InstancesScreenView inherits Rectangle {
                                     height: 20px;
                                     width: act-lbl.preferred-width + 14px;
                                     border-radius: 6px;
-                                    background: #252e40;
-                                    border-width: 1px;
-                                    border-color: #ffffff38;
+                                    background: Theme.settings-selected-bg;
                                     act-lbl := Text {
                                         text: I18n.active-badge;
-                                        color: #e6e8ec;
+                                        color: Theme.accent-focus;
                                         font-family: Theme.font-ui;
                                         font-size: 10px;
                                         font-weight: 700;
@@ -544,21 +541,7 @@ export component InstancesScreenView inherits Rectangle {
                             HorizontalLayout {
                                 spacing: 8px;
                                 alignment: start;
-                                Rectangle {
-                                    height: 20px;
-                                    width: ld.preferred-width + 14px;
-                                    border-radius: 6px;
-                                    background: #ffffff17;
-                                    ld := Text {
-                                        text: inst.loader;
-                                        color: #e2e8f0;
-                                        font-family: Theme.font-ui;
-                                        font-size: 10.5px;
-                                        font-weight: 700;
-                                        horizontal-alignment: center;
-                                        vertical-alignment: center;
-                                    }
-                                }
+                                LoaderBadge { name: inst.loader; height: 20px; label-size: 11px; }
                                 Rectangle {
                                     height: 20px;
                                     width: mv.preferred-width + 14px;

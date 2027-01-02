@@ -1,0 +1,150 @@
+import { Theme, HudActions } from "../globals.slint";
+import { Loaders } from "../loaders.slint";
+
+export component CatalogPicker inherits Rectangle {
+    in property <[string]> choices;
+    in property <[string]> labels: choices;
+    in property <string> kind;
+    in property <string> description;
+    callback chosen(int);
+    private property <int> cursor;
+    in property <int> selected-index;
+    out property <string> selected: choices[selected-index];
+    pure function glyph(value: string) -> image {
+        return kind == "provider" ? (value == "Modrinth" ? @image-url("../../assets/svg/modrinth.svg")
+            : @image-url("../../assets/svg/curseforge.svg"))
+            : kind == "size" ? @image-url("../../assets/svg/list.svg")
+            : kind == "sort" ? @image-url("../../assets/svg/sort.svg")
+            : value == "" ? @image-url("../../assets/svg/sliders.svg") : Loaders.icon(value);
+    }
+    function open() {
+        cursor = selected-index;
+        menu.show();
+    }
+    function choose(i: int) {
+        menu.close();
+        keys.focus();
+        if (choices[i] != selected) { root.chosen(i); }
+    }
+    height: 36px;
+    background: hit.pressed ? Theme.pressed-bg : hit.has-hover || keys.has-focus ? Theme.hover-bg : Theme.surface-btn;
+    border-radius: Theme.button-radius;
+    accessible-role: button;
+    accessible-label: description + " " + labels[selected-index];
+    accessible-action-default => { open(); }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 7px;
+        Image {
+            width: 17px;
+            height: 17px;
+            y: (parent.height - self.height) / 2;
+            source: root.glyph(root.selected);
+            colorize: root.kind == "loader" ? Loaders.tint(root.selected) : #b5c0d0;
+        }
+        Text {
+            min-width: 0px;
+            horizontal-stretch: 1;
+            text: root.labels[root.selected-index];
+            color: Theme.text-primary;
+            vertical-alignment: center;
+            font-weight: 700;
+            font-size: 13px;
+            overflow: elide;
+        }
+        Image {
+            width: 14px;
+            height: 14px;
+            y: (parent.height - self.height) / 2;
+            source: @image-url("../../assets/svg/select.svg");
+            colorize: #b5c0d0;
+        }
+    }
+    keys := FocusScope {
+        key-pressed(e) => {
+            if (e.text == Key.Return || e.text == " " || e.text == Key.DownArrow) {
+                if (!e.repeat) { root.open(); }
+                return accept;
+            }
+            return reject;
+        }
+    }
+    hit := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.open(); }
+    }
+    menu := PopupWindow {
+        width: root.width + 12px;
+        height: root.choices.length * 34px + 12px;
+        x: root.width - self.width;
+        y: root.height + 6px;
+        close-policy: close-on-click-outside;
+        forward-focus: menu-keys;
+        menu-keys := FocusScope {
+            key-pressed(e) => {
+                if (e.text == Key.Escape || e.text == Key.F11) {
+                    menu.close();
+                    keys.focus();
+                    if (e.text == Key.F11) { HudActions.toggle-launcher-fullscreen(); }
+                    return accept;
+                }
+                if (e.text == Key.Return || e.text == " ") {
+                    if (!e.repeat) { root.choose(root.cursor); }
+                    return accept;
+                }
+                if (e.text == Key.DownArrow || e.text == Key.UpArrow) {
+                    root.cursor = clamp(root.cursor + (e.text == Key.DownArrow ? 1 : -1), 0, root.choices.length - 1);
+                    return accept;
+                }
+                return reject;
+            }
+        }
+        Rectangle {
+            background: #191f2b;
+            border-radius: 12px;
+            drop-shadow-blur: 16px;
+            drop-shadow-color: #00000055;
+            VerticalLayout {
+                padding: 6px;
+                for value[i] in root.choices : Rectangle {
+                    height: 34px;
+                    border-radius: 8px;
+                    background: item.has-hover || root.cursor == i ? Theme.hover-bg : transparent;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        padding-left: 9px;
+                        padding-right: 9px;
+                        if root.kind == "provider" || root.kind == "loader" : Image {
+                            width: 16px;
+                            height: 16px;
+                            y: 9px;
+                            source: root.glyph(value);
+                            colorize: root.kind == "loader" ? Loaders.tint(value) : Theme.text-primary;
+                        }
+                        Text {
+                            text: root.labels[i];
+                            horizontal-stretch: 1;
+                            color: value == root.selected ? Theme.accent-focus : Theme.text-primary;
+                            font-size: 13px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                        if value == root.selected : Image {
+                            width: 14px;
+                            height: 14px;
+                            y: 10px;
+                            source: @image-url("../../assets/svg/check.svg");
+                            colorize: Theme.accent-focus;
+                        }
+                    }
+                    item := TouchArea {
+                        mouse-cursor: pointer;
+                        moved => { root.cursor = i; }
+                        clicked => { root.choose(i); }
+                    }
+                }
+            }
+        }
+    }
+}

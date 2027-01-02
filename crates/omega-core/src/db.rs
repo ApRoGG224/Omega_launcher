@@ -362,6 +362,19 @@ pub fn add_account(conn: &Connection, acc: &DbAccount) -> Result<(), String> {
     Ok(())
 }
 
+/// A local nickname must never replace a signed-in profile, even with different casing.
+pub fn create_offline_account(conn: &Connection, name: &str) -> Result<bool, String> {
+    conn.execute(
+        "INSERT INTO accounts (name, account_type)
+         SELECT ?1, 'offline' WHERE NOT EXISTS (
+             SELECT 1 FROM accounts WHERE name = ?1 COLLATE NOCASE
+         )",
+        [name],
+    )
+    .map(|count| count == 1)
+    .map_err(|e| e.to_string())
+}
+
 pub fn delete_account(conn: &Connection, name: &str) -> Result<(), String> {
     conn.execute("DELETE FROM accounts WHERE name = ?1", [name])
         .map_err(|e| e.to_string())?;
@@ -497,6 +510,20 @@ pub fn get_db_size(data_dir: &Path) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn duplicate_nickname_preserves_signed_in_profile() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE accounts (name TEXT PRIMARY KEY, account_type TEXT);
+             INSERT INTO accounts VALUES ('Player', 'microsoft');",
+        )
+        .unwrap();
+        assert!(!create_offline_account(&conn, "Player").unwrap());
+        assert!(!create_offline_account(&conn, "player").unwrap());
+        assert_eq!(load_accounts(&conn).unwrap()[0].account_type, "microsoft");
+        assert!(create_offline_account(&conn, "Player2").unwrap());
+    }
 
     #[test]
     fn recent_instances_support_legacy_dates_and_keep_start_time_after_exit() {

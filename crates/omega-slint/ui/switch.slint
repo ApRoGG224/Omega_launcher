@@ -1,0 +1,57 @@
+import { Theme } from "globals.slint";
+
+export component SettingSwitch inherits Rectangle {
+    in property <string> text;
+    in property <bool> checked;
+    callback clicked;
+    height: 36px;
+    border-radius: 9px;
+    background: hit.has-hover || key.has-focus ? Theme.hover-bg : transparent;
+    accessible-role: checkbox;
+    accessible-label: text;
+    accessible-checked: checked;
+    accessible-action-default => { root.clicked(); }
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 12px;
+        Text {
+            text: root.text;
+            color: root.checked ? Theme.text-primary : #b6bfcd;
+            font-size: 13px;
+            font-weight: 600;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        Rectangle {
+            width: 44px;
+            height: 23px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 12px;
+            background: root.checked ? Theme.accent-primary : #282f3b;
+            animate background { duration: 140ms; }
+            Rectangle {
+                width: 17px;
+                height: 17px;
+                border-radius: 9px;
+                x: root.checked ? 24px : 3px;
+                y: 3px;
+                background: root.checked ? Theme.accent-ink : #828c9c;
+                animate x { duration: 140ms; easing: ease-out; }
+            }
+        }
+    }
+    key := FocusScope {
+        key-pressed(e) => {
+            if (e.text == Key.Return || e.text == " ") {
+                if (!e.repeat) { root.clicked(); }
+                return accept;
+            }
+            return reject;
+        }
+    }
+    hit := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}

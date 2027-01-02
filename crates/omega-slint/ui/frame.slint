@@ -1,0 +1,33 @@
+import { Theme } from "globals.slint";
+
+// The flared shoulders overlap the window rim by one pixel, even at fractional scale.
+export component FramePanel inherits Rectangle {
+    in property <bool> bottom: false;
+    private property <float> w: self.width / 1px + 32;
+    private property <float> h: self.height / 1px;
+    private property <float> edge: bottom ? h : 0;
+    private property <float> face: bottom ? 0 : h;
+    private property <float> dir: bottom ? -1 : 1;
+    background: transparent;
+
+    Path {
+        x: -16px;
+        y: 0px;
+        width: root.width + 32px;
+        height: root.height;
+        viewbox-width: root.w;
+        viewbox-height: root.h;
+        fill: Theme.frame;
+        MoveTo { x: 0; y: root.edge; }
+        QuadraticTo { control-x: 16; control-y: root.edge; x: 16; y: root.edge + 16 * root.dir; }
+        LineTo { x: 16; y: root.face - 18 * root.dir; }
+        QuadraticTo { control-x: 16; control-y: root.face; x: 34; y: root.face; }
+        LineTo { x: root.w - 34; y: root.face; }
+        QuadraticTo { control-x: root.w - 16; control-y: root.face; x: root.w - 16; y: root.face - 18 * root.dir; }
+        LineTo { x: root.w - 16; y: root.edge + 16 * root.dir; }
+        QuadraticTo { control-x: root.w - 16; control-y: root.edge; x: root.w; y: root.edge; }
+        Close {}
+    }
+    TouchArea {}
+    @children
+}

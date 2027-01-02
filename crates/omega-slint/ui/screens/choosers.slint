@@ -1,0 +1,273 @@
+import { Theme, HudState, HudActions, I18n } from "../globals.slint";
+import { ObsidianButton, ObsidianIconButton, ModalShell } from "../components.slint";
+import { InstancesState, InstancesActions } from "instances.slint";
+import { CatalogState, CatalogActions } from "modrinth.slint";
+
+component ChoiceHeader inherits HorizontalLayout {
+    in property <string> title;
+    callback close;
+    height: 36px;
+    Text {
+        text: root.title;
+        color: Theme.text-primary;
+        font-size: 20px;
+        font-weight: 800;
+        vertical-alignment: center;
+        horizontal-stretch: 1;
+        overflow: elide;
+    }
+    ObsidianIconButton {
+        icon-source: @image-url("../../assets/svg/close.svg");
+        corner-radius: 17px;
+        clicked => { root.close(); }
+    }
+}
+
+component ChoiceRow inherits Rectangle {
+    in property <image> icon;
+    in property <string> title;
+    in property <string> detail;
+    in property <bool> branded;
+    in property <bool> enabled: true;
+    callback chosen;
+    height: 66px;
+    border-radius: 12px;
+    background: hit.pressed ? Theme.pressed-bg : hit.has-hover || keys.has-focus ? Theme.settings-selected-bg : Theme.surface-btn;
+    opacity: enabled ? 1 : 0.55;
+    animate background { duration: 120ms; }
+    accessible-role: button;
+    accessible-label: title + ". " + detail;
+    accessible-action-default => { if (root.enabled) { root.chosen(); } }
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 14px;
+        Rectangle {
+            width: 36px;
+            height: 36px;
+            y: 15px;
+            border-radius: 10px;
+            background: root.branded ? transparent : Theme.hover-bg;
+            Image {
+                width: root.branded ? 30px : 21px;
+                height: self.width;
+                source: root.icon;
+                colorize: root.branded ? transparent : Theme.accent-focus;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 3px;
+            horizontal-stretch: 1;
+            Text {
+                text: root.title;
+                color: Theme.text-primary;
+                font-size: 15px;
+                font-weight: 700;
+                overflow: elide;
+            }
+            Text {
+                text: root.detail;
+                color: #aab6c8;
+                font-size: 12px;
+                overflow: elide;
+            }
+        }
+        Image {
+            width: 15px;
+            height: 15px;
+            y: (parent.height - self.height) / 2;
+            source: @image-url("../../assets/svg/chevron_right.svg");
+            colorize: hit.has-hover ? Theme.accent-focus : Theme.text-muted;
+        }
+    }
+    keys := FocusScope {
+        enabled: root.enabled;
+        key-pressed(e) => {
+            if (e.text == Key.Return || e.text == " ") {
+                if (!e.repeat) { root.chosen(); }
+                return accept;
+            }
+            return reject;
+        }
+    }
+    hit := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.chosen(); }
+    }
+}
+
+export component AddAccountModal inherits ModalShell {
+    dialog-width: 470px;
+    dialog-height: HudState.offline-add-open ? 254px : 348px;
+    backdrop-clicked => { HudActions.close-overlays(); }
+    VerticalLayout {
+        padding: 22px;
+        spacing: 10px;
+        alignment: start;
+        ChoiceHeader {
+            title: HudState.offline-add-open ? I18n.offline-account : I18n.add-account;
+            close => { HudActions.close-overlays(); }
+        }
+        if !HudState.offline-add-open : Text {
+            text: I18n.localize("Як ви граєте?", "Как вы играете?", "How do you play?");
+            font-size: 14px;
+            color: #aab6c8;
+        }
+        if !HudState.offline-add-open : ChoiceRow {
+            icon: @image-url("../../assets/svg/microsoft.svg");
+            branded: true;
+            enabled: !HudState.ms-auth-busy;
+            title: HudState.ms-auth-busy ? I18n.authorizing : "Microsoft";
+            detail: I18n.localize("Ліцензія Minecraft Java Edition", "Лицензия Minecraft Java Edition", "Minecraft Java Edition license");
+            chosen => { HudActions.close-overlays(); HudActions.login-microsoft(); }
+        }
+        if !HudState.offline-add-open : ChoiceRow {
+            icon: @image-url("../../assets/svg/ely.svg");
+            branded: true;
+            title: "Ely.by";
+            enabled: HudState.active-account-type != "microsoft";
+            detail: self.enabled ? I18n.localize("Скін за ніком Ely.by", "Скин по нику Ely.by", "Use your Ely.by skin") : I18n.ely-offline-only;
+            chosen => { HudActions.close-overlays(); HudActions.login-ely(); }
+        }
+        if !HudState.offline-add-open : ChoiceRow {
+            icon: @image-url("../../assets/svg/user.svg");
+            title: I18n.offline-account;
+            detail: I18n.localize("Гра за ніком без входу", "Игра по нику без авторизации", "Play with a nickname without signing in");
+            chosen => { HudState.offline-add-open = true; }
+        }
+        if HudState.offline-add-open : VerticalLayout {
+            spacing: 12px;
+            Text { text: I18n.enter-nickname; color: Theme.text-primary; font-size: 14px; }
+            Rectangle {
+                height: 42px;
+                border-radius: 10px;
+                background: Theme.control-bg;
+                border-width: 1px;
+                border-color: nickname.has-focus ? Theme.accent-focus : transparent;
+                nickname := TextInput {
+                    x: 12px;
+                    width: parent.width - 24px;
+                    height: parent.height;
+                    color: Theme.text-primary;
+                    text <=> HudState.offline-input;
+                    font-size: 15px;
+                    accessible-label: I18n.enter-nickname;
+                    vertical-alignment: center;
+                    single-line: true;
+                    init => { self.focus(); }
+                    edited => { HudState.offline-error = ""; }
+                    accepted => { HudActions.create-offline-account(self.text); }
+                }
+            }
+            Text {
+                height: 20px;
+                text: HudState.offline-error == "" ? "A–Z, a–z, 0–9, _  ·  3–16" : HudState.offline-error;
+                color: HudState.offline-error == "" ? Theme.text-muted : Theme.danger-text;
+                font-size: 12px;
+            }
+            HorizontalLayout {
+                alignment: space-between;
+                ObsidianButton {
+                    text: I18n.back-btn;
+                    keyboard: true;
+                    clicked => { HudState.offline-add-open = false; HudState.offline-error = ""; }
+                }
+                ObsidianButton {
+                    primary: true;
+                    text: I18n.add-account;
+                    keyboard: true;
+                    enabled: HudState.offline-input != "";
+                    clicked => { HudActions.create-offline-account(HudState.offline-input); }
+                }
+            }
+        }
+    }
+}
+
+export component CreateChooser inherits ModalShell {
+    dialog-width: 534px;
+    dialog-height: 450px;
+    backdrop-clicked => { InstancesState.chooser-open = false; }
+    function catalog() {
+        InstancesState.chooser-open = false;
+        CatalogState.query = search.text;
+        CatalogState.tab = "modpacks";
+        CatalogState.loader-index = 0;
+        CatalogState.sort-index = 0;
+        CatalogActions.request-page(1);
+        HudActions.navigate("modrinth");
+    }
+    function import-archive(pick: bool) {
+        InstancesState.chooser-open = false;
+        InstancesState.import-from-chooser = true;
+        InstancesState.import-path = "";
+        InstancesActions.open-import-modal();
+        if (pick) { InstancesActions.pick-import-file(); }
+    }
+    VerticalLayout {
+        padding: 22px;
+        spacing: 10px;
+        ChoiceHeader {
+            title: I18n.create-modal-title;
+            close => { InstancesState.chooser-open = false; }
+        }
+        Rectangle {
+            height: 40px;
+            background: Theme.control-bg;
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: search.has-focus ? Theme.accent-focus : transparent;
+            if search.text == "" : Text {
+                x: 12px;
+                text: I18n.localize("Знайти збірку в каталозі", "Найти сборку в каталоге", "Find a modpack in the catalog");
+                color: Theme.text-muted;
+                vertical-alignment: center;
+                font-size: 14px;
+            }
+            search := TextInput {
+                x: 12px;
+                width: parent.width - 62px;
+                height: parent.height;
+                color: Theme.text-primary;
+                accessible-label: I18n.catalog-search-ph;
+                single-line: true;
+                vertical-alignment: center;
+                font-size: 14px;
+                init => { self.focus(); }
+                accepted => { root.catalog(); }
+            }
+            ObsidianIconButton {
+                x: parent.width - 38px;
+                y: 3px;
+                icon-source: @image-url("../../assets/svg/search.svg");
+                clicked => { root.catalog(); }
+            }
+        }
+        ChoiceRow {
+            icon: @image-url("../../assets/svg/package.svg");
+            title: I18n.localize("З нуля", "Создать с нуля", "Custom setup");
+            detail: I18n.localize("Версія гри, завантажувач і пам’ять", "Версия игры, загрузчик и память", "Game version, loader and memory");
+            chosen => { InstancesState.chooser-open = false; InstancesActions.open-create-modal(); }
+        }
+        ChoiceRow {
+            icon: @image-url("../../assets/svg/puzzle.svg");
+            title: I18n.localize("Вибрати в каталозі", "Выбрать в каталоге", "Browse modpacks");
+            detail: "Modrinth · CurseForge";
+            chosen => { root.catalog(); }
+        }
+        ChoiceRow {
+            icon: @image-url("../../assets/svg/upload.svg");
+            title: I18n.localize("Імпорт із файлу", "Импорт из файла", "Import from file");
+            detail: "Modrinth, Prism Launcher, CurseForge · .mrpack, .zip, .omega";
+            chosen => { root.import-archive(true); }
+        }
+        ChoiceRow {
+            icon: @image-url("../../assets/svg/download.svg");
+            title: I18n.localize("Імпорт за посиланням", "Импорт по ссылке", "Import from link");
+            detail: I18n.localize("Шаблон Omega або шлях до архіву", "Шаблон Omega или путь к архиву", "Omega template or local archive path");
+            chosen => { root.import-archive(false); }
+        }
+    }
+}

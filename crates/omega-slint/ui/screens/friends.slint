@@ -83,8 +83,6 @@ export component FriendsScreenView inherits Rectangle {
         y: (parent.height - self.height) / 2;
         border-radius: 14px;
         background: #0d1117f2;
-        border-width: 1px;
-        border-color: #ffffff1f;
 
         VerticalLayout {
             padding: 24px;
@@ -129,8 +127,6 @@ export component FriendsScreenView inherits Rectangle {
             height: 52px;
             border-radius: 10px;
             background: #141c2c;
-            border-width: 1px;
-            border-color: #38bdf866;
 
             HorizontalLayout {
                 padding-left: 14px;
@@ -205,8 +201,6 @@ export component FriendsScreenView inherits Rectangle {
                     width: fc-row.preferred-width + 16px;
                     border-radius: 9px;
                     background: #101520eb;
-                    border-width: 1px;
-                    border-color: FriendsState.realtime-connected ? #22c55e59 : #ffffff1a;
 
                     fc-row := HorizontalLayout {
                         padding-left: 10px;
@@ -271,8 +265,6 @@ export component FriendsScreenView inherits Rectangle {
                     height: 70px;
                     border-radius: 12px;
                     background: #0d1117eb;
-                    border-width: 1px;
-                    border-color: fr.status == "in_game" ? #38bdf866 : (fr.status == "online" ? #22c55e44 : #ffffff14);
 
                     HorizontalLayout {
                         padding: 12px;
@@ -376,8 +368,6 @@ export component FriendsScreenView inherits Rectangle {
                     height: 60px;
                     border-radius: 10px;
                     background: #0d1117eb;
-                    border-width: 1px;
-                    border-color: #ffffff1a;
 
                     HorizontalLayout {
                         padding: 12px;
@@ -426,8 +416,6 @@ export component FriendsScreenView inherits Rectangle {
                 width: 210px;
                 border-radius: 12px;
                 background: #0d1117eb;
-                border-width: 1px;
-                border-color: #ffffff18;
 
                 ScrollView {
                     VerticalLayout {
@@ -462,8 +450,6 @@ export component FriendsScreenView inherits Rectangle {
                 horizontal-stretch: 1;
                 border-radius: 12px;
                 background: #0d1117eb;
-                border-width: 1px;
-                border-color: #ffffff18;
 
                 VerticalLayout {
                     padding: 14px;
@@ -489,8 +475,6 @@ export component FriendsScreenView inherits Rectangle {
                                     height: mtxt.preferred-height + 16px;
                                     border-radius: 10px;
                                     background: msg.from-me ? #252e40 : #182030;
-                                    border-width: 1px;
-                                    border-color: msg.from-me ? #ffffff38 : #ffffff18;
                                     mtxt := Text {
                                         x: 12px;
                                         y: 8px;
@@ -599,8 +583,6 @@ export component FriendsScreenView inherits Rectangle {
                         height: 56px;
                         border-radius: 10px;
                         background: #0d1117eb;
-                        border-width: 1px;
-                        border-color: #ffffff1a;
                         HorizontalLayout {
                             padding: 12px;
                             spacing: 12px;

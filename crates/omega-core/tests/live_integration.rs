@@ -19,6 +19,31 @@ fn real_data_dir() -> PathBuf {
 }
 
 #[tokio::test]
+#[ignore = "Uses the public Modrinth and CurseForge catalog APIs"]
+async fn live_catalog_pages_preserve_order_and_size() {
+    use omega_core::catalog::search_catalog_page;
+
+    for source in [CatalogSource::Modrinth, CatalogSource::CurseForge] {
+        let mut params = CatalogSearchParams {
+            source,
+            tab: CatalogTab::Modpacks,
+            sort: CatalogSort::Downloads,
+            ..Default::default()
+        };
+        let first = search_catalog_page(&params).await.unwrap();
+        assert_eq!(first.items.len(), 10);
+        assert!(first.total >= 110);
+        params.offset = 10;
+        params.limit = 100;
+        let next = search_catalog_page(&params).await.unwrap();
+        assert_eq!(next.items.len(), 100);
+        assert!(first.items.iter().all(|a| next.items.iter().all(|b| a.id != b.id)));
+        assert!(next.items.windows(2).all(|pair| pair[0].downloads >= pair[1].downloads));
+        println!("{source:?} returned {} results and {} on page two", first.total, next.items.len());
+    }
+}
+
+#[tokio::test]
 #[ignore]
 async fn live_catalog_modrinth_curseforge_and_details() {
     let mr = search_catalog(&CatalogSearchParams {

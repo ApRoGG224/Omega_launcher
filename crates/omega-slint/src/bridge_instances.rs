@@ -1061,9 +1061,9 @@ pub fn wire_instances(
             tokio::spawn(async move {
                 let title = tr(
                     lang,
-                    "Оберіть архів (.mrpack, .zip)",
-                    "Выберите архив (.mrpack, .zip)",
-                    "Choose archive (.mrpack, .zip)",
+                    "Оберіть архів (.mrpack, .zip, .omega)",
+                    "Выберите архив (.mrpack, .zip, .omega)",
+                    "Choose archive (.mrpack, .zip, .omega)",
                 );
                 let picked = tokio::task::spawn_blocking(move || {
                     pick_file_native(title, "*.mrpack *.zip *.omega")
@@ -1075,7 +1075,9 @@ pub fn wire_instances(
                     let p_str = path.to_string_lossy().to_string();
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(win) = ui_inner.upgrade() {
-                            win.global::<InstancesState>().set_import_path(p_str.clone().into());
+                            let st = win.global::<InstancesState>();
+                            if !st.get_import_modal_open() || st.get_import_busy() { return; }
+                            st.set_import_path(p_str.clone().into());
                             win.global::<InstancesActions>().invoke_inspect_import_path(p_str.into());
                         }
                     });

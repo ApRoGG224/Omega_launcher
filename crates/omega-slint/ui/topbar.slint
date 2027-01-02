@@ -1,7 +1,8 @@
 // Layer 2: HUD TopBar, Account Popover Dropdown, Tooltips, and Home Flank Controls.
+import { FramePanel } from "frame.slint";
 import { ScrollView } from "std-widgets.slint";
 import { Theme, I18n, HudState, HudActions } from "globals.slint";
-import { InstanceIconBadge, PixelSpinner } from "components.slint";
+import { InstanceIconBadge, ObsidianButton } from "components.slint";
 
 export component HudTooltip inherits Rectangle {
     in property <string> text: "";
@@ -116,21 +117,15 @@ component TopNavButton inherits Rectangle {
     height: 36px;
     border-radius: 9px;
 
-    property <color> base-bg: is-play-btn ? (running ? #7e3230 : #1e2634)
-                          : (Theme.topbar-custom-enabled ? Theme.topbar-btn-bg : #161b25);
-    property <color> hover-bg: is-play-btn ? (running ? #9e403d : #273245)
-                           : (Theme.topbar-custom-enabled ? Theme.topbar-btn-hover : #212938);
-    property <color> act-bg: is-play-btn && running ? #7e3230
-                         : (Theme.topbar-custom-enabled ? Theme.topbar-btn-active : #252f42);
-
-    background: active ? act-bg : (touch.has-hover ? hover-bg : base-bg);
-    border-width: 1px;
-    border-color: is-play-btn && running ? #9e4a46
-                : active ? (Theme.topbar-custom-enabled ? Theme.topbar-accent : #ffffff42)
-                : (touch.has-hover ? #ffffff2e : (Theme.topbar-custom-enabled ? Theme.topbar-btn-border : #ffffff14));
-
+    background: is-play-btn && running ? Theme.danger-fill
+        : touch.pressed ? Theme.pressed-bg
+        : active ? (Theme.topbar-custom-enabled ? Theme.topbar-btn-active : Theme.settings-selected-bg)
+        : touch.has-hover ? (Theme.topbar-custom-enabled ? Theme.topbar-btn-hover : Theme.hover-bg)
+        : transparent;
     animate background { duration: 120ms; }
-    animate border-color { duration: 120ms; }
+    accessible-role: button;
+    accessible-label: tooltip;
+    accessible-action-default => { root.clicked(); }
 
     Image {
         source: root.icon-source;
@@ -139,7 +134,7 @@ component TopNavButton inherits Rectangle {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         colorize: root.is-play-btn && root.running ? #faefee
-                : (root.active || touch.has-hover ? #ffffff : #cbd5e1);
+                : (root.active || touch.has-hover ? Theme.accent-focus : #b4c0d0);
     }
 
     touch := TouchArea {
@@ -190,11 +185,8 @@ export component SoundButton inherits Rectangle {
     height: 38px;
     border-radius: 10px;
     background: muted ? #ef44441a : (touch.has-hover ? #141b28f0 : #0d111ae0);
-    border-width: 1px;
-    border-color: muted ? #ef444459 : (touch.has-hover ? #ffffff33 : #ffffff14);
 
     animate background { duration: 120ms; }
-    animate border-color { duration: 120ms; }
 
     Image {
         source: root.muted ? @image-url("../assets/svg/volume_off.svg") : @image-url("../assets/svg/volume.svg");
@@ -221,17 +213,14 @@ export component SoundButton inherits Rectangle {
 
 export component TopBarSlot inherits HorizontalLayout {
     in property <string> item-id;
+    in property <bool> compact;
 
     if item-id == "profile" : prof-btn := Rectangle {
         height: 36px;
         width: prof-row.preferred-width;
         border-radius: 9px;
-        background: HudState.account-dropdown-open ? #ffffff24
-                  : (prof-touch.has-hover ? #ffffff18 : #ffffff0b);
-        border-width: 1px;
-        border-color: HudState.account-dropdown-open ? #ffffff40
-                    : (prof-touch.has-hover ? #ffffff2b : #ffffff14);
-
+        background: HudState.account-dropdown-open ? Theme.settings-selected-bg
+                  : (prof-touch.has-hover ? Theme.hover-bg : transparent);
         animate background { duration: 120ms; }
 
         prof-row := HorizontalLayout {
@@ -248,7 +237,7 @@ export component TopBarSlot inherits HorizontalLayout {
                 colorize: #94a3b8;
             }
 
-            Text {
+            if !root.compact : Text {
                 max-width: 112px;
                 text: HudState.active-account != "" ? HudState.active-account : I18n.guest-label;
                 color: #f2f4f8;
@@ -265,8 +254,6 @@ export component TopBarSlot inherits HorizontalLayout {
                 y: 5px;
                 border-radius: 6px;
                 background: #0a0c12;
-                border-width: 1px;
-                border-color: #ffffff20;
                 clip: true;
 
                 Image {
@@ -461,13 +448,10 @@ export component TopBarSlot inherits HorizontalLayout {
     }
 }
 
-export component TopBar inherits Rectangle {
-    height: 46px;
+export component TopBar inherits FramePanel {
+    in property <bool> compact;
+    height: 52px;
     width: layout-row.preferred-width;
-    border-radius: 12px;
-    background: Theme.topbar-custom-enabled ? Theme.topbar-bg-brush : #0d111ae6;
-    border-width: 1px;
-    border-color: Theme.topbar-custom-enabled ? Theme.topbar-border : #ffffff1a;
 
     // Baked customizer grain texture clipped smoothly inside border radius
     if Theme.topbar-custom-enabled : Rectangle {
@@ -475,7 +459,8 @@ export component TopBar inherits Rectangle {
         y: 1px;
         width: parent.width - 2px;
         height: parent.height - 2px;
-        border-radius: 11px;
+        border-radius: 16px;
+        background: Theme.topbar-bg-brush;
         clip: true;
 
         Image {
@@ -489,13 +474,14 @@ export component TopBar inherits Rectangle {
     layout-row := HorizontalLayout {
         padding-left: 8px;
         padding-right: 8px;
-        padding-top: 5px;
-        padding-bottom: 5px;
-        spacing: 5px;
+        padding-top: 7px;
+        padding-bottom: 9px;
+        spacing: root.compact ? 3px : 5px;
         alignment: center;
 
         for item-id in HudState.topbar-layout : TopBarSlot {
             item-id: item-id;
+            compact: root.compact;
         }
     }
 }
@@ -560,9 +546,7 @@ export component TopBarAccountDropdown inherits Rectangle {
                 for acc[idx] in HudState.accounts : Rectangle {
                     height: 44px;
                     border-radius: 9px;
-                    background: acc.selected ? #252e40 : (acc-touch.has-hover ? #ffffff19 : #ffffff0d);
-                    border-width: 1px;
-                    border-color: acc.selected ? #ffffff47 : #ffffff17;
+                    background: acc.selected ? Theme.settings-selected-bg : (acc-touch.has-hover ? Theme.hover-bg : transparent);
 
                     animate background { duration: 120ms; }
 
@@ -643,8 +627,6 @@ export component TopBarAccountDropdown inherits Rectangle {
                             y: 10px;
                             border-radius: 6px;
                             background: del-touch.has-hover ? #ef444429 : transparent;
-                            border-width: 1px;
-                            border-color: del-touch.has-hover ? #f8717159 : transparent;
 
                             Image {
                                 width: 13px;
@@ -671,189 +653,13 @@ export component TopBarAccountDropdown inherits Rectangle {
             background: #ffffff14;
         }
 
-        // Microsoft login action
-        Rectangle {
-            height: 38px;
-            border-radius: 9px;
-            background: ms-touch.has-hover && !HudState.ms-auth-busy ? #00a4ef28 : #00a4ef14;
-            border-width: 1px;
-            border-color: ms-touch.has-hover && !HudState.ms-auth-busy ? #00a4ef80 : #00a4ef40;
-
-            animate background { duration: 120ms; }
-
-            HorizontalLayout {
-                alignment: center;
-                spacing: 8px;
-
-                if HudState.ms-auth-busy : PixelSpinner {
-                    size: 14px;
-                    y: 12px;
-                    block-color: #60a5fa;
-                }
-                if !HudState.ms-auth-busy : Image {
-                    width: 13px;
-                    height: 13px;
-                    y: 12.5px;
-                    source: @image-url("../assets/svg/microsoft.svg");
-                }
-
-                Text {
-                    text: HudState.ms-auth-busy ? I18n.authorizing : I18n.login-microsoft;
-                    color: #f2f4f8;
-                    font-family: Theme.font-ui;
-                    font-size: 12.5px;
-                    font-weight: 700;
-                    vertical-alignment: center;
-                }
-            }
-
-            ms-touch := TouchArea {
-                enabled: !HudState.ms-auth-busy;
-                mouse-cursor: HudState.ms-auth-busy ? default : pointer;
-                clicked => { HudActions.login-microsoft(); }
-            }
-        }
-
-        // Inline offline add trigger or nickname input form
-        if !HudState.offline-add-open : Rectangle {
-            height: 38px;
-            border-radius: 9px;
-            background: off-touch.has-hover ? #ffffff1a : #ffffff0a;
-            border-width: 1px;
-            border-color: off-touch.has-hover ? #ffffff3d : #ffffff1f;
-
-            animate background { duration: 120ms; }
-
-            HorizontalLayout {
-                alignment: center;
-                spacing: 8px;
-
-                Image {
-                    width: 14px;
-                    height: 14px;
-                    y: 12px;
-                    source: @image-url("../assets/svg/user.svg");
-                    colorize: #e2e8f0;
-                }
-
-                Text {
-                    text: I18n.add-offline;
-                    color: #f2f4f8;
-                    font-family: Theme.font-ui;
-                    font-size: 12.5px;
-                    font-weight: 700;
-                    vertical-alignment: center;
-                }
-            }
-
-            off-touch := TouchArea {
-                mouse-cursor: pointer;
-                clicked => {
-                    HudState.offline-add-open = true;
-                    HudState.offline-error = "";
-                }
-            }
-        }
-
-        if HudState.offline-add-open : VerticalLayout {
-            spacing: 4px;
-
-            HorizontalLayout {
-                spacing: 5px;
-                height: 38px;
-
-                Rectangle {
-                    horizontal-stretch: 1;
-                    height: 38px;
-                    border-radius: 8px;
-                    background: #090c14;
-                    border-width: 1px;
-                    border-color: nick-input.has-focus ? #60a5fa : #ffffff24;
-
-                    nick-input := TextInput {
-                        x: 10px;
-                        width: parent.width - 20px;
-                        height: 38px;
-                        text <=> HudState.offline-input;
-                        color: #f2f4f8;
-                        font-family: Theme.font-ui;
-                        font-size: 12.5px;
-                        vertical-alignment: center;
-                        accepted => {
-                            HudActions.create-offline-account(HudState.offline-input);
-                        }
-                    }
-
-                    if HudState.offline-input == "" : Text {
-                        x: 10px;
-                        width: parent.width - 20px;
-                        height: 38px;
-                        text: I18n.enter-nickname;
-                        color: #64748b;
-                        font-family: Theme.font-ui;
-                        font-size: 12px;
-                        vertical-alignment: center;
-                    }
-                }
-
-                Rectangle {
-                    width: 38px;
-                    height: 38px;
-                    border-radius: 8px;
-                    background: sub-touch.has-hover ? #3b82f6 : #2563eb;
-                    border-width: 1px;
-                    border-color: #ffffff33;
-
-                    Image {
-                        width: 15px;
-                        height: 15px;
-                        x: 11.5px;
-                        y: 11.5px;
-                        source: @image-url("../assets/svg/plus.svg");
-                    }
-
-                    sub-touch := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => {
-                            HudActions.create-offline-account(HudState.offline-input);
-                        }
-                    }
-                }
-
-                Rectangle {
-                    width: 32px;
-                    height: 38px;
-                    border-radius: 8px;
-                    background: can-touch.has-hover ? #ffffff1a : #ffffff0d;
-                    border-width: 1px;
-                    border-color: #ffffff1a;
-
-                    Image {
-                        width: 13px;
-                        height: 13px;
-                        x: 9.5px;
-                        y: 12.5px;
-                        source: @image-url("../assets/svg/close.svg");
-                        colorize: #94a3b8;
-                    }
-
-                    can-touch := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => {
-                            HudState.offline-add-open = false;
-                            HudState.offline-error = "";
-                        }
-                    }
-                }
-            }
-
-            if HudState.offline-error != "" : Text {
-                text: HudState.offline-error;
-                color: #f87171;
-                font-family: Theme.font-ui;
-                font-size: 11px;
-                font-weight: 600;
-            }
+        ObsidianButton {
+            text: I18n.add-account;
+            primary: true;
+            keyboard: true;
+            has-icon: true;
+            icon-source: @image-url("../assets/svg/plus.svg");
+            clicked => { HudActions.open-add-account(); }
         }
 
         // Omega network status / login link
@@ -863,8 +669,6 @@ export component TopBarAccountDropdown inherits Rectangle {
             background: HudState.omega-logged-in
                 ? (omg-touch.has-hover ? #252e40 : #1a2232)
                 : (omg-touch.has-hover ? #ffffff14 : #ffffff08);
-            border-width: 1px;
-            border-color: HudState.omega-logged-in ? #38bdf866 : #ffffff14;
 
             HorizontalLayout {
                 padding-left: 10px;

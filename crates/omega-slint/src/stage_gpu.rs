@@ -51,6 +51,10 @@ async fn shared_metal_device() -> Option<(WGPUConfiguration, StageGpu)> {
         })
         .await
         .ok()?;
+    // Initialize wgpu's debug lock tracer before Slint stores the queue in thread-local
+    // state. On macOS the queue must drop while that tracer is still available.
+    #[cfg(debug_assertions)]
+    let _ = device.poll(wgpu::PollType::Poll);
     let context = GpuContext {
         device: device.clone(),
         queue: queue.clone(),

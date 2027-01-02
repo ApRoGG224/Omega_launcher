@@ -1,0 +1,46 @@
+import { Theme } from "globals.slint";
+
+export global Loaders {
+    pure public function icon(name: string) -> image {
+        return name == "Fabric" || name == "fabric" ? @image-url("../assets/svg/fabric.svg")
+            : name == "Forge" || name == "forge" ? @image-url("../assets/svg/forge.svg")
+            : name == "NeoForge" || name == "neoforge" ? @image-url("../assets/svg/neoforge.svg")
+            : name == "Quilt" || name == "quilt" ? @image-url("../assets/svg/quilt.svg")
+            : @image-url("../assets/svg/package.svg");
+    }
+    pure public function tint(name: string) -> color {
+        return name == "Fabric" || name == "fabric" ? #e8b897
+            : name == "Forge" || name == "forge" ? #9ba2ff
+            : name == "NeoForge" || name == "neoforge" ? #ff995b
+            : name == "Quilt" || name == "quilt" ? #d39aff
+            : Theme.text-primary;
+    }
+}
+
+export component LoaderBadge inherits Rectangle {
+    in property <string> name;
+    in property <length> label-size: 12px;
+    height: 24px;
+    width: label.preferred-width + label-size + 18px;
+    border-radius: 6px;
+    background: Loaders.tint(name).with-alpha(0.1);
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 6px;
+        spacing: 4px;
+        Image {
+            width: root.label-size + 2px;
+            height: self.width;
+            y: (parent.height - self.height) / 2;
+            source: Loaders.icon(root.name);
+            colorize: Loaders.tint(root.name);
+        }
+        label := Text {
+            text: root.name;
+            color: Loaders.tint(root.name);
+            font-size: root.label-size;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+    }
+}

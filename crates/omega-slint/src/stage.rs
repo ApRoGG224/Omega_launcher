@@ -99,7 +99,7 @@ pub fn sync(ui: &MainWindow) -> bool {
         ui.get_active_screen() == "home",
         ui.window().is_visible(),
         ui.window().is_minimized(),
-        FOCUSED.get() && !OCCLUDED.get(),
+        FOCUSED.get() && !OCCLUDED.get() && !ui.global::<HudState>().get_add_account_open(),
     );
     PLAYBACK.with_borrow_mut(|slot| {
         if let Some(playback) = slot {

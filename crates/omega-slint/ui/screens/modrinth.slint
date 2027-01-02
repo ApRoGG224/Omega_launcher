@@ -1,7 +1,9 @@
-// Modrinth & CurseForge Unified Catalog Screen with uniform 142px cards, pre-blurred ambient backdrops, & Cart.
+// Modrinth & CurseForge Unified Catalog Screen with uniform cards, pre-blurred ambient backdrops, & Cart.
 import { ScrollView } from "std-widgets.slint";
 import { Theme, I18n, HudState, HudActions } from "../globals.slint";
 import { ObsidianButton, InstanceIconBadge } from "../components.slint";
+import { LoaderBadge } from "../loaders.slint";
+import { CatalogPicker } from "catalog-picker.slint";
 import { InstancesActions } from "instances.slint";
 
 export struct CatalogCardEntry {
@@ -59,23 +61,25 @@ export struct CatalogDetailVersionEntry {
 }
 
 export global CatalogState {
-    in-out property <string> source: "Modrinth"; // "Modrinth" | "CurseForge"
+    in-out property <int> provider-index;
+    out property <[string]> providers: ["Modrinth", "CurseForge"];
+    out property <string> source: providers[provider-index];
     in-out property <string> tab: "mods"; // "mods" | "shaders" | "tex" | "modpacks"
     in-out property <string> query: "";
-    in-out property <string> loader: ""; // "" | "fabric" | "forge" | "neoforge" | "quilt"
-    in-out property <string> sort: "p"; // "p" | "r" | "u"
-    in-out property <bool> loader-dropdown-open: false;
-    in-out property <bool> sort-dropdown-open: false;
-
-    in-out property <bool> loading: false;
-    in-out property <bool> loading-more: false;
-    in-out property <bool> loading-prev: false;
-    in-out property <bool> has-more: true;
-    in-out property <int> window-start: 0;
-    in-out property <length> scroll-y: 0px;
-    in-out property <length> viewport-height;
-    in-out property <bool> applying-page;
-    in-out property <int> page-revision;
+    in-out property <int> loader-index;
+    out property <[string]> loaders: ["", "Fabric", "Forge", "NeoForge", "Quilt"];
+    out property <string> loader: loaders[loader-index];
+    in-out property <int> sort-index;
+    out property <[string]> sorts: ["relevance", "downloads", source == "Modrinth" ? "followers" : "popular", "published", "updated"];
+    out property <string> sort: sorts[sort-index];
+    in-out property <bool> loading;
+    in-out property <bool> initialized;
+    in-out property <int> page: 1;
+    in-out property <int> size-index: 1;
+    out property <[string]> sizes: ["5", "10", "15", "20", "50", "100"];
+    out property <int> page-size: sizes[size-index].to-float();
+    in-out property <int> total;
+    out property <int> page-count: max(1, ceil(total / page-size));
     in-out property <string> error: "";
     in-out property <[CatalogRow]> rows: [];
 
@@ -103,26 +107,11 @@ export global CatalogState {
     in-out property <string> detail-selected-version-id: "";
     in-out property <bool> detail-installing: false;
 
-    in-out property <string> tab-mods: "Моды";
-    in-out property <string> tab-shaders: "Шейдеры";
-    in-out property <string> tab-tex: "Текстуры";
-    in-out property <string> tab-modpacks: "Сборки";
-    in-out property <string> search-placeholder: "Поиск модов, сборок, шейдеров...";
-    in-out property <string> queue-label: "Очередь";
-    in-out property <string> install-label: "Установить";
-    in-out property <string> in-cart-label: "В очереди ✓";
-    in-out property <string> installed-label: "Установлено";
-    in-out property <string> load-more-label: "Загрузить ещё";
 }
 
 export global CatalogActions {
-    callback switch-source(string);
-    callback switch-tab(string);
-    callback search-changed(string);
-    callback set-loader(string);
-    callback set-sort(string);
-    callback load-more();
-    callback load-prev();
+    callback request-page(int);
+    callback search-changed();
     callback refresh-installed();
     callback toggle-card-action(int);
     callback open-details(int);
@@ -231,8 +220,6 @@ component CatalogInstancePicker inherits Rectangle {
         Rectangle {
             background: #101520;
             border-radius: 12px;
-            border-width: 1px;
-            border-color: #ffffff26;
         }
 
         menu-keys := FocusScope {
@@ -279,10 +266,8 @@ component CatalogInstancePicker inherits Rectangle {
                         property <bool> selected: item.id == HudState.active-instance-id;
                         height: root.row-height;
                         border-radius: 8px;
-                        background: index == root.highlighted || row-hit.has-hover ? Theme.surface-btn-hover
-                            : selected ? Theme.surface-active : transparent;
-                        border-width: index == root.highlighted ? 1px : 0px;
-                        border-color: Theme.accent-focus;
+                        background: index == root.highlighted || row-hit.has-hover ? Theme.hover-bg
+                            : selected ? Theme.settings-selected-bg : transparent;
                         accessible-role: button;
                         accessible-label: item.name + ", " + item.loader + " " + item.mc-version;
                         accessible-action-default => { root.choose(index); }
@@ -358,7 +343,12 @@ export component CatalogHeader inherits Rectangle {
         ] : CatalogTabButton {
             text: category.label;
             active: CatalogState.tab == category.id;
-            clicked => { CatalogActions.switch-tab(category.id); }
+            clicked => {
+                if (CatalogState.tab != category.id) {
+                    CatalogState.tab = category.id;
+                    CatalogActions.request-page(1);
+                }
+            }
         }
     }
 
@@ -371,10 +361,19 @@ export component CatalogHeader inherits Rectangle {
 
         CatalogInstancePicker {}
 
-        for provider in ["Modrinth", "CurseForge"] : CatalogTabButton {
-            text: provider;
-            active: CatalogState.source == provider;
-            clicked => { CatalogActions.switch-source(provider); }
+        CatalogPicker {
+            width: 153px;
+            kind: "provider";
+            description: I18n.localize("Джерело", "Источник", "Source");
+            choices: CatalogState.providers;
+            selected-index: CatalogState.provider-index;
+            chosen(value) => {
+                CatalogState.provider-index = value;
+                if (CatalogState.sort-index == 2) {
+                    CatalogState.sort-index = 0;
+                }
+                CatalogActions.request-page(1);
+            }
         }
     }
 }
@@ -382,8 +381,9 @@ export component CatalogHeader inherits Rectangle {
 export component ModrinthScreenView inherits Rectangle {
     background: transparent;
 
+    private property <length> card-height: root.height < 410px ? 138px : 142px;
     catalog-layout := VerticalLayout {
-        spacing: 12px;
+        spacing: root.height < 410px ? 8px : 12px;
         padding: 4px;
 
         // Filter & Search Row (Custom Obsidian Dropdowns)
@@ -394,9 +394,9 @@ export component ModrinthScreenView inherits Rectangle {
                 horizontal-stretch: 1;
                 height: 38px;
                 border-radius: 10px;
-                background: #090c11eb;
+                background: Theme.surface-btn;
                 border-width: 1px;
-                border-color: qin.has-focus ? #5796dc : #ffffff18;
+                border-color: qin.has-focus ? Theme.accent-focus : transparent;
 
                 qin := TextInput {
                     x: 12px;
@@ -407,8 +407,8 @@ export component ModrinthScreenView inherits Rectangle {
                     font-family: Theme.font-ui;
                     font-size: 13px;
                     vertical-alignment: center;
-                    edited => { CatalogActions.search-changed(CatalogState.query); }
-                    accepted => { CatalogActions.search-changed(CatalogState.query); }
+                    edited => { CatalogActions.search-changed(); }
+                    accepted => { CatalogActions.request-page(1); }
                 }
 
                 if CatalogState.query == "" : Text {
@@ -416,6 +416,7 @@ export component ModrinthScreenView inherits Rectangle {
                     width: parent.width - 44px;
                     height: 38px;
                     text: I18n.catalog-search-ph;
+                    overflow: elide;
                     color: #64748b;
                     font-family: Theme.font-ui;
                     font-size: 12.5px;
@@ -432,84 +433,48 @@ export component ModrinthScreenView inherits Rectangle {
                 }
             }
 
-            // Custom Loader Filter Pill
-            loader-filter := Rectangle {
-                width: 146px;
+            if CatalogState.tab == "mods" || CatalogState.tab == "modpacks" : CatalogPicker {
+                width: 162px;
                 height: 38px;
-                border-radius: 10px;
-                background: #0d1117eb;
-                border-width: 1px;
-                border-color: CatalogState.loader-dropdown-open ? #5796dc : #ffffff18;
-
-                HorizontalLayout {
-                    padding-left: 12px;
-                    padding-right: 10px;
-                    spacing: 6px;
-                    Text {
-                        horizontal-stretch: 1;
-                        min-width: 0px;
-                        text: CatalogState.loader == "" ? I18n.all-loaders : I18n.loader-prefix + " " + CatalogState.loader;
-                        color: #e6e8ec;
-                        font-family: Theme.font-ui;
-                        font-size: 12px;
-                        font-weight: 700;
-                        vertical-alignment: center;
-                        overflow: elide;
-                    }
-                    Image {
-                        width: 13px;
-                        height: 13px;
-                        y: 12.5px;
-                        source: @image-url("../../assets/svg/chevron_down.svg");
-                        colorize: #8b919c;
-                    }
-                }
-                TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => {
-                        CatalogState.loader-dropdown-open = !CatalogState.loader-dropdown-open;
-                        CatalogState.sort-dropdown-open = false;
-                    }
+                kind: "loader";
+                description: I18n.loader-label;
+                choices: CatalogState.loaders;
+                labels: [I18n.all-loaders, "Fabric", "Forge", "NeoForge", "Quilt"];
+                selected-index: CatalogState.loader-index;
+                chosen(value) => {
+                    CatalogState.loader-index = value;
+                    CatalogActions.request-page(1);
                 }
             }
-
-            // Custom Sort Pill
-            sort-filter := Rectangle {
-                width: 170px;
+            CatalogPicker {
+                width: 192px;
                 height: 38px;
-                border-radius: 10px;
-                background: #0d1117eb;
-                border-width: 1px;
-                border-color: CatalogState.sort-dropdown-open ? #5796dc : #ffffff18;
-
-                HorizontalLayout {
-                    padding-left: 12px;
-                    padding-right: 10px;
-                    alignment: space-between;
-                    Text {
-                        text: CatalogState.sort == "r" ? I18n.sort-relevance
-                            : (CatalogState.sort == "u" ? I18n.sort-updated : I18n.sort-popular);
-                        color: #f2f4f8;
-                        font-family: Theme.font-ui;
-                        font-size: 12px;
-                        font-weight: 700;
-                        vertical-alignment: center;
-                        overflow: elide;
-                    }
-                    Image {
-                        width: 13px;
-                        height: 13px;
-                        y: 12.5px;
-                        source: @image-url("../../assets/svg/chevron_down.svg");
-                        colorize: #94a3b8;
-                    }
+                kind: "sort";
+                description: I18n.localize("Сортування", "Сортировка", "Sort");
+                choices: CatalogState.sorts;
+                labels: [
+                    I18n.sort-relevance,
+                    I18n.localize("Завантаження", "Скачивания", "Downloads"),
+                    CatalogState.source == "Modrinth" ? I18n.localize("Підписники", "Подписчики", "Followers") : I18n.sort-popular,
+                    I18n.localize("Дата публікації", "Дата публикации", "Date published"),
+                    I18n.localize("Дата оновлення", "Дата обновления", "Date updated")
+                ];
+                selected-index: CatalogState.sort-index;
+                chosen(value) => {
+                    CatalogState.sort-index = value;
+                    CatalogActions.request-page(1);
                 }
-                TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => {
-                        CatalogState.sort-dropdown-open = !CatalogState.sort-dropdown-open;
-                        CatalogState.loader-dropdown-open = false;
-                    }
+            }
+            CatalogPicker {
+                width: 96px;
+                height: 38px;
+                kind: "size";
+                description: I18n.localize("На сторінці", "На странице", "Per page");
+                choices: CatalogState.sizes;
+                selected-index: CatalogState.size-index;
+                chosen(value) => {
+                    CatalogState.size-index = value;
+                    CatalogActions.request-page(1);
                 }
             }
         }
@@ -519,23 +484,18 @@ export component ModrinthScreenView inherits Rectangle {
             vertical-stretch: 1;
             background: transparent;
             clip: true;
-            init => { CatalogState.viewport-height = self.height; }
-            changed height => { CatalogState.viewport-height = self.height; }
-
             if CatalogState.loading : VerticalLayout {
                 width: parent.width;
                 alignment: start;
-                spacing: 12px;
+                spacing: root.height < 410px ? 8px : 12px;
                 for _ in 4 : HorizontalLayout {
-                    height: 142px;
+                    height: root.card-height;
                     spacing: 12px;
                     for _ in 2 : Rectangle {
                         horizontal-stretch: 1;
-                        height: 142px;
+                        height: root.card-height;
                         background: Theme.card-bg;
                         border-radius: 12px;
-                        border-width: 1px;
-                        border-color: Theme.card-border;
                         Rectangle {
                             x: 16px;
                             y: 16px;
@@ -556,91 +516,46 @@ export component ModrinthScreenView inherits Rectangle {
                 }
             }
 
-            if !CatalogState.loading && CatalogState.error != "" && CatalogState.rows.length == 0 : Text {
-                text: CatalogState.error;
-                color: #f87171;
-                font-family: Theme.font-ui;
-                font-size: 13px;
-                horizontal-alignment: center;
-                vertical-alignment: center;
+            if !CatalogState.loading && CatalogState.rows.length == 0 : VerticalLayout {
+                alignment: center;
+                spacing: 12px;
+                Text {
+                    text: CatalogState.error != "" ? CatalogState.error
+                        : I18n.localize("Нічого не знайдено", "Ничего не найдено", "No results");
+                    color: CatalogState.error != "" ? Theme.danger-text : Theme.text-muted;
+                    font-size: 14px;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+                if CatalogState.error != "" : HorizontalLayout {
+                    alignment: center;
+                    ObsidianButton {
+                        text: I18n.localize("Повторити", "Повторить", "Retry");
+                        keyboard: true;
+                        active: true;
+                        clicked => { CatalogActions.request-page(CatalogState.page); }
+                    }
+                }
             }
 
-            if !CatalogState.loading : cat-scroll := ScrollView {
-                content-y <=> CatalogState.scroll-y;
-
-                property <length> last-input-y;
-                property <int> idle-ticks;
-                property <int> page-revision: CatalogState.page-revision;
-                function fill-viewport() {
-                    if (self.visible-height > 0px && self.content-height <= self.visible-height
-                        && CatalogState.rows.length > 0 && CatalogState.has-more
-                        && !CatalogState.applying-page && !CatalogState.loading
-                        && !CatalogState.loading-more && !CatalogState.loading-prev)
-                    {
-                        CatalogActions.load-more();
-                    }
-                }
-                init => {
-                    self.last-input-y = self.content-y;
-                    self.fill-viewport();
-                }
-                changed visible-height => { self.fill-viewport(); }
-                changed page-revision => {
-                    self.last-input-y = self.content-y;
-                    self.fill-viewport();
-                }
-
-                // Watch the wheel animation only after real input. Rebasing a page
-                // cannot start a request in the opposite direction.
-                scrolled => {
-                    self.idle-ticks = 0;
-                    if (!edge-watch.running && !CatalogState.applying-page) { edge-watch.running = true; }
-                }
-
-                edge-watch := Timer {
-                    interval: 36ms;
-                    running: false;
-                    triggered => {
-                        let movement = cat-scroll.content-y - cat-scroll.last-input-y;
-                        cat-scroll.last-input-y = cat-scroll.content-y;
-                        if (movement > -0.5px && movement < 0.5px) {
-                            cat-scroll.idle-ticks += 1;
-                            if (cat-scroll.idle-ticks >= 4) { self.running = false; }
-                        } else {
-                            cat-scroll.idle-ticks = 0;
-                        }
-                        if (!CatalogState.applying-page && !CatalogState.loading
-                            && !CatalogState.loading-more && !CatalogState.loading-prev
-                            && CatalogState.rows.length > 0)
-                        {
-                            let remaining = cat-scroll.content-height + cat-scroll.content-y - cat-scroll.visible-height;
-                            if (movement < -0.5px && CatalogState.has-more && remaining < 96px) {
-                                CatalogActions.load-more();
-                            } else if (movement > 0.5px && CatalogState.window-start > 0 && cat-scroll.content-y > -72px) {
-                                CatalogActions.load-prev();
-                            }
-                        }
-                    }
-                }
-
+            if !CatalogState.loading && CatalogState.rows.length > 0 : ScrollView {
+                horizontal-scrollbar-policy: always-off;
                 VerticalLayout {
-                    spacing: 12px;
-                    padding-bottom: 48px;
+                    spacing: root.height < 410px ? 8px : 12px;
+                    padding-bottom: 4px;
 
-                    // 2-column grid of uniform 142px height cards
+                    // Keep the last card half-width on odd pages.
                     for row[row-idx] in CatalogState.rows : HorizontalLayout {
                         spacing: 12px;
 
                         for card[col-idx] in row.cards : Rectangle {
                             property <int> idx: row-idx * 2 + col-idx;
                             horizontal-stretch: 1;
-                            height: 142px;
+                            min-width: 0px;
+                            preferred-width: 0px;
+                            height: root.card-height;
                             border-radius: 12px;
                             background: Theme.catalog-custom-enabled ? Theme.catalog-card-brush : #0d1117f2;
-                            border-width: 1px;
-                            border-color: card.in-cart
-                                ? #ffffff47
-                                : (Theme.catalog-custom-enabled ? Theme.catalog-border : #ffffff14);
                             clip: true;
                             // Reuse the composited card while the scroll viewport moves it.
                             cache-rendering-hint: true;
@@ -670,18 +585,16 @@ export component ModrinthScreenView inherits Rectangle {
 
                                     // Left 52px Icon + Compact Vertical Loader Stack
                                     VerticalLayout {
-                                        width: 54px;
+                                        width: 70px;
                                         spacing: 5px;
                                         alignment: start;
 
                                         Rectangle {
                                             width: 48px;
                                             height: 48px;
-                                            x: 3px;
+                                            x: 11px;
                                             border-radius: 11px;
                                             background: #12151b;
-                                            border-width: 1px;
-                                            border-color: #ffffff1f;
                                             clip: true;
 
                                             if card.has-icon : Image {
@@ -700,32 +613,13 @@ export component ModrinthScreenView inherits Rectangle {
                                             }
                                         }
 
-                                        if card.loader-1 != "" : Rectangle {
-                                            height: 16px;
-                                            border-radius: 5px;
-                                            background: #ffffff17;
-                                            Text {
-                                                text: card.loader-1;
-                                                color: #e2e8f0;
-                                                font-family: Theme.font-ui;
-                                                font-size: 9.5px;
-                                                font-weight: 700;
-                                                horizontal-alignment: center;
-                                                vertical-alignment: center;
-                                            }
-                                        }
-                                        if card.loader-2 != "" : Rectangle {
-                                            height: 16px;
-                                            border-radius: 5px;
-                                            background: #ffffff14;
-                                            Text {
-                                                text: card.loader-2;
-                                                color: #cbd5e1;
-                                                font-family: Theme.font-ui;
-                                                font-size: 9.5px;
-                                                font-weight: 700;
-                                                horizontal-alignment: center;
-                                                vertical-alignment: center;
+                                        for loader-name in [card.loader-1, card.loader-2] : Rectangle {
+                                            height: loader-name == "" ? 0px : 17px;
+                                            if loader-name != "" : LoaderBadge {
+                                                name: loader-name;
+                                                height: 17px;
+                                                label-size: 10px;
+                                                x: (parent.width - self.width) / 2;
                                             }
                                         }
                                         if card.loader-more != "" : Rectangle {
@@ -763,7 +657,10 @@ export component ModrinthScreenView inherits Rectangle {
                                                 overflow: elide;
                                             }
                                             Text {
+                                                min-width: 0px;
+                                                max-width: 102px;
                                                 text: card.author;
+                                                overflow: elide;
                                                 color: #8b95a5;
                                                 font-family: Theme.font-ui;
                                                 font-size: 11px;
@@ -824,112 +721,67 @@ export component ModrinthScreenView inherits Rectangle {
                         }
 
                         if row.cards.length == 1 : Rectangle {
+                            preferred-width: 0px;
                             horizontal-stretch: 1;
                         }
                     }
                 }
             }
 
+        }
+
+        Rectangle {
+            height: 36px;
             ObsidianButton {
-                x: 8px;
-                y: parent.height - self.height - 8px;
+                x: 0px;
                 width: max(58px, self.preferred-width);
-                primary: true;
+                active: true;
+                keyboard: true;
                 has-icon: true;
                 icon-source: @image-url("../../assets/svg/cart.svg");
-                text: "\{CatalogState.cart.length}";
-                accessible-role: button;
-                accessible-label: I18n.queue-btn + " (" + CatalogState.cart.length + ")";
-                accessible-action-default => { CatalogActions.open-cart(); }
+                text: I18n.queue-btn + " · " + CatalogState.cart.length;
                 clicked => { CatalogActions.open-cart(); }
             }
-        }
-    }
-
-    // Click-outside backdrop for Loader & Sort dropdowns
-    if CatalogState.loader-dropdown-open || CatalogState.sort-dropdown-open : TouchArea {
-        width: 100%;
-        height: 100%;
-        clicked => {
-            CatalogState.loader-dropdown-open = false;
-            CatalogState.sort-dropdown-open = false;
-        }
-    }
-
-    // Floating Loader Dropdown Menu
-    if CatalogState.loader-dropdown-open : Rectangle {
-        x: catalog-layout.x + filter-row.x + loader-filter.x;
-        y: catalog-layout.y + filter-row.y + loader-filter.y + loader-filter.height + 4px;
-        width: loader-filter.width;
-        height: loader-menu.preferred-height;
-        border-radius: 10px;
-        background: #0d1117fa;
-        border-width: 1px;
-        border-color: #ffffff24;
-        TouchArea {}
-
-        loader-menu := VerticalLayout {
-            padding: 5px;
-            spacing: 4px;
-            for l in ["", "fabric", "forge", "neoforge", "quilt"] : Rectangle {
-                height: 32px;
-                border-radius: 7px;
-                background: CatalogState.loader == l ? #252e40 : (lt.has-hover ? #ffffff14 : transparent);
-                Text {
-                    x: 10px;
-                    text: l == "" ? I18n.all-loaders : l;
-                    color: #e6e8ec;
-                    font-family: Theme.font-ui;
-                    font-size: 12px;
-                    font-weight: 600;
-                    vertical-alignment: center;
+            HorizontalLayout {
+                alignment: center;
+                spacing: 4px;
+                ObsidianButton {
+                    width: 36px;
+                    keyboard: true;
+                    has-icon: true;
+                    icon-source: @image-url("../../assets/svg/arrow_left.svg");
+                    accessible-label: I18n.localize("Назад", "Назад", "Previous");
+                    enabled: !CatalogState.loading && CatalogState.page > 1;
+                    clicked => { CatalogActions.request-page(CatalogState.page - 1); }
                 }
-                lt := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => {
-                        CatalogState.loader-dropdown-open = false;
-                        CatalogActions.set-loader(l);
-                    }
+                for i in min(5, CatalogState.page-count) : ObsidianButton {
+                    property <int> number: i + max(1, min(CatalogState.page - 2, CatalogState.page-count - 4));
+                    width: max(36px, self.preferred-width);
+                    keyboard: true;
+                    text: self.number;
+                    active: self.number == CatalogState.page;
+                    enabled: !CatalogState.loading;
+                    clicked => { if (!self.active) { CatalogActions.request-page(self.number); } }
+                }
+                ObsidianButton {
+                    width: 36px;
+                    keyboard: true;
+                    has-icon: true;
+                    icon-source: @image-url("../../assets/svg/arrow_right.svg");
+                    accessible-label: I18n.localize("Далі", "Далее", "Next");
+                    enabled: !CatalogState.loading && CatalogState.page < CatalogState.page-count;
+                    clicked => { CatalogActions.request-page(CatalogState.page + 1); }
                 }
             }
-        }
-    }
-
-    // Floating Sort Dropdown Menu
-    if CatalogState.sort-dropdown-open : Rectangle {
-        x: catalog-layout.x + filter-row.x + sort-filter.x;
-        y: catalog-layout.y + filter-row.y + sort-filter.y + sort-filter.height + 4px;
-        width: sort-filter.width;
-        height: sort-menu.preferred-height;
-        border-radius: 10px;
-        background: #0d1117fa;
-        border-width: 1px;
-        border-color: #ffffff24;
-        TouchArea {}
-
-        sort-menu := VerticalLayout {
-            padding: 5px;
-            spacing: 4px;
-            for s in ["p", "r", "u"] : Rectangle {
-                height: 32px;
-                border-radius: 7px;
-                background: CatalogState.sort == s ? #252e40 : (st.has-hover ? #ffffff14 : transparent);
-                Text {
-                    x: 10px;
-                    text: s == "p" ? I18n.sort-popular : (s == "r" ? I18n.sort-relevance : I18n.sort-updated);
-                    color: #e6e8ec;
-                    font-family: Theme.font-ui;
-                    font-size: 12px;
-                    font-weight: 600;
-                    vertical-alignment: center;
-                }
-                st := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => {
-                        CatalogState.sort-dropdown-open = false;
-                        CatalogActions.set-sort(s);
-                    }
-                }
+            Text {
+                x: parent.width - self.width - 4px;
+                width: self.preferred-width;
+                text: CatalogState.loading || CatalogState.error != "" || CatalogState.total == 0 ? ""
+                    : (CatalogState.page - 1) * CatalogState.page-size + 1 + "–"
+                      + min(CatalogState.page * CatalogState.page-size, CatalogState.total) + " / " + CatalogState.total;
+                color: Theme.text-muted;
+                font-size: 12px;
+                vertical-alignment: center;
             }
         }
     }

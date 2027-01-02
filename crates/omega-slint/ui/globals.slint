@@ -39,15 +39,20 @@ export global Theme {
     in-out property <color> card-border: #ffffff14;
     in-out property <color> control-bg: #070a0f;
     in-out property <color> control-border: #26292d;
-    in-out property <color> settings-selected-bg: #bda277;
-    in-out property <color> settings-selected-text: #070a0f;
+    out property <color> frame: topbar-custom-enabled ? topbar-bg : #10151e;
+    out property <length> rim: 8px;
+    out property <color> settings-selected-bg: accent-focus.with-alpha(0.2);
+    out property <color> settings-selected-text: accent-focus;
+    out property <color> hover-bg: accent-focus.with-alpha(0.12);
+    out property <color> pressed-bg: accent-focus.with-alpha(0.28);
     in-out property <color> surface-btn: #1a1d24;
     in-out property <color> surface-btn-hover: #22262e;
     in-out property <color> surface-active: #252e40;
     in-out property <color> text-primary: #e6e8ec;
     in-out property <color> text-muted: #8b919c;
-    in-out property <color> accent-primary: #e6e8ec;
-    in-out property <color> accent-focus: #5796dc;
+    in-out property <color> accent-primary: #c78aff;
+    in-out property <color> accent-ink: #090c12;
+    in-out property <color> accent-focus: #c78aff;
     in-out property <color> accent-sky: #38bdf8;
     in-out property <color> danger-red: #b3423f;
 
@@ -112,6 +117,7 @@ export global I18n {
     in-out property <string> minutes-short: "мин";
     in-out property <string> back-btn: "← Назад";
 
+    out property <string> add-account: localize("Додати акаунт", "Добавить аккаунт", "Add account");
     in-out property <string> my-accounts: "МОИ АККАУНТЫ";
     in-out property <string> offline-account: "Офлайн профиль";
     in-out property <string> login-microsoft: "Войти через Microsoft";
@@ -392,6 +398,8 @@ export global HudState {
     in-out property <[AccountEntry]> accounts: [];
     in-out property <bool> account-dropdown-open: false;
     in-out property <bool> ms-auth-busy: false;
+    in-out property <bool> add-account-open;
+    in-out property <image> account-backdrop;
     in-out property <bool> offline-add-open: false;
     in-out property <string> offline-input: "";
     in-out property <string> offline-error: "";
@@ -458,6 +466,7 @@ export global HudActions {
     callback delete-account(int);
     callback login-microsoft();
     callback login-ely();
+    callback open-add-account();
     callback create-offline-account(string);
     callback open-omega-login();
     callback toggle-mute();

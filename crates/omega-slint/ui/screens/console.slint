@@ -175,8 +175,6 @@ export component ConsoleScreenView inherits Rectangle {
                     width: pid-lbl.preferred-width + 20px;
                     border-radius: 8px;
                     background: HudState.game-running ? #10b98122 : #121722;
-                    border-width: 1px;
-                    border-color: HudState.game-running ? #10b98166 : #ffffff18;
 
                     pid-lbl := Text {
                         text: HudState.game-running
@@ -202,8 +200,6 @@ export component ConsoleScreenView inherits Rectangle {
         if ConsoleState.crash-title != "" : Rectangle {
             vertical-stretch: 0;
             background: Theme.panel-bg;
-            border-width: 1px;
-            border-color: Theme.panel-border;
             border-radius: Theme.button-radius;
             VerticalLayout {
                 padding: 12px;
@@ -456,8 +452,6 @@ export component ConsoleScreenView inherits Rectangle {
             vertical-stretch: 1;
             border-radius: 12px;
             background: #05070cf2;
-            border-width: 1px;
-            border-color: #ffffff1a;
 
             if !HudState.game-running && !HudState.game-launching : HorizontalLayout {
                 alignment: end;

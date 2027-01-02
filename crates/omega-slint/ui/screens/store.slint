@@ -107,15 +107,12 @@ component StoreTabPill inherits Rectangle {
     height: 36px;
     width: txt.preferred-width + 22px;
     border-radius: Theme.button-radius;
-    background: active ? #252e40 : (t.has-hover ? #1c2230 : #121620cc);
-    border-width: 1px;
-    border-color: active ? #ffffff47 : (t.has-hover ? #ffffff2e : #ffffff14);
-
+    background: active ? Theme.settings-selected-bg : (t.has-hover ? Theme.hover-bg : transparent);
     animate background { duration: 120ms; }
 
     txt := Text {
         text: root.label;
-        color: root.active ? #ffffff : #cbd5e1;
+        color: root.active || t.has-hover ? Theme.accent-focus : #aeb9c9;
         font-family: Theme.font-ui;
         font-size: 13px;
         font-weight: 700;
@@ -179,7 +176,7 @@ export component StoreScreenView inherits Rectangle {
                 border-radius: 9px;
                 background: #090c11eb;
                 border-width: 1px;
-                border-color: skin-in.has-focus ? #5796dc : #ffffff18;
+                border-color: skin-in.has-focus ? Theme.accent-focus : transparent;
 
                 skin-in := TextInput {
                     x: 10px;
@@ -313,11 +310,9 @@ export component StoreScreenView inherits Rectangle {
                             property <int> item-idx: row-idx * 4 + col-idx;
                             horizontal-stretch: 1;
                             height: 222px;
-                            background: item-idx < StoreState.inside-skins.length ? #0d1117eb : transparent;
+                            background: item-idx >= StoreState.inside-skins.length ? transparent
+                                : StoreState.inside-skins[item-idx].equipped ? Theme.settings-selected-bg : Theme.panel-bg;
                             border-radius: 12px;
-                            border-width: item-idx < StoreState.inside-skins.length ? 1px : 0px;
-                            border-color: item-idx < StoreState.inside-skins.length && StoreState.inside-skins[item-idx].equipped
-                                ? #ffffff47 : #ffffff14;
 
                             if item-idx < StoreState.inside-skins.length : VerticalLayout {
                                 padding: 10px;
@@ -327,8 +322,6 @@ export component StoreScreenView inherits Rectangle {
                                     vertical-stretch: 1;
                                     border-radius: 9px;
                                     background: #080b11;
-                                    border-width: 1px;
-                                    border-color: #ffffff10;
                                     clip: true;
 
                                     Image {
@@ -428,10 +421,8 @@ export component StoreScreenView inherits Rectangle {
                             horizontal-stretch: 1;
                             height: 152px;
                             border-radius: 12px;
-                            background: idx < StoreState.recent-skins.length ? #0d1117eb : transparent;
-                            border-width: idx < StoreState.recent-skins.length ? 1px : 0px;
-                            border-color: idx < StoreState.recent-skins.length && StoreState.recent-skins[idx].equipped
-                                ? #ffffff47 : #ffffff14;
+                            background: idx >= StoreState.recent-skins.length ? transparent
+                                : StoreState.recent-skins[idx].equipped ? Theme.settings-selected-bg : Theme.panel-bg;
 
                             if idx < StoreState.recent-skins.length : VerticalLayout {
                                 padding: 10px;
@@ -510,8 +501,6 @@ export component StoreScreenView inherits Rectangle {
                 y: (parent.height - self.height) / 2;
                 border-radius: 14px;
                 background: #0d1117f2;
-                border-width: 1px;
-                border-color: #ffffff1f;
 
                 VerticalLayout {
                     padding: 24px;
@@ -524,8 +513,6 @@ export component StoreScreenView inherits Rectangle {
                         x: (parent.width - 56px - 48px) / 2;
                         border-radius: 12px;
                         background: #161b25;
-                        border-width: 1px;
-                        border-color: #ffffff1a;
 
                         Image {
                             width: 28px;
@@ -578,10 +565,8 @@ export component StoreScreenView inherits Rectangle {
                             horizontal-stretch: 1;
                             height: 268px;
                             border-radius: 12px;
-                            background: cidx < StoreState.capes.length ? #0d1117eb : transparent;
-                            border-width: cidx < StoreState.capes.length ? 1px : 0px;
-                            border-color: cidx < StoreState.capes.length && StoreState.capes[cidx].active
-                                ? #ffffff47 : #ffffff14;
+                            background: cidx >= StoreState.capes.length ? transparent
+                                : StoreState.capes[cidx].active ? Theme.settings-selected-bg : Theme.panel-bg;
 
                             if cidx < StoreState.capes.length : VerticalLayout {
                                 padding: 12px;
@@ -591,8 +576,6 @@ export component StoreScreenView inherits Rectangle {
                                     height: 138px;
                                     border-radius: 8px;
                                     background: #080b11;
-                                    border-width: 1px;
-                                    border-color: #ffffff10;
                                     Image {
                                         width: 100%;
                                         height: 100%;
@@ -665,9 +648,7 @@ export component StoreScreenView inherits Rectangle {
                         width: 240px;
                         height: 256px;
                         border-radius: 12px;
-                        background: #0d1117eb;
-                        border-width: 1px;
-                        border-color: StoreState.crown-equipped ? #ffffff47 : #ffffff14;
+                        background: StoreState.crown-equipped ? Theme.settings-selected-bg : Theme.panel-bg;
 
                         VerticalLayout {
                             padding: 14px;
@@ -677,8 +658,6 @@ export component StoreScreenView inherits Rectangle {
                                 height: 145px;
                                 border-radius: 9px;
                                 background: #080b11;
-                                border-width: 1px;
-                                border-color: #ffffff10;
                                 Image {
                                     width: 100%;
                                     height: 100%;
@@ -759,8 +738,6 @@ export component StoreScreenView inherits Rectangle {
                     vertical-stretch: 1;
                     border-radius: 14px;
                     background: #090c12d8;
-                    border-width: 1px;
-                    border-color: #ffffff18;
 
                     Image {
                         width: 100%;

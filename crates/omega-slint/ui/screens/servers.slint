@@ -87,7 +87,7 @@ export component ServersScreenView inherits Rectangle {
                 border-radius: 10px;
                 background: #090c11eb;
                 border-width: 1px;
-                border-color: qip.has-focus ? #5796dc : #ffffff18;
+                border-color: qip.has-focus ? Theme.accent-focus : transparent;
 
                 qip := TextInput {
                     x: 12px;
@@ -158,9 +158,7 @@ export component ServersScreenView inherits Rectangle {
                 for srv[idx] in ServersState.servers : Rectangle {
                     height: 92px;
                     border-radius: 12px;
-                    background: row-t.has-hover ? #131926f0 : #0d1117eb;
-                    border-width: 1px;
-                    border-color: row-t.has-hover ? #ffffff2c : #ffffff18;
+                    background: row-t.has-hover ? Theme.hover-bg : Theme.panel-bg;
 
                     row-t := TouchArea {}
 
@@ -174,8 +172,6 @@ export component ServersScreenView inherits Rectangle {
                             height: 64px;
                             border-radius: 10px;
                             background: #080b11;
-                            border-width: 1px;
-                            border-color: #ffffff18;
                             clip: true;
 
                             if srv.has-favicon : Image {

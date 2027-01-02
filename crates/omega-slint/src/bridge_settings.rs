@@ -386,6 +386,7 @@ fn change_wallpaper(ui: &MainWindow, data_dir: PathBuf, change: WallpaperChange)
 }
 
 pub fn wire_settings(ui: &MainWindow, data_dir: PathBuf) {
+    crate::accent::wire(ui, data_dir.clone());
     let s = load_or_init_settings(&data_dir);
     sync_settings_ui(ui, &s);
     refresh_stats_and_javas(ui, &data_dir);

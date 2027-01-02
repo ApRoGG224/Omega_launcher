@@ -2,6 +2,7 @@
 import { GeminiAccountControls } from "console.slint";
 import { ScrollView } from "std-widgets.slint";
 import { Theme, I18n, HudState } from "../globals.slint";
+import { SettingSwitch } from "../switch.slint";
 import { TopBarSlot } from "../topbar.slint";
 import { ObsidianButton, ObsidianIconButton, ModalShell } from "../components.slint";
 
@@ -25,7 +26,7 @@ export struct LayoutItemRow {
 
 export global SettingsState {
     in-out property <string> active-tab: "memory"; // "memory"|"launch"|"appearance"|"language"|"optimization"
-    in-out property <string> appearance-subtab: "background"; // "background"|"topbar"|"bottombar"|"themes"
+    in-out property <string> appearance-subtab: "themes"; // "background"|"topbar"|"bottombar"|"themes"
     in-out property <string> theme-preview-name;
     in-out property <[color]> theme-preview-colors: [];
     in-out property <bool> theme-busy;
@@ -47,6 +48,10 @@ export global SettingsState {
     in-out property <string> resolution: "default";
 
     // Backgrounds & Shape Preset
+    in-out property <[string]> accent-names;
+    in-out property <[color]> accent-colors;
+    in-out property <string> accent-hex;
+    in-out property <int> accent-index;
     in-out property <bool> bg-autoplay: true;
     in-out property <string> bg-current-title: "";
     in-out property <string> selected-background-id: "";
@@ -93,6 +98,10 @@ export global SettingsActions {
     callback toggle-fullscreen();
     callback set-resolution(string);
     callback set-language(string);
+    callback set-accent(int, string);
+    pure callback valid-accent(string) -> bool;
+    pure callback accent-preview(string) -> color;
+    pure callback wheel-hex(float, float) -> string;
 
     callback select-bg(string);
     callback add-background();
@@ -135,7 +144,6 @@ export global SettingsActions {
 }
 
 component SettingsChoice inherits ObsidianButton {
-    settings-choice: true;
     keyboard: true;
 }
 
@@ -147,11 +155,7 @@ component SettingsOptionRow inherits Rectangle {
     callback chosen();
     forward-focus: key;
     border-radius: 8px;
-    border-width: key.has-focus ? 2px : 1px;
-    border-color: key.has-focus ? Theme.accent-focus
-        : selected ? (hit.has-hover ? #f7dfb6 : Theme.settings-selected-bg)
-        : hit.has-hover ? #ffffff38 : Theme.control-border;
-    background: selected ? Theme.settings-selected-bg : Theme.control-bg;
+    background: selected ? Theme.settings-selected-bg : hit.has-hover || key.has-focus ? Theme.hover-bg : Theme.control-bg;
     accessible-role: button;
     accessible-label: label;
     accessible-action-default => { root.chosen(); }
@@ -179,10 +183,10 @@ component AppearanceTabs inherits HorizontalLayout {
     spacing: 8px;
 
     for tab in [
+        { id: "themes", label: I18n.localize("Кольори", "Цвета", "Colors") },
         { id: "background", label: I18n.subtab-backgrounds },
         { id: "topbar", label: I18n.subtab-topbar },
         { id: "bottombar", label: I18n.subtab-bottombar },
-        { id: "themes", label: I18n.localize("Теми", "Темы", "Themes") },
     ] : SettingsChoice {
         horizontal-stretch: 1;
         text: tab.label;
@@ -196,8 +200,161 @@ component AppearanceTabs inherits HorizontalLayout {
     }
 }
 
+component AccentSettings inherits VerticalLayout {
+    property <bool> custom-open: SettingsState.accent-index == 9;
+    property <string> draft: SettingsState.accent-hex;
+    in property <int> columns;
+    spacing: 8px;
+    Text {
+        text: I18n.localize("Колір акценту", "Акцентный цвет", "Accent color");
+        color: Theme.text-primary;
+        font-size: 15px;
+        font-weight: 700;
+    }
+    for row in 10 / root.columns : HorizontalLayout {
+        spacing: 6px;
+        for col in root.columns : Rectangle {
+            property <int> i: row * root.columns + col;
+            property <bool> custom: i == 9;
+            property <bool> selected: i == SettingsState.accent-index;
+            property <string> label: custom ? "Custom" : SettingsState.accent-names[i];
+            function pick() {
+                if (custom) {
+                    root.custom-open = !root.custom-open;
+                    root.draft = SettingsState.accent-hex;
+                } else {
+                    root.custom-open = false;
+                    SettingsActions.set-accent(i, "");
+                }
+            }
+            height: 44px;
+            preferred-width: 0px;
+            min-width: 0px;
+            horizontal-stretch: 1;
+            border-radius: 10px;
+            background: selected ? Theme.settings-selected-bg : (hit.has-hover || key.has-focus ? Theme.hover-bg : Theme.surface-btn);
+            accessible-role: button;
+            accessible-label: label;
+            accessible-action-default => { pick(); }
+            HorizontalLayout {
+                padding-left: 9px;
+                padding-right: 6px;
+                spacing: 7px;
+                Rectangle {
+                    width: 21px;
+                    height: 21px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 11px;
+                    background: custom ? transparent : SettingsState.accent-colors[i];
+                    if custom : Image { width: 21px; height: 21px; source: SettingsState.zen-wheel-image; }
+                    if selected : Image {
+                        width: 14px;
+                        height: 14px;
+                        source: @image-url("../../assets/svg/check.svg");
+                        colorize: custom ? #ffffff : Theme.accent-ink;
+                    }
+                }
+                Text {
+                    text: label;
+                    min-width: 0px;
+                    color: Theme.text-primary;
+                    font-size: 12px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                if custom : Image {
+                    width: 12px;
+                    height: 12px;
+                    y: (parent.height - self.height) / 2;
+                    source: @image-url("../../assets/svg/chevron_down.svg");
+                    colorize: Theme.text-muted;
+                }
+            }
+            key := FocusScope {
+                key-pressed(e) => {
+                    if (e.text == Key.Return || e.text == " ") {
+                        if (!e.repeat) { pick(); }
+                        return accept;
+                    }
+                    return reject;
+                }
+            }
+            hit := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { pick(); }
+            }
+        }
+    }
+    if root.custom-open : HorizontalLayout {
+        spacing: 16px;
+        padding: 8px;
+        Rectangle {
+            width: 160px;
+            height: 160px;
+            Image { width: 160px; height: 160px; source: SettingsState.zen-wheel-image; }
+            TouchArea {
+                mouse-cursor: crosshair;
+                clicked => { root.draft = SettingsActions.wheel-hex(self.mouse-x / 1px, self.mouse-y / 1px); }
+                moved => {
+                    if (self.pressed) { root.draft = SettingsActions.wheel-hex(self.mouse-x / 1px, self.mouse-y / 1px); }
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 10px;
+            Text {
+                text: I18n.localize("Власний колір", "Свой цвет", "Custom color") + " · HEX";
+                font-size: 13px;
+                color: Theme.text-primary;
+            }
+            Rectangle {
+                height: 38px;
+                border-radius: 9px;
+                background: Theme.control-bg;
+                border-color: !SettingsActions.valid-accent(root.draft) ? Theme.danger-text : input.has-focus ? Theme.accent-focus : transparent;
+                border-width: 1px;
+                Rectangle {
+                    x: 10px; y: 8px; width: 22px; height: 22px;
+                    border-radius: 11px;
+                    background: SettingsActions.accent-preview(root.draft);
+                }
+                input := TextInput {
+                    x: 42px;
+                    width: parent.width - 50px;
+                    height: parent.height;
+                    text <=> root.draft;
+                    color: Theme.text-primary;
+                    font-size: 14px;
+                    single-line: true;
+                    vertical-alignment: center;
+                    accessible-label: "HEX";
+                    accepted => { SettingsActions.set-accent(9, root.draft); }
+                }
+            }
+            ObsidianButton {
+                text: I18n.apply-btn;
+                primary: true;
+                keyboard: true;
+                enabled: SettingsActions.valid-accent(root.draft);
+                clicked => { SettingsActions.set-accent(9, root.draft); }
+            }
+        }
+    }
+}
+
 component ThemeSettings inherits VerticalLayout {
-    spacing: 12px;
+    in property <int> columns;
+    spacing: 16px;
+    AccentSettings { columns: root.columns; }
+    Text {
+        text: I18n.localize("Теми панелей", "Темы панелей", "Panel themes");
+        color: Theme.text-primary;
+        font-size: 15px;
+        font-weight: 700;
+    }
 
     HorizontalLayout {
         spacing: 6px;
@@ -308,10 +465,10 @@ component BackgroundSettings inherits VerticalLayout {
             vertical-alignment: center;
             overflow: elide;
         }
-        SettingsChoice {
+        SettingSwitch {
             height: 34px;
-            text: I18n.autoplay-prefix + " " + (SettingsState.bg-autoplay ? I18n.on-word : I18n.off-word);
-            active: SettingsState.bg-autoplay;
+            text: I18n.localize("Автозміна", "Автосмена", "Autoplay");
+            checked: SettingsState.bg-autoplay;
             clicked => { SettingsActions.toggle-bg-autoplay(); }
         }
         ObsidianButton {
@@ -340,8 +497,6 @@ component BackgroundSettings inherits VerticalLayout {
                     property <BackgroundEntry> bg: SettingsState.backgrounds[index];
                     border-radius: 10px;
                     background: Theme.control-bg;
-                    border-width: bg.id == SettingsState.selected-background-id ? 2px : 1px;
-                    border-color: bg.id == SettingsState.selected-background-id ? Theme.settings-selected-bg : #ffffff18;
                     clip: true;
 
                     if bg.has-preview : Image {
@@ -358,6 +513,20 @@ component BackgroundSettings inherits VerticalLayout {
                     TouchArea {
                         mouse-cursor: pointer;
                         clicked => { SettingsActions.select-bg(bg.id); }
+                    }
+                    if bg.id == SettingsState.selected-background-id : Rectangle {
+                        x: 7px;
+                        y: 7px;
+                        width: 23px;
+                        height: 23px;
+                        border-radius: 12px;
+                        background: Theme.accent-primary;
+                        Image {
+                            width: 15px;
+                            height: 15px;
+                            source: @image-url("../../assets/svg/check.svg");
+                            colorize: Theme.accent-ink;
+                        }
                     }
                     if SettingsState.backgrounds.length > 1 : ObsidianIconButton {
                         width: 30px;
@@ -422,8 +591,6 @@ export component SettingsScreenView inherits Rectangle {
             width: 210px;
             border-radius: 14px;
             background: #0d1117ee;
-            border-width: 1px;
-            border-color: #ffffff1a;
 
             VerticalLayout {
                 padding: 12px;
@@ -449,6 +616,14 @@ export component SettingsScreenView inherits Rectangle {
                 ] : SettingsChoice {
                     height: 38px;
                     text: item.label;
+                    align-start: true;
+                    has-icon: true;
+                    icon-source: item.id == "appearance" ? @image-url("../../assets/svg/brush.svg")
+                        : item.id == "launch" ? @image-url("../../assets/svg/play.svg")
+                        : item.id == "memory" ? @image-url("../../assets/svg/sliders.svg")
+                        : item.id == "language" ? @image-url("../../assets/svg/globe.svg")
+                        : item.id == "optimization" ? @image-url("../../assets/svg/zap.svg")
+                        : @image-url("../../assets/svg/star.svg");
                     active: SettingsState.active-tab == item.id;
                     clicked => { SettingsActions.switch-tab(item.id); }
                 }
@@ -486,8 +661,6 @@ export component SettingsScreenView inherits Rectangle {
             horizontal-stretch: 1;
             border-radius: 14px;
             background: #0d1117ee;
-            border-width: 1px;
-            border-color: #ffffff1a;
 
             if root.show-backgrounds : BackgroundSettings {}
 
@@ -680,18 +853,18 @@ export component SettingsScreenView inherits Rectangle {
 
                         HorizontalLayout {
                             spacing: 10px;
-                            SettingsChoice {
+                            SettingSwitch {
                                 horizontal-stretch: 1;
                                 height: 40px;
-                                text: "Linux GameMode: " + (SettingsState.enable-gamemode ? I18n.on-word : I18n.off-word);
-                                active: SettingsState.enable-gamemode;
+                                text: "Linux GameMode";
+                                checked: SettingsState.enable-gamemode;
                                 clicked => { SettingsActions.toggle-gamemode(); }
                             }
-                            SettingsChoice {
+                            SettingSwitch {
                                 horizontal-stretch: 1;
                                 height: 40px;
-                                text: I18n.fullscreen-prefix + " " + (SettingsState.fullscreen ? I18n.on-word : I18n.off-word);
-                                active: SettingsState.fullscreen;
+                                text: I18n.localize("Повний екран гри", "Полный экран игры", "Fullscreen");
+                                checked: SettingsState.fullscreen;
                                 clicked => { SettingsActions.toggle-fullscreen(); }
                             }
                         }
@@ -720,7 +893,7 @@ export component SettingsScreenView inherits Rectangle {
 
                         AppearanceTabs {}
 
-                        if SettingsState.appearance-subtab == "themes" : ThemeSettings {}
+                        if SettingsState.appearance-subtab == "themes" : ThemeSettings { columns: root.width >= 880px ? 5 : 2; }
 
                         if SettingsState.appearance-subtab == "topbar" : VerticalLayout {
                             spacing: 10px;
@@ -1120,11 +1293,11 @@ export component MenuCustomizerModal inherits ModalShell {
 
             HorizontalLayout {
                 alignment: space-between;
-                SettingsChoice {
+                SettingSwitch {
                     width: 180px;
                     height: 34px;
-                    text: I18n.effect-prefix + " " + (SettingsState.customizer-enabled ? I18n.enabled-word : I18n.disabled-word);
-                    active: SettingsState.customizer-enabled;
+                    text: I18n.localize("Ефект", "Эффект", "Effect");
+                    checked: SettingsState.customizer-enabled;
                     clicked => { SettingsActions.toggle-customizer-enabled(); }
                 }
                 ObsidianButton {
@@ -1241,8 +1414,12 @@ export component MenuCustomizerModal inherits ModalShell {
                             height: 28px;
                             border-radius: 7px;
                             background: col.c;
-                            border-width: SettingsState.customizer-color == col.hex ? 2px : 1px;
-                            border-color: SettingsState.customizer-color == col.hex ? Theme.settings-selected-bg : #ffffff26;
+                            if SettingsState.customizer-color == col.hex : Image {
+                                source: @image-url("../../assets/svg/check.svg");
+                                width: 16px;
+                                height: 16px;
+                                colorize: Theme.text-primary;
+                            }
                             TouchArea {
                                 mouse-cursor: pointer;
                                 clicked => { SettingsActions.pick-swatch(col.hex); }

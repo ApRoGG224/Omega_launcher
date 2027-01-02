@@ -70,14 +70,20 @@ impl CatalogTab {
 pub enum CatalogSort {
     Popular,
     Relevance,
+    Downloads,
+    Followers,
+    Published,
     Updated,
 }
 
 impl CatalogSort {
     pub fn from_str_lossy(s: &str) -> Self {
         match s.to_lowercase().as_str() {
-            "n" | "relevance" => Self::Relevance,
-            "new" | "updated" => Self::Updated,
+            "r" | "n" | "relevance" => Self::Relevance,
+            "downloads" => Self::Downloads,
+            "followers" => Self::Followers,
+            "published" => Self::Published,
+            "u" | "new" | "updated" => Self::Updated,
             _ => Self::Popular,
         }
     }
@@ -147,8 +153,8 @@ impl Default for CatalogSearchParams {
             tab: CatalogTab::Mods,
             query: String::new(),
             loader: String::new(),
-            sort: CatalogSort::Popular,
-            limit: 15,
+            sort: CatalogSort::Relevance,
+            limit: 10,
             offset: 0,
         }
     }
@@ -166,23 +172,61 @@ pub fn format_downloads(num: u64) -> String {
     }
 }
 
+#[derive(Debug, Default)]
+pub struct CatalogPage {
+    pub items: Vec<CatalogItem>,
+    pub total: u32,
+}
+
 pub async fn search_catalog(params: &CatalogSearchParams) -> Result<Vec<CatalogItem>, String> {
+    Ok(search_catalog_page(params).await?.items)
+}
+
+// CurseForge limits index + pageSize to 10,000, and each request to 50 items.
+fn curseforge_ranges(offset: u32, limit: u32) -> impl Iterator<Item = (u32, u32)> {
+    let end = offset.saturating_add(limit.clamp(1, 100)).min(10_000);
+    (offset..end).step_by(50).map(move |start| (start, (end - start).min(50)))
+}
+
+pub async fn search_catalog_page(params: &CatalogSearchParams) -> Result<CatalogPage, String> {
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
         .user_agent("OmegaLauncher/2.0 (Native Rust)")
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
 
-    match params.source {
+    let mut page = match params.source {
         CatalogSource::Modrinth => search_modrinth(&client, params).await,
-        CatalogSource::CurseForge => search_curseforge(&client, params).await,
+        CatalogSource::CurseForge => {
+            let mut ranges = curseforge_ranges(params.offset, params.limit);
+            let Some((offset, limit)) = ranges.next() else {
+                return Ok(CatalogPage::default());
+            };
+            let first = CatalogSearchParams { offset, limit, ..params.clone() };
+            if let Some((offset, limit)) = ranges.next() {
+                let second = CatalogSearchParams { offset, limit, ..params.clone() };
+                let (mut page, tail) = tokio::try_join!(
+                    search_curseforge(&client, &first),
+                    search_curseforge(&client, &second)
+                )?;
+                page.items.extend(tail.items);
+                Ok(page)
+            } else {
+                search_curseforge(&client, &first).await
+            }
+        }
+    }?;
+    // Provider rankings can lag behind the counts displayed on individual projects.
+    if params.sort == CatalogSort::Downloads {
+        page.items.sort_by_key(|item| std::cmp::Reverse(item.downloads));
     }
+    Ok(page)
 }
 
 async fn search_modrinth(
     client: &reqwest::Client,
     params: &CatalogSearchParams,
-) -> Result<Vec<CatalogItem>, String> {
+) -> Result<CatalogPage, String> {
     let project_type = match params.tab {
         CatalogTab::Modpacks => "modpack",
         CatalogTab::Mods => "mod",
@@ -198,14 +242,10 @@ async fn search_modrinth(
     }
 
     let index = match params.sort {
-        CatalogSort::Popular => "downloads",
-        CatalogSort::Relevance => {
-            if params.query.trim().is_empty() {
-                "downloads"
-            } else {
-                "relevance"
-            }
-        }
+        CatalogSort::Popular | CatalogSort::Downloads => "downloads",
+        CatalogSort::Relevance => "relevance",
+        CatalogSort::Followers => "follows",
+        CatalogSort::Published => "newest",
         CatalogSort::Updated => "updated",
     };
 
@@ -214,7 +254,7 @@ async fn search_modrinth(
         "{MODRINTH_API}/search?query={}&facets={}&index={index}&limit={}&offset={}",
         urlencoding::encode(params.query.trim()),
         urlencoding::encode(&facets_raw),
-        params.limit.max(1),
+        params.limit.clamp(1, 100),
         params.offset
     );
 
@@ -301,13 +341,14 @@ async fn search_modrinth(
         })
         .collect();
 
-    Ok(items)
+    let total = json["total_hits"].as_u64().ok_or("Missing Modrinth total_hits")?;
+    Ok(CatalogPage { items, total: total.min(i32::MAX as u64) as u32 })
 }
 
 async fn search_curseforge(
     client: &reqwest::Client,
     params: &CatalogSearchParams,
-) -> Result<Vec<CatalogItem>, String> {
+) -> Result<CatalogPage, String> {
     let class_id = match params.tab {
         CatalogTab::Modpacks => 4471,
         CatalogTab::Mods => 6,
@@ -342,20 +383,17 @@ async fn search_curseforge(
         }
     }
 
-    match params.sort {
-        CatalogSort::Popular => {
-            query_parts.push("sortField=2".to_string());
-            query_parts.push("sortOrder=desc".to_string());
-        }
-        CatalogSort::Relevance => {
-            let sf = if trimmed_q.is_empty() { "4" } else { "1" };
-            query_parts.push(format!("sortField={sf}"));
-            query_parts.push("sortOrder=asc".to_string());
-        }
-        CatalogSort::Updated => {
-            query_parts.push("sortField=3".to_string());
-            query_parts.push("sortOrder=desc".to_string());
-        }
+    // Leave the default ranking to the provider when searching by relevance.
+    let field = match params.sort {
+        CatalogSort::Relevance => None,
+        CatalogSort::Popular | CatalogSort::Followers => Some(2),
+        CatalogSort::Downloads => Some(6),
+        CatalogSort::Published => Some(11),
+        CatalogSort::Updated => Some(3),
+    };
+    if let Some(field) = field {
+        query_parts.push(format!("sortField={field}"));
+        query_parts.push("sortOrder=desc".into());
     }
 
     let url = format!("{CURSEFORGE_API}/mods/search?{}", query_parts.join("&"));
@@ -449,7 +487,8 @@ async fn search_curseforge(
         })
         .collect();
 
-    Ok(items)
+    let total = json["pagination"]["totalCount"].as_u64().ok_or("Missing CurseForge totalCount")?;
+    Ok(CatalogPage { items, total: total.min(10_000) as u32 })
 }
 
 /// Fetches full project details (description/body) and up to 40 releases/files from Modrinth or CurseForge.
@@ -820,6 +859,21 @@ fn normalize_description(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ui_sort_codes_select_distinct_orders() {
+        assert_eq!(CatalogSort::from_str_lossy("r"), CatalogSort::Relevance);
+        assert_eq!(CatalogSort::from_str_lossy("u"), CatalogSort::Updated);
+    }
+
+    #[test]
+    fn curseforge_pages_respect_both_api_limits() {
+        let ranges = |offset, limit| curseforge_ranges(offset, limit).collect::<Vec<_>>();
+        assert_eq!(ranges(0, 10), [(0, 10)]);
+        assert_eq!(ranges(100, 100), [(100, 50), (150, 50)]);
+        assert_eq!(ranges(9990, 15), [(9990, 10)]);
+        assert!(ranges(10000, 10).is_empty());
+    }
 
     #[test]
     fn formats_download_counts() {

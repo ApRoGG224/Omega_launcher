@@ -1,6 +1,8 @@
 // Layer 3: Play Dock with dynamic alignment, instance selector hover tooltip, and Play/Stop button.
 import { Theme, I18n, HudState, HudActions } from "globals.slint";
 import { InstanceIconBadge, PixelSpinner } from "components.slint";
+import { LoaderBadge } from "loaders.slint";
+import { FramePanel } from "frame.slint";
 import { HudTooltip } from "topbar.slint";
 
 component DockPlayButton inherits Rectangle {
@@ -12,13 +14,9 @@ component DockPlayButton inherits Rectangle {
                 ? (play-touch.pressed ? #9c3735 : (play-touch.has-hover ? #c44e4b : #b3423f))
                 : HudState.game-launching
                 ? #252e40
-                : (play-touch.pressed ? #b8bdc8 : (play-touch.has-hover ? #d6dae2 : #c9ced8));
-    border-width: 1px;
-    border-color: HudState.game-running ? #c44e4b
-                : (HudState.game-launching ? #ffffff47 : #c9ced8);
+                : (play-touch.pressed ? Theme.accent-primary.darker(0.1) : (play-touch.has-hover ? Theme.accent-primary.brighter(0.1) : Theme.accent-primary));
 
     animate background { duration: 140ms; }
-    animate border-color { duration: 140ms; }
 
     HorizontalLayout {
         alignment: center;
@@ -34,13 +32,13 @@ component DockPlayButton inherits Rectangle {
             height: 22px;
             y: 21px;
             source: HudState.game-running ? @image-url("../assets/svg/stop.svg") : @image-url("../assets/svg/play.svg");
-            colorize: HudState.game-running ? #ffffff : #0e1118;
+            colorize: HudState.game-running ? #ffffff : Theme.accent-ink;
         }
 
         Text {
             text: HudState.game-running ? I18n.stop-btn
                 : (HudState.game-launching ? I18n.launching-btn : I18n.play-btn);
-            color: HudState.game-running ? #ffffff : (HudState.game-launching ? #f5f3ff : #0e1118);
+            color: HudState.game-running ? #ffffff : (HudState.game-launching ? #f5f3ff : Theme.accent-ink);
             font-family: Theme.font-ui;
             font-size: 18px;
             font-weight: 800;
@@ -67,11 +65,8 @@ component DockInstanceButton inherits Rectangle {
     height: 64px;
     border-radius: 10px;
     background: inst-touch.has-hover ? #ffffff14 : transparent;
-    border-width: 1px;
-    border-color: inst-touch.has-hover ? #ffffff26 : transparent;
 
     animate background { duration: 140ms; }
-    animate border-color { duration: 140ms; }
 
     property <bool> show-icon: HudState.bottombar-layout[0] == "instance_icon"
         || HudState.bottombar-layout[1] == "instance_icon"
@@ -116,34 +111,7 @@ component DockInstanceButton inherits Rectangle {
                 spacing: 8px;
                 alignment: start;
 
-                // Loader badge
-                Rectangle {
-                    height: 24px;
-                    width: loader-lbl.preferred-width + 20px;
-                    border-radius: 10px;
-                    background: HudState.active-instance-loader == "Fabric" ? #dbb66824
-                              : HudState.active-instance-loader == "Forge" ? #f9731624
-                              : HudState.active-instance-loader == "NeoForge" ? #fb718524
-                              : #ffffff1f;
-                    border-width: 1px;
-                    border-color: HudState.active-instance-loader == "Fabric" ? #dbb66866
-                                : HudState.active-instance-loader == "Forge" ? #f9731666
-                                : HudState.active-instance-loader == "NeoForge" ? #fb718566
-                                : #ffffff38;
-
-                    loader-lbl := Text {
-                        text: HudState.active-instance-loader;
-                        color: HudState.active-instance-loader == "Fabric" ? #facc15
-                             : HudState.active-instance-loader == "Forge" ? #fb923c
-                             : HudState.active-instance-loader == "NeoForge" ? #fda4af
-                             : #ffffff;
-                        font-family: Theme.font-ui;
-                        font-size: 12px;
-                        font-weight: 700;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
-                }
+                LoaderBadge { name: HudState.active-instance-loader; }
 
                 // Version badge
                 Rectangle {
@@ -151,8 +119,6 @@ component DockInstanceButton inherits Rectangle {
                     width: ver-lbl.preferred-width + 20px;
                     border-radius: 10px;
                     background: #ffffff1a;
-                    border-width: 1px;
-                    border-color: #ffffff2e;
 
                     ver-lbl := Text {
                         text: HudState.active-instance-version;
@@ -192,12 +158,9 @@ component DockInstanceButton inherits Rectangle {
     }
 }
 
-export component PlayDock inherits Rectangle {
-    height: 88px;
-    border-radius: 14px;
-    background: #0e111aeb;
-    border-width: 1px;
-    border-color: #ffffff1a;
+export component PlayDock inherits FramePanel {
+    bottom: true;
+    height: 104px - Theme.rim + 1px;
 
     property <bool> play-first: HudState.bottombar-layout[0] == "play_button";
     property <bool> show-play: HudState.bottombar-layout[0] == "play_button"
@@ -206,7 +169,8 @@ export component PlayDock inherits Rectangle {
         || HudState.bottombar-layout[3] == "play_button";
 
     HorizontalLayout {
-        padding: 12px;
+        padding: 14px;
+        padding-bottom: 19px;
         spacing: 16px;
 
         if root.play-first && root.show-play : DockPlayButton {}

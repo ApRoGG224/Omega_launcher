@@ -1024,6 +1024,45 @@ pub fn decode_base64_or_data_url_image(raw: &str) -> Option<SlintImage> {
     Some(rgba_to_slint_image(&dyn_img.to_rgba8()))
 }
 
+// FemtoVG has no live backdrop filter. Blur one small snapshot on the worker instead.
+fn open_account_chooser(ui: &MainWindow) {
+    let hud = ui.global::<HudState>();
+    hud.set_account_dropdown_open(false);
+    hud.set_offline_add_open(false);
+    hud.set_offline_error("".into());
+    hud.set_offline_input("".into());
+    let snapshot = ui.window().take_snapshot();
+    hud.set_add_account_open(true);
+    sync_renderers(ui);
+    let Ok(frame) = snapshot else { return };
+    let weak = ui.as_weak();
+    let scale = ui.window().scale_factor();
+    tokio::task::spawn_blocking(move || {
+        let stride = (scale * 4.0).round().max(1.0) as u32;
+        let small = RgbaImage::from_fn(frame.width() / stride, frame.height() / stride, |x, y| {
+            let pixel = frame.as_slice()[((y * stride) * frame.width() + x * stride) as usize];
+            image::Rgba([pixel.r, pixel.g, pixel.b, 255])
+        });
+        let blurred = image::imageops::fast_blur(&small, 2.2);
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let hud = ui.global::<HudState>();
+            if hud.get_add_account_open() {
+                hud.set_account_backdrop(rgba_to_slint_image(&blurred));
+            }
+        });
+    });
+}
+
+fn close_account_chooser(ui: &MainWindow) {
+    let hud = ui.global::<HudState>();
+    if hud.get_add_account_open() {
+        hud.set_add_account_open(false);
+        hud.set_account_backdrop(SlintImage::default());
+        sync_renderers(ui);
+    }
+}
+
 /// Spawns non-blocking wallpaper loader + optional 28s auto-cycle and wires all TopBar/Dock HUD actions.
 pub fn wire_hud(ui: &MainWindow, data_dir: PathBuf, stage: Arc<StdMutex<StageCharacter>>) {
     let settings = load_or_init_settings(&data_dir);
@@ -1109,6 +1148,7 @@ pub fn wire_hud(ui: &MainWindow, data_dir: PathBuf, stage: Arc<StdMutex<StageCha
                 let hud = w.global::<HudState>();
                 hud.set_account_dropdown_open(false);
                 hud.set_offline_add_open(false);
+                close_account_chooser(&w);
                 hud.set_active_screen(screen.clone());
                 w.set_active_screen(screen.clone());
 
@@ -1289,14 +1329,28 @@ pub fn wire_hud(ui: &MainWindow, data_dir: PathBuf, stage: Arc<StdMutex<StageCha
                     hud.set_offline_error(err_txt);
                     return;
                 }
-                if let Ok(conn) = db::init_db(&dir_c) {
-                    let _ = db::add_account(
-                        &conn,
-                        &db::DbAccount {
-                            name: clean.clone(),
-                            account_type: "offline".to_string(),
-                        },
-                    );
+                let lang = active_lang(&dir_c);
+                match db::init_db(&dir_c).and_then(|conn| db::create_offline_account(&conn, &clean)) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        hud.set_offline_error(tr(
+                            lang,
+                            "Цей нік уже є у списку",
+                            "Такой ник уже есть в списке",
+                            "This nickname is already in use",
+                        ).into());
+                        return;
+                    }
+                    Err(err) => {
+                        hud.set_offline_error(tr(
+                            lang,
+                            "Не вдалося зберегти профіль",
+                            "Не удалось сохранить профиль",
+                            "Unable to save profile",
+                        ).into());
+                        eprintln!("Failed to save offline profile: {err}");
+                        return;
+                    }
                 }
                 let s = mutate_and_save_settings(&dir_c, None, |cfg| {
                     cfg.select_skin_account(&clean);
@@ -1308,11 +1362,11 @@ pub fn wire_hud(ui: &MainWindow, data_dir: PathBuf, stage: Arc<StdMutex<StageCha
                     &s.active_instance_id,
                     &s.active_account_name,
                 );
+                close_account_chooser(&w);
                 hud.set_offline_input("".into());
                 hud.set_offline_error("".into());
                 hud.set_offline_add_open(false);
                 hud.set_account_dropdown_open(false);
-                let lang = active_lang(&dir_c);
                 let msg = match lang {
                     Lang::Uk => format!("Офлайн профіль «{clean}» створено!"),
                     Lang::En => format!("Offline profile \"{clean}\" created!"),
@@ -1380,8 +1434,17 @@ pub fn wire_hud(ui: &MainWindow, data_dir: PathBuf, stage: Arc<StdMutex<StageCha
 
     {
         let ui_w = ui.as_weak();
+        actions.on_open_add_account(move || {
+            if let Some(w) = ui_w.upgrade() {
+                open_account_chooser(&w);
+            }
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
         actions.on_close_overlays(move || {
             if let Some(w) = ui_w.upgrade() {
+                close_account_chooser(&w);
                 let hud = w.global::<HudState>();
                 hud.set_account_dropdown_open(false);
                 hud.set_offline_add_open(false);

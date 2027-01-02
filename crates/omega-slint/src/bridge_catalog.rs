@@ -4,7 +4,7 @@ use futures_util::stream::{self, StreamExt};
 use image::imageops::FilterType;
 use image::RgbaImage;
 use omega_core::catalog::{
-    fetch_catalog_project_details, CatalogSearchParams, CatalogSort,
+    fetch_catalog_project_details, search_catalog_page, CatalogSearchParams, CatalogSort,
     CatalogSource, CatalogTab,
 };
 use omega_core::db::DbInstance;
@@ -13,24 +13,12 @@ use omega_core::instances_edit::InstalledInstanceContent;
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::catalog_feed::{CatalogFeed, ICON_JOBS, ROW_ITEMS};
+use crate::catalog_feed::{CatalogFeed, ICON_JOBS};
 
-const ROW_PITCH_PX: f32 = 154.0; // 142px card height + 12px grid spacing
-fn initial_card_count(viewport: f32) -> u32 {
-    let height = if viewport > 0.0 { viewport } else { 600.0 };
-    ((height / ROW_PITCH_PX).ceil() as u32 + 1) * ROW_ITEMS
-}
-
-fn window_capacity(viewport: f32) -> usize {
-    (initial_card_count(viewport) + 2 * ROW_ITEMS) as usize
-}
-
-static CATALOG_INITIAL_TRIGGERED: AtomicBool = AtomicBool::new(false);
-static CATALOG_LAZY_TRIGGER: OnceLock<Box<dyn Fn(&MainWindow) + Send + Sync>> = OnceLock::new();
 static CATALOG_ICON_WORKER: OnceLock<Option<mpsc::Sender<CatalogIconJob>>> = OnceLock::new();
 
 type CatalogIcon = (RgbaImage, Option<RgbaImage>);
@@ -121,76 +109,14 @@ async fn load_catalog_icon(
     result.await.ok().flatten()
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum CatalogFetchMode {
-    Replace,
-    AppendDown,
-    PrependUp,
-}
-
-/// Applies bounded sliding-window eviction and returns
-/// `(next_items, next_window_start, next_scroll_y, has_more)`.
-fn apply_sliding_window<T>(
-    mut existing: Vec<T>,
-    mut incoming: Vec<T>,
-    cur_win_start: i32,
-    fetch_offset: u32,
-    cur_scroll_y: f32,
-    mode: CatalogFetchMode,
-    api_has_more: bool,
-    capacity: usize,
-) -> (Vec<T>, i32, f32, bool) {
-    match mode {
-        CatalogFetchMode::Replace => (incoming, 0, 0.0, api_has_more),
-        CatalogFetchMode::AppendDown => {
-            if incoming.is_empty() {
-                return (existing, cur_win_start, cur_scroll_y, false);
-            }
-            let mut next_win_start = cur_win_start;
-            let mut shift_px = 0.0f32;
-            let combined = existing.len() + incoming.len();
-            if combined > capacity {
-                // Evict oldest top rows to keep RAM strictly bounded
-                let overflow = combined - capacity;
-                let evict_items = (((overflow + 1) / 2) * 2).min(existing.len());
-                let evict_rows = evict_items / 2;
-                existing.drain(0..evict_items);
-                next_win_start += evict_items as i32;
-                shift_px = (evict_rows as f32) * ROW_PITCH_PX;
-            }
-            existing.extend(incoming);
-            let next_scroll = if shift_px > 0.0 {
-                (cur_scroll_y + shift_px).min(0.0)
-            } else {
-                cur_scroll_y
-            };
-            (existing, next_win_start, next_scroll, api_has_more)
-        }
-        CatalogFetchMode::PrependUp => {
-            if incoming.is_empty() {
-                return (existing, cur_win_start, cur_scroll_y, api_has_more);
-            }
-            let added_rows = (incoming.len() + 1) / 2;
-            let shift_px = (added_rows as f32) * ROW_PITCH_PX;
-            incoming.extend(existing);
-            let dropped_tail = incoming.len() > capacity;
-            incoming.truncate(capacity);
-            (incoming, fetch_offset as i32, cur_scroll_y - shift_px, api_has_more || dropped_tail)
-        }
-    }
-}
-
-/// Triggers the first catalog search lazily when the user opens the Modrinth screen.
 pub fn ensure_initial_loaded(ui: &MainWindow) {
-    if !CATALOG_INITIAL_TRIGGERED.swap(true, Ordering::SeqCst) {
-        if let Some(trigger) = CATALOG_LAZY_TRIGGER.get() {
-            trigger(ui);
-        }
+    if !ui.global::<CatalogState>().get_initialized() {
+        ui.global::<CatalogActions>().invoke_request_page(1);
     }
 }
 
 use crate::bridge_instances::refresh_instances_list;
-use crate::state::{active_lang, mutate_and_save_settings, rgba_to_slint_image, show_toast};
+use crate::state::{active_lang, rgba_to_slint_image, show_toast};
 use crate::{
     CartItemEntry, CatalogActions, CatalogCardEntry, CatalogDetailVersionEntry, CatalogRow,
     CatalogState, HudState, MainWindow, Theme,
@@ -262,48 +188,6 @@ fn refresh_catalog_badges(
     }
 }
 
-fn publish_catalog_rows(
-    st: &CatalogState,
-    cards: Vec<CatalogCardEntry>,
-    leading_shift: i32,
-    replace: bool,
-) {
-    let model = st.get_rows();
-    let Some(rows) = model
-        .as_any()
-        .downcast_ref::<VecModel<CatalogRow>>()
-        .filter(|_| !replace && leading_shift % 2 == 0)
-    else {
-        st.set_rows(catalog_rows(cards));
-        return;
-    };
-    patch_catalog_rows(rows, &cards, leading_shift / 2);
-}
-
-fn patch_catalog_rows(rows: &VecModel<CatalogRow>, cards: &[CatalogCardEntry], row_shift: i32) {
-    // Keep models for overlapping rows so Slint can reuse their card render caches.
-    let removed = (row_shift.max(0) as usize).min(rows.row_count());
-    for _ in 0..removed {
-        rows.remove(0);
-    }
-    let prepended = (-row_shift).max(0) as usize;
-    let retained = cards.len().div_ceil(2).saturating_sub(prepended);
-    while rows.row_count() > retained {
-        rows.remove(rows.row_count() - 1);
-    }
-    for (index, pair) in cards.chunks(2).enumerate() {
-        if index < prepended {
-            rows.insert(index, catalog_row(pair));
-        } else if let Some(row) = rows.row_data(index) {
-            if row.cards.row_count() != pair.len() {
-                rows.set_row_data(index, catalog_row(pair));
-            }
-        } else {
-            rows.push(catalog_row(pair));
-        }
-    }
-}
-
 fn normalize_project_name(value: &str) -> String {
     value.chars().filter(char::is_ascii_alphanumeric)
         .map(|ch| ch.to_ascii_lowercase()).collect()
@@ -348,53 +232,59 @@ fn read_installed(data_dir: &Path, id: &str) -> Option<InstalledInstanceContent>
     omega_core::instances_edit::list_installed_instance_items(data_dir, conn.as_ref(), id).ok()
 }
 
-fn spawn_catalog_search(
-    ui_weak: slint::Weak<MainWindow>,
-    feed: Arc<CatalogFeed>,
-    offset: u32,
-    mode: CatalogFetchMode,
-) {
-    let my_seq = if mode == CatalogFetchMode::Replace {
-        feed.reset()
-    } else {
-        feed.generation()
+// A modpack can target a different version and loader than the active instance.
+fn save_modpack(
+    data: &Path,
+    id: String,
+    title: &str,
+    summary: omega_core::imports::ImportSummary,
+) -> Result<(), String> {
+    let instance = DbInstance {
+        id: id.clone(),
+        name: title.into(),
+        mc_version: summary.mc_version,
+        loader: summary.loader,
+        x: 0.0,
+        y: 0.0,
+        icon: Some("end_crystal".into()),
+        group_name: None,
+        play_time_ms: Some(0),
+        last_played_at: None,
     };
-    let (params, requested_y, count) = match ui_weak.upgrade() {
-        Some(w) => {
-            let st = w.global::<CatalogState>();
-            (
-                CatalogSearchParams {
-                    source: CatalogSource::from_str_lossy(&st.get_source()),
-                    tab: CatalogTab::from_str_lossy(&st.get_tab()),
-                    query: st.get_query().to_string(),
-                    loader: st.get_loader().to_string(),
-                    sort: CatalogSort::from_str_lossy(&st.get_sort()),
-                    limit: ROW_ITEMS,
-                    offset,
-                },
-                st.get_scroll_y(),
-                if mode == CatalogFetchMode::Replace {
-                    initial_card_count(st.get_viewport_height())
-                } else {
-                    ROW_ITEMS
-                },
-            )
-        }
-        None => return,
-    };
+    let mut conn = omega_core::db::init_db(data)?;
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    omega_core::db::save_instance(&tx, &instance)?;
+    let mut settings = omega_core::customization::load_settings(&tx);
+    settings.active_instance_id = id;
+    omega_core::customization::save_settings(&tx, &settings)?;
+    tx.commit().map_err(|e| e.to_string())
+}
 
+fn spawn_catalog_search(w: &MainWindow, feed: Arc<CatalogFeed>, page: i32) {
+    let st = w.global::<CatalogState>();
+    let page = page.clamp(1, st.get_page_count().max(1));
+    let limit = st.get_page_size().clamp(1, 100) as u32;
+    let offset = (page as u32 - 1) * limit;
+    let params = CatalogSearchParams {
+        source: CatalogSource::from_str_lossy(&st.get_source()),
+        tab: CatalogTab::from_str_lossy(&st.get_tab()),
+        query: st.get_query().to_string(),
+        loader: st.get_loader().to_string(),
+        sort: CatalogSort::from_str_lossy(&st.get_sort()),
+        limit,
+        offset,
+    };
+    st.set_initialized(true);
+    st.set_loading(true);
+    st.set_page(page);
+    st.set_error("".into());
+    let ui_weak = w.as_weak();
+    let my_seq = feed.reset();
     tokio::spawn(async move {
-        match feed
-            .slice(
-                my_seq,
-                &params,
-                offset,
-                count,
-                mode == CatalogFetchMode::PrependUp,
-            )
-            .await
-        {
-            Ok((items, has_more)) => {
+        match search_catalog_page(&params).await {
+            Ok(result) => {
+                let items = result.items;
+                let total = result.total;
                 if feed.generation() != my_seq {
                     return;
                 }
@@ -423,12 +313,12 @@ fn spawn_catalog_search(
                         let mut new_cards = Vec::with_capacity(items.len());
                         for it in items {
                             let installed = is_item_installed(
-                                    &it.id,
-                                    it.slug.as_deref().unwrap_or(""),
-                                    &it.title,
-                                    it.project_type,
-                                    installed.as_deref(),
-                                );
+                                &it.id,
+                                it.slug.as_deref().unwrap_or(""),
+                                &it.title,
+                                it.project_type,
+                                installed.as_deref(),
+                            );
                             let l1 = it.loaders.first().cloned().unwrap_or_default();
                             let l2 = it.loaders.get(1).cloned().unwrap_or_default();
                             let l_more = if it.loaders.len() > 2 {
@@ -457,77 +347,15 @@ fn spawn_catalog_search(
                             });
                         }
 
-                        let cur_scroll_y = st.get_scroll_y();
-                        let cur_win_start = st.get_window_start().max(0);
-                        let mut existing = Vec::new();
-                        if mode != CatalogFetchMode::Replace {
-                            for row in st.get_rows().iter() {
-                                existing.extend(row.cards.iter());
-                            }
-                        }
-                        let capacity = window_capacity(st.get_viewport_height());
-                        let overflow = (existing.len() + new_cards.len()).saturating_sub(capacity);
-                        let eviction_height = overflow.div_ceil(2) as f32 * ROW_PITCH_PX;
-                        // The pointer may have reversed direction while the network request was in flight.
-                        if (mode == CatalogFetchMode::AppendDown
-                            && cur_scroll_y > requested_y + 1.0
-                            && -cur_scroll_y + 1.0 < eviction_height)
-                            || (mode == CatalogFetchMode::PrependUp && cur_scroll_y < -200.0)
-                        {
-                            st.set_loading_more(false);
-                            st.set_loading_prev(false);
+                        st.set_total(total as i32);
+                        if page > st.get_page_count() {
+                            // The last result may have disappeared between page requests.
+                            w.global::<CatalogActions>().invoke_request_page(st.get_page_count());
                             return;
                         }
-                        let incoming_count = new_cards.len() as i32;
-                        let (next_cards, next_win_start, next_scroll_y, next_has_more) =
-                            apply_sliding_window(
-                                existing,
-                                new_cards,
-                                cur_win_start,
-                                offset,
-                                cur_scroll_y,
-                                mode,
-                                if mode == CatalogFetchMode::PrependUp {
-                                    st.get_has_more()
-                                } else {
-                                    has_more
-                                },
-                                capacity,
-                            );
-
-                        st.set_applying_page(true);
-                        st.set_error("".into());
-                        st.set_window_start(next_win_start);
-                        st.set_has_more(next_has_more);
-                        let leading_shift = if mode == CatalogFetchMode::PrependUp {
-                            -incoming_count
-                        } else {
-                            next_win_start - cur_win_start
-                        };
-                        page_feed.set_window(
-                            next_win_start as u32,
-                            next_win_start as u32 + next_cards.len() as u32,
-                        );
-                        publish_catalog_rows(
-                            &st,
-                            next_cards,
-                            leading_shift,
-                            mode == CatalogFetchMode::Replace,
-                        );
-                        if (next_scroll_y - cur_scroll_y).abs() > 0.5
-                            || mode == CatalogFetchMode::Replace
-                        {
-                            st.set_scroll_y(next_scroll_y);
-                        }
-
-                        st.set_applying_page(false);
-                        if mode == CatalogFetchMode::Replace {
-                            w.global::<CatalogActions>().invoke_refresh_installed();
-                        }
+                        page_feed.set_window(offset, offset + new_cards.len() as u32);
+                        st.set_rows(catalog_rows(new_cards));
                         st.set_loading(false);
-                        st.set_loading_more(false);
-                        st.set_loading_prev(false);
-                        st.set_page_revision(st.get_page_revision().wrapping_add(1));
                         let _ = published.send(());
                     }
                 });
@@ -589,8 +417,7 @@ fn spawn_catalog_search(
                     if let Some(w) = ui_weak.upgrade() {
                         let st = w.global::<CatalogState>();
                         st.set_loading(false);
-                        st.set_loading_more(false);
-                        st.set_loading_prev(false);
+                        st.set_rows(ModelRc::default());
                         st.set_error(e.into());
                     }
                 });
@@ -601,24 +428,6 @@ fn spawn_catalog_search(
 
 pub fn wire_catalog(ui: &MainWindow, data_dir: PathBuf) {
     let feed = Arc::new(CatalogFeed::default());
-    let debounce_gen = Arc::new(AtomicU64::new(0));
-
-    {
-        let req_init = feed.clone();
-        let _ = CATALOG_LAZY_TRIGGER.set(Box::new(move |w: &MainWindow| {
-            let st = w.global::<CatalogState>();
-            st.set_loading(true);
-            st.set_window_start(0);
-            st.set_scroll_y(0.0);
-            spawn_catalog_search(
-                w.as_weak(),
-                req_init.clone(),
-                0,
-                CatalogFetchMode::Replace,
-            );
-        }));
-    }
-
     let actions = ui.global::<CatalogActions>();
 
     {
@@ -654,189 +463,30 @@ pub fn wire_catalog(ui: &MainWindow, data_dir: PathBuf) {
     }
 
     {
-        let ui_w = ui.as_weak();
-        let req_c = feed.clone();
-        actions.on_switch_source(move |src| {
-            CATALOG_INITIAL_TRIGGERED.store(true, Ordering::Relaxed);
-            if let Some(w) = ui_w.upgrade() {
-                let st = w.global::<CatalogState>();
-                st.set_source(src);
-                st.set_loading(true);
-                st.set_loading_more(false);
-                st.set_loading_prev(false);
-                st.set_window_start(0);
-                st.set_scroll_y(0.0);
-                spawn_catalog_search(
-                    w.as_weak(),
-                    req_c.clone(),
-                    0,
-                    CatalogFetchMode::Replace,
-                );
+        let weak = ui.as_weak();
+        let feed = feed.clone();
+        actions.on_request_page(move |page| {
+            if let Some(w) = weak.upgrade() {
+                spawn_catalog_search(&w, feed.clone(), page);
             }
         });
     }
 
     {
-        let ui_w = ui.as_weak();
-        let req_c = feed.clone();
-        actions.on_switch_tab(move |tab| {
-            CATALOG_INITIAL_TRIGGERED.store(true, Ordering::Relaxed);
-            if let Some(w) = ui_w.upgrade() {
-                let st = w.global::<CatalogState>();
-                st.set_tab(tab);
-                st.set_loading(true);
-                st.set_loading_more(false);
-                st.set_loading_prev(false);
-                st.set_window_start(0);
-                st.set_scroll_y(0.0);
-                spawn_catalog_search(
-                    w.as_weak(),
-                    req_c.clone(),
-                    0,
-                    CatalogFetchMode::Replace,
-                );
-            }
-        });
-    }
-
-    {
-        let ui_w = ui.as_weak();
-        let req_c = feed.clone();
-        let deb_c = debounce_gen.clone();
-        actions.on_search_changed(move |_| {
-            CATALOG_INITIAL_TRIGGERED.store(true, Ordering::Relaxed);
-            if let Some(win) = ui_w.upgrade() {
-                win.global::<CatalogState>().set_loading(true);
-                req_c.reset();
-            }
-            let my_deb = deb_c.fetch_add(1, Ordering::SeqCst) + 1;
-            let ui_inner = ui_w.clone();
-            let req_u = req_c.clone();
-            let deb_ref = deb_c.clone();
-            tokio::spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-                if deb_ref.load(Ordering::SeqCst) != my_deb {
-                    return;
-                }
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(w) = ui_inner.upgrade() {
-                        let st = w.global::<CatalogState>();
-                        st.set_loading(true);
-                        st.set_loading_more(false);
-                        st.set_loading_prev(false);
-                        st.set_window_start(0);
-                        st.set_scroll_y(0.0);
-                        spawn_catalog_search(
-                            w.as_weak(),
-                            req_u,
-                            0,
-                            CatalogFetchMode::Replace,
-                        );
+        let weak = ui.as_weak();
+        actions.on_search_changed(move || {
+            let Some(w) = weak.upgrade() else { return };
+            w.global::<CatalogState>().set_loading(true);
+            let generation = feed.reset();
+            let pending = feed.clone();
+            let weak = w.as_weak();
+            slint::Timer::single_shot(std::time::Duration::from_millis(300), move || {
+                if pending.generation() == generation {
+                    if let Some(w) = weak.upgrade() {
+                        spawn_catalog_search(&w, pending, 1);
                     }
-                });
+                }
             });
-        });
-    }
-
-    {
-        let ui_w = ui.as_weak();
-        let req_c = feed.clone();
-        actions.on_set_loader(move |l| {
-            CATALOG_INITIAL_TRIGGERED.store(true, Ordering::Relaxed);
-            if let Some(w) = ui_w.upgrade() {
-                let st = w.global::<CatalogState>();
-                st.set_loader(l);
-                st.set_loading(true);
-                st.set_loading_more(false);
-                st.set_loading_prev(false);
-                st.set_window_start(0);
-                st.set_scroll_y(0.0);
-                spawn_catalog_search(
-                    w.as_weak(),
-                    req_c.clone(),
-                    0,
-                    CatalogFetchMode::Replace,
-                );
-            }
-        });
-    }
-
-    {
-        let ui_w = ui.as_weak();
-        let req_c = feed.clone();
-        actions.on_set_sort(move |s| {
-            CATALOG_INITIAL_TRIGGERED.store(true, Ordering::Relaxed);
-            if let Some(w) = ui_w.upgrade() {
-                let st = w.global::<CatalogState>();
-                st.set_sort(s);
-                st.set_loading(true);
-                st.set_loading_more(false);
-                st.set_loading_prev(false);
-                st.set_window_start(0);
-                st.set_scroll_y(0.0);
-                spawn_catalog_search(
-                    w.as_weak(),
-                    req_c.clone(),
-                    0,
-                    CatalogFetchMode::Replace,
-                );
-            }
-        });
-    }
-
-    {
-        let ui_w = ui.as_weak();
-        let req_c = feed.clone();
-        actions.on_load_more(move || {
-            if let Some(w) = ui_w.upgrade() {
-                let st = w.global::<CatalogState>();
-                if st.get_loading()
-                    || st.get_loading_more()
-                    || st.get_loading_prev()
-                    || !st.get_has_more()
-                {
-                    return;
-                }
-                let item_count: u32 = st
-                    .get_rows()
-                    .iter()
-                    .map(|row| row.cards.row_count() as u32)
-                    .sum();
-                st.set_loading_more(true);
-                let next_off = (st.get_window_start().max(0) as u32) + item_count;
-                spawn_catalog_search(
-                    w.as_weak(),
-                    req_c.clone(),
-                    next_off,
-                    CatalogFetchMode::AppendDown,
-                );
-            }
-        });
-    }
-
-    {
-        let ui_w = ui.as_weak();
-        let req_c = feed.clone();
-        actions.on_load_prev(move || {
-            if let Some(w) = ui_w.upgrade() {
-                let st = w.global::<CatalogState>();
-                let win_start = st.get_window_start().max(0) as u32;
-                if st.get_loading()
-                    || st.get_loading_more()
-                    || st.get_loading_prev()
-                    || win_start == 0
-                {
-                    return;
-                }
-                st.set_loading_prev(true);
-                let prev_off = win_start.saturating_sub(ROW_ITEMS);
-                spawn_catalog_search(
-                    w.as_weak(),
-                    req_c.clone(),
-                    prev_off,
-                    CatalogFetchMode::PrependUp,
-                );
-            }
         });
     }
 
@@ -854,11 +504,8 @@ pub fn wire_catalog(ui: &MainWindow, data_dir: PathBuf) {
 
             if card.project_type == "modpacks" {
                 // Direct modpack installation into new instance
-                let mod_id = if card.slug.is_empty() {
-                    card.id.to_string()
-                } else {
-                    card.slug.to_string()
-                };
+                // Numeric CurseForge IDs distinguish this provider from Modrinth.
+                let mod_id = card.id.to_string();
                 let title = card.title.to_string();
                 let hud = w.global::<HudState>();
                 let mc_ver = hud.get_active_instance_version().to_string();
@@ -883,28 +530,8 @@ pub fn wire_catalog(ui: &MainWindow, data_dir: PathBuf) {
                     let res = omega_core::imports::install_modpack(
                         &dir_u, &mod_id, &mc_ver, &loader, &inst_id, None, None,
                     )
-                    .await;
-                    let ok = res.is_ok();
-                    if ok {
-                        let new_inst = DbInstance {
-                            id: inst_id.clone(),
-                            name: title.clone(),
-                            mc_version: mc_ver,
-                            loader: if loader.is_empty() { "Fabric".into() } else { loader },
-                            x: 0.0,
-                            y: 0.0,
-                            icon: Some("end_crystal".to_string()),
-                            group_name: None,
-                            play_time_ms: Some(0),
-                            last_played_at: None,
-                        };
-                        if let Ok(conn) = omega_core::db::init_db(&dir_u) {
-                            let _ = omega_core::db::save_instance(&conn, &new_inst);
-                        }
-                        mutate_and_save_settings(&dir_u, None, |cfg| {
-                            cfg.active_instance_id = inst_id;
-                        });
-                    }
+                    .await
+                    .and_then(|summary| save_modpack(&dir_u, inst_id, &title, summary));
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(win) = ui_inner.upgrade() {
                             match res {
@@ -1293,27 +920,8 @@ pub fn wire_catalog(ui: &MainWindow, data_dir: PathBuf) {
                         None,
                         None,
                     )
-                    .await;
-                    if res.is_ok() {
-                        let new_inst = DbInstance {
-                            id: pack_id.clone(),
-                            name: title.clone(),
-                            mc_version: mc_ver,
-                            loader: if loader.is_empty() { "Fabric".into() } else { loader },
-                            x: 0.0,
-                            y: 0.0,
-                            icon: Some("end_crystal".to_string()),
-                            group_name: None,
-                            play_time_ms: Some(0),
-                            last_played_at: None,
-                        };
-                        if let Ok(conn) = omega_core::db::init_db(&dir_u) {
-                            let _ = omega_core::db::save_instance(&conn, &new_inst);
-                        }
-                        mutate_and_save_settings(&dir_u, None, |cfg| {
-                            cfg.active_instance_id = pack_id;
-                        });
-                    }
+                    .await
+                    .and_then(|summary| save_modpack(&dir_u, pack_id, &title, summary));
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(win) = ui_inner.upgrade() {
                             let st = win.global::<CatalogState>();
@@ -1424,45 +1032,35 @@ mod tests {
     }
 
     #[test]
-    fn paging_reuses_overlapping_rows_and_preserves_partial_tail() {
-        let cards: Vec<_> = (0..48)
-            .map(|id| CatalogCardEntry {
-                id: id.to_string().into(),
-                ..Default::default()
-            })
-            .collect();
-        let rows = VecModel::from(cards[..32].chunks(2).map(catalog_row).collect::<Vec<_>>());
-        let overlap = rows.row_data(2).unwrap().cards;
-
-        patch_catalog_rows(&rows, &cards[4..35], 2);
-        assert_eq!(rows.row_data(0).unwrap().cards, overlap);
-        assert_eq!(rows.row_count(), 16);
-        let tail = rows.row_data(15).unwrap().cards;
-        assert_eq!(tail.row_count(), 1);
-        assert_eq!(tail.row_data(0).unwrap().id.as_str(), "34");
-
-        patch_catalog_rows(&rows, &cards[..32], -2);
-        assert_eq!(rows.row_data(2).unwrap().cards, overlap);
-        assert_eq!(rows.row_count(), 16);
-        assert_eq!(rows.row_data(15).unwrap().cards.row_data(1).unwrap().id.as_str(), "31");
+    fn new_modpack_uses_its_manifest_and_becomes_active() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = omega_core::imports::ImportSummary {
+            name: "Kit".into(),
+            mc_version: "1.20.1".into(),
+            loader: "Forge".into(),
+            icon: None,
+            mod_count: 2,
+            description: None,
+        };
+        save_modpack(dir.path(), "pack_test".into(), "Kit", manifest).unwrap();
+        let conn = omega_core::db::init_db(dir.path()).unwrap();
+        let instances = omega_core::db::load_instances(&conn).unwrap();
+        assert_eq!(instances[0].mc_version, "1.20.1");
+        assert_eq!(instances[0].loader, "Forge");
+        assert_eq!(omega_core::customization::load_settings(&conn).active_instance_id, "pack_test");
     }
 
     #[test]
-    fn sliding_window_adds_one_row_and_preserves_the_scroll_anchor() {
-        let initial: Vec<u32> = (0..14).collect();
-        let (items, start, scroll, more) = apply_sliding_window(
-            initial.clone(), vec![14, 15], 0, 14, -700.0, CatalogFetchMode::AppendDown, false, 14,
-        );
-        assert_eq!(items, (2..16).collect::<Vec<_>>());
-        assert_eq!(start, 2);
-        assert_eq!(scroll, -546.0);
-        assert!(!more);
-        let (items, start, scroll, more) = apply_sliding_window(
-            items, vec![0, 1], start, 0, -40.0, CatalogFetchMode::PrependUp, more, 14,
-        );
-        assert_eq!(items, initial);
-        assert_eq!(start, 0);
-        assert_eq!(scroll, -194.0);
-        assert!(more);
+    fn odd_sized_pages_keep_the_last_project_in_its_own_row() {
+        for count in [5, 10, 15, 20, 50, 100] {
+            let cards = (0..count)
+                .map(|id| CatalogCardEntry { id: id.to_string().into(), ..Default::default() })
+                .collect();
+            let rows = catalog_rows(cards);
+            assert_eq!(rows.row_count(), (count + 1) / 2);
+            let last = rows.row_data(rows.row_count() - 1).unwrap().cards;
+            assert_eq!(last.row_count(), if count % 2 == 0 { 2 } else { 1 });
+            assert_eq!(last.row_data(last.row_count() - 1).unwrap().id, (count - 1).to_string());
+        }
     }
 }

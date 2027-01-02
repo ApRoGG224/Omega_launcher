@@ -4,6 +4,7 @@ use std::path::Path;
 use base64::Engine as _;
 use serde_json::Value;
 
+use crate::download::CURSEFORGE_KEY;
 use crate::util::{download_file, emit_log, get_json, relative_after, LogCb};
 
 pub type ProgressCb<'a> = Option<&'a (dyn Fn(&str, usize, usize) + Send + Sync)>;
@@ -350,7 +351,7 @@ pub fn inspect_archive_internal(zip_path: &Path) -> Result<ImportSummary, String
                 .to_string();
             let summary = index.get("summary").and_then(|v| v.as_str()).map(str::to_string);
             let mut mc_version = "1.21.4".to_string();
-            let mut loader = "Fabric".to_string();
+            let mut loader = "Vanilla".to_string();
             if let Some(deps) = index.get("dependencies") {
                 if let Some(v) = deps.get("minecraft").and_then(|v| v.as_str()) {
                     mc_version = v.to_string();
@@ -359,10 +360,13 @@ pub fn inspect_archive_internal(zip_path: &Path) -> Result<ImportSummary, String
                     loader = "NeoForge".to_string();
                 } else if deps.get("forge").is_some() {
                     loader = "Forge".to_string();
-                } else if deps.get("quilt").is_some() {
+                } else if deps.get("quilt-loader").is_some() || deps.get("quilt").is_some() {
                     loader = "Quilt".to_string();
                 } else if deps.get("fabric-loader").is_some() || deps.get("fabric").is_some() {
                     loader = "Fabric".to_string();
+                } else if let Some(label) = deps.get("loader").and_then(Value::as_str) {
+                    // Older Omega exports use a display name instead of a loader version.
+                    loader = loader_from_parts(&[serde_json::json!({ "id": label })]);
                 }
             }
             let files_count = index
@@ -692,55 +696,41 @@ pub async fn import_curseforge(
     std::fs::create_dir_all(&instance_dir).map_err(|e| e.to_string())?;
     emit_log(on_log, &format!("[IMPORT] Чтение архива CurseForge {}...", zip_path.display()));
 
-    let mut mc_version = "1.20.1".to_string();
-    let mut loader = "Vanilla".to_string();
-    let mut name = zip_path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("CurseForge Import")
-        .to_string();
-    let mut overrides_folder = "overrides".to_string();
-    let mut files_len = 0;
+    let text = read_zip_entry(&zip_path, "manifest.json").ok_or("Missing CurseForge manifest")?;
+    let manifest: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let summary = inspect_archive_internal(&zip_path)?;
+    let overrides = manifest["overrides"].as_str().unwrap_or("overrides");
+    let client = reqwest::Client::new();
 
-    if let Some(text) = read_zip_entry(&zip_path, "manifest.json") {
-        if let Ok(json) = serde_json::from_str::<Value>(&text) {
-            if let Some(n) = json.get("name").and_then(|v| v.as_str()) {
-                name = n.to_string();
+    if let Some(files) = manifest["files"].as_array() {
+        for (idx, entry) in files.iter().enumerate() {
+            emit_progress(on_progress, "mods", idx + 1, files.len());
+            if entry["required"].as_bool() == Some(false) {
+                continue;
             }
-            if let Some(ver) = json.pointer("/minecraft/version").and_then(|v| v.as_str()) {
-                mc_version = ver.to_string();
-            }
-            if let Some(loaders) = json.pointer("/minecraft/modLoaders").and_then(|v| v.as_array()) {
-                loader = loader_from_parts(loaders);
-            }
-            if let Some(o) = json.get("overrides").and_then(|v| v.as_str()) {
-                overrides_folder = o.to_string();
-            }
-            if let Some(f) = json.get("files").and_then(|v| v.as_array()) {
-                files_len = f.len();
-            }
+            let project = entry["projectID"].as_u64().ok_or("Missing CurseForge projectID")?;
+            let file = entry["fileID"].as_u64().ok_or("Missing CurseForge fileID")?;
+            let url = format!("https://api.curseforge.com/v1/mods/{project}/files/{file}");
+            let response = client.get(url)
+                .header("x-api-key", CURSEFORGE_KEY)
+                .send().await.and_then(reqwest::Response::error_for_status)
+                .map_err(|e| e.to_string())?;
+            let body: Value = response.json().await.map_err(|e| e.to_string())?;
+            let metadata = &body["data"];
+            let url = metadata["downloadUrl"].as_str()
+                .ok_or_else(|| format!("CurseForge не разрешает загрузку файла {project}/{file}"))?;
+            let name = metadata["fileName"].as_str().ok_or("Missing CurseForge fileName")?;
+            let relative = crate::validate::validate_safe_rel_path(name)?;
+            let folder = if name.to_ascii_lowercase().ends_with(".zip") { "resourcepacks" } else { "mods" };
+            download_file(&client, url, &instance_dir.join(folder).join(relative), on_log).await?;
         }
     }
 
-    let count = extract_roots(&zip_path, &instance_dir, &[&overrides_folder, "minecraft", ".minecraft"], on_log)?;
+    let count = extract_roots(&zip_path, &instance_dir, &[overrides, "minecraft", ".minecraft"], on_log)?;
     emit_log(on_log, &format!("[IMPORT] Успешно извлечено {count} файлов."));
-
-    let icon = extract_archive_icon(&zip_path);
-    save_instance_icon_if_present(&instance_dir, &icon);
-    let real_mods = count_mods_in_instance(&instance_dir);
-    let mod_count = if real_mods > 0 { real_mods } else { files_len };
-
-    emit_progress(on_progress, "extract", 1, 1);
+    save_instance_icon_if_present(&instance_dir, &summary.icon);
     emit_progress(on_progress, "done", 1, 1);
-
-    Ok(ImportSummary {
-        name,
-        mc_version,
-        loader,
-        icon,
-        mod_count,
-        description: None,
-    })
+    Ok(summary)
 }
 
 pub async fn import_mrpack(
@@ -763,81 +753,39 @@ pub async fn import_mrpack(
         .and_then(|v| v.as_array())
         .ok_or("Это не валидный .mrpack (отсутствует files)")?;
 
-    let mut mc_version = "1.21.4".to_string();
-    let mut loader = "Fabric".to_string();
-    if let Some(deps) = index.get("dependencies") {
-        if let Some(v) = deps.get("minecraft").and_then(|v| v.as_str()) {
-            mc_version = v.to_string();
-        }
-        if deps.get("neoforge").is_some() {
-            loader = "NeoForge".to_string();
-        } else if deps.get("forge").is_some() {
-            loader = "Forge".to_string();
-        } else if deps.get("quilt").is_some() {
-            loader = "Quilt".to_string();
-        } else if deps.get("fabric-loader").is_some() || deps.get("fabric").is_some() {
-            loader = "Fabric".to_string();
-        }
-    }
-    let name = index
-        .get("name")
-        .and_then(|v| v.as_str())
-        .unwrap_or("Modrinth Import")
-        .to_string();
+    let summary = inspect_archive_internal(&zip_path)?;
 
     emit_log(on_log, &format!("[IMPORT] Найдено {} файлов для скачивания...", files.len()));
     let client = reqwest::Client::new();
-    let mut downloaded = 0;
-    let total_files = files.len();
-
     for (i, file) in files.iter().enumerate() {
-        emit_progress(on_progress, "mods", i + 1, total_files);
-        let Some(path) = file.get("path").and_then(|v| v.as_str()) else { continue };
-        let Some(url) = file
-            .get("downloads")
-            .and_then(|d| d.as_array())
-            .and_then(|a| a.first())
-            .and_then(|v| v.as_str())
-        else {
+        emit_progress(on_progress, "mods", i + 1, files.len());
+        if file.pointer("/env/client").and_then(Value::as_str) == Some("unsupported") {
             continue;
-        };
-        let Ok(safe_rel) = crate::validate::validate_safe_rel_path(path) else {
-            continue;
-        };
-        let dest = instance_dir.join(safe_rel);
-        match download_file(&client, url, &dest, on_log).await {
-            Ok(_) => {
-                downloaded += 1;
-                if downloaded % 10 == 0 {
-                    emit_log(on_log, &format!("[IMPORT] Скачано {downloaded}/{total_files} файлов..."));
+        }
+        let path = file["path"].as_str().ok_or("Missing modpack file path")?;
+        let dest = instance_dir.join(crate::validate::validate_safe_rel_path(path)?);
+        let mut result = Err(format!("В сборке нет ссылки на {path}"));
+        if let Some(urls) = file["downloads"].as_array() {
+            for url in urls.iter().filter_map(Value::as_str) {
+                result = download_file(&client, url, &dest, on_log).await;
+                if result.is_ok() {
+                    break;
                 }
             }
-            Err(e) => match extract_zip_entry(&zip_path, path, &dest) {
-                Ok(true) => downloaded += 1,
-                Ok(false) => emit_log(on_log, &format!("[IMPORT/WARN] Файл не найден: {path}")),
-                Err(_) => emit_log(on_log, &format!("[IMPORT/WARN] Не удалось загрузить {path}: {e}")),
-            },
+        }
+        if let Err(error) = result {
+            if !extract_zip_entry(&zip_path, path, &dest)? {
+                return Err(error);
+            }
         }
     }
 
     let count = extract_roots(&zip_path, &instance_dir, &["overrides"], on_log)?;
-    emit_log(on_log, &format!("[IMPORT] Извлечено {count} дополнительных файлов."));
-
-    let icon = extract_archive_icon(&zip_path);
-    save_instance_icon_if_present(&instance_dir, &icon);
-    let real_mods = count_mods_in_instance(&instance_dir);
-    let final_mod_count = if real_mods > 0 { real_mods } else { downloaded };
-
+    let client_count = extract_roots(&zip_path, &instance_dir, &["client-overrides"], on_log)?;
+    emit_log(on_log, &format!("[IMPORT] Извлечено {} дополнительных файлов.", count + client_count));
+    save_instance_icon_if_present(&instance_dir, &summary.icon);
     emit_progress(on_progress, "done", 1, 1);
-
-    Ok(ImportSummary {
-        name,
-        mc_version,
-        loader,
-        icon,
-        mod_count: final_mod_count,
-        description: None,
-    })
+    Ok(summary)
 }
 
 fn add_folder_to_zip<T: std::io::Write + std::io::Seek>(
@@ -936,7 +884,7 @@ pub async fn install_modpack(
     instance_id: &str,
     on_log: LogCb<'_>,
     on_progress: ProgressCb<'_>,
-) -> Result<String, String> {
+) -> Result<ImportSummary, String> {
     install_modpack_version(
         data_dir,
         mod_id,
@@ -960,20 +908,19 @@ pub async fn install_modpack_version(
     instance_id: &str,
     on_log: LogCb<'_>,
     on_progress: ProgressCb<'_>,
-) -> Result<String, String> {
-    let instance_dir = crate::validate::instance_minecraft_dir(data_dir, instance_id)?;
-    std::fs::create_dir_all(&instance_dir).map_err(|e| e.to_string())?;
-
+) -> Result<ImportSummary, String> {
+    crate::validate::validate_instance_id(instance_id)?;
+    // Keep downloaded archives separate from game files and remove them on failure too.
+    let temp = tempfile::tempdir().map_err(|e| e.to_string())?;
     let client = reqwest::Client::new();
     let is_numeric = !mod_id.is_empty() && mod_id.chars().all(|c| c.is_ascii_digit());
     if is_numeric {
-        const CF_KEY: &str = "$2a$10$bL4bIL5pUWqfcO7KQtnMReakwtfHbNKh6v1uTpKlzhwoueEJQnPnm";
         emit_log(on_log, "[DOWNLOADER] Fetching CurseForge modpack files...");
         let url = format!("https://api.curseforge.com/v1/mods/{mod_id}/files?pageSize=40");
         let resp = client
             .get(&url)
             .header("Accept", "application/json")
-            .header("x-api-key", CF_KEY)
+            .header("x-api-key", CURSEFORGE_KEY)
             .send()
             .await
             .map_err(|e| e.to_string())?;
@@ -1007,71 +954,9 @@ pub async fn install_modpack_version(
             .get("downloadUrl")
             .and_then(|u| u.as_str())
             .ok_or("CurseForge file does not provide a direct download URL")?;
-        let zip_name = selected
-            .get("fileName")
-            .and_then(|f| f.as_str())
-            .unwrap_or("curseforge_pack.zip");
-        let zip_path = instance_dir.join(zip_name);
-        emit_log(on_log, &format!("[DOWNLOADER] Downloading {zip_name}..."));
-        download_file(&client, dl_url, &zip_path, on_log).await?;
-
-        let mut overrides_folder = "overrides".to_string();
-        let mut cf_files: Vec<(u64, u64)> = Vec::new();
-        if let Some(manifest_text) = read_zip_entry(&zip_path, "manifest.json") {
-            if let Ok(manifest) = serde_json::from_str::<Value>(&manifest_text) {
-                if let Some(o) = manifest.get("overrides").and_then(|v| v.as_str()) {
-                    overrides_folder = o.to_string();
-                }
-                if let Some(arr) = manifest.get("files").and_then(|v| v.as_array()) {
-                    for entry in arr {
-                        if let (Some(pid), Some(fid)) = (
-                            entry.get("projectID").and_then(|v| v.as_u64()),
-                            entry.get("fileID").and_then(|v| v.as_u64()),
-                        ) {
-                            cf_files.push((pid, fid));
-                        }
-                    }
-                }
-            }
-        }
-
-        let mods_dir = instance_dir.join("mods");
-        std::fs::create_dir_all(&mods_dir).map_err(|e| e.to_string())?;
-        let total_mods = cf_files.len();
-        for (idx, (pid, fid)) in cf_files.into_iter().enumerate() {
-            emit_progress(on_progress, "mods", idx + 1, total_mods.max(1));
-            let f_url = format!("https://api.curseforge.com/v1/mods/{pid}/files/{fid}");
-            if let Ok(r) = client
-                .get(&f_url)
-                .header("Accept", "application/json")
-                .header("x-api-key", CF_KEY)
-                .send()
-                .await
-            {
-                if let Ok(f_json) = r.json::<Value>().await {
-                    let data = f_json.get("data").unwrap_or(&f_json);
-                    if let (Some(u), Some(name)) = (
-                        data.get("downloadUrl").and_then(|x| x.as_str()),
-                        data.get("fileName").and_then(|x| x.as_str()),
-                    ) {
-                        let safe_name = crate::validate::validate_safe_rel_path(name);
-                        if let Ok(rel) = safe_name {
-                            let dest = mods_dir.join(rel);
-                            if !dest.exists() {
-                                let _ = download_file(&client, u, &dest, None).await;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        emit_progress(on_progress, "overrides", 1, 1);
-        let _ = extract_roots(&zip_path, &instance_dir, &[&overrides_folder, "minecraft", ".minecraft"], on_log);
-        let _ = std::fs::remove_file(&zip_path);
-        emit_progress(on_progress, "done", 1, 1);
-        emit_log(on_log, "[SUCCESS] CurseForge modpack installed.");
-        return Ok("Success".to_string());
+        let archive = temp.path().join("pack.zip");
+        download_file(&client, dl_url, &archive, on_log).await?;
+        return import_curseforge(data_dir, instance_id, &archive.to_string_lossy(), on_log, on_progress).await;
     }
 
     emit_log(on_log, "[DOWNLOADER] Получение манифеста сборки...");
@@ -1103,65 +988,12 @@ pub async fn install_modpack_version(
     let file = files
         .iter()
         .find(|f| f.get("primary").and_then(|p| p.as_bool()).unwrap_or(false))
-        .unwrap_or(&files[0]);
+        .or_else(|| files.first())
+        .ok_or("No modpack archive in this version")?;
     let url = file.get("url").and_then(|u| u.as_str()).ok_or("No download url")?;
-    let filename = file.get("filename").and_then(|f| f.as_str()).unwrap_or("modpack.mrpack");
-
-    emit_log(on_log, "[DOWNLOADER] Скачивание архива сборки...");
-    let mrpack_path = instance_dir.join(filename);
-    download_file(&client, url, &mrpack_path, on_log).await?;
-
-    emit_log(on_log, "[DOWNLOADER] Распаковка сборки...");
-    let index_text = read_zip_entry(&mrpack_path, "modrinth.index.json")
-        .ok_or("Invalid .mrpack: missing modrinth.index.json")?;
-    let index: Value = serde_json::from_str(&index_text).map_err(|e| e.to_string())?;
-    let files_to_download = index
-        .get("files")
-        .and_then(|f| f.as_array())
-        .cloned()
-        .unwrap_or_default();
-
-    let total_files = files_to_download.len();
-    emit_log(on_log, &format!("[DOWNLOADER] Найдено {total_files} модов для скачивания."));
-
-    for (i, file) in files_to_download.iter().enumerate() {
-        emit_progress(on_progress, "mods", i + 1, total_files);
-        let Some(path) = file.get("path").and_then(|v| v.as_str()) else { continue };
-        let Some(download_url) = file
-            .get("downloads")
-            .and_then(|d| d.as_array())
-            .and_then(|a| a.first())
-            .and_then(|v| v.as_str())
-        else {
-            continue;
-        };
-        let Ok(safe_rel) = crate::validate::validate_safe_rel_path(path) else {
-            continue;
-        };
-        let target = instance_dir.join(safe_rel);
-        if !target.exists() {
-            emit_log(
-                on_log,
-                &format!(
-                    "[DOWNLOADER] Мод {}/{}: {}",
-                    i + 1,
-                    total_files,
-                    target.file_name().and_then(|s| s.to_str()).unwrap_or("")
-                ),
-            );
-            download_file(&client, download_url, &target, None).await?;
-        }
-    }
-
-    emit_log(on_log, "[DOWNLOADER] Применение конфигураций и настроек (overrides)...");
-    emit_progress(on_progress, "overrides", 1, 1);
-    let count = extract_roots(&mrpack_path, &instance_dir, &["overrides"], on_log)?;
-    emit_log(on_log, &format!("[DOWNLOADER] Применено {count} файлов конфигурации."));
-    emit_progress(on_progress, "done", 1, 1);
-
-    let _ = std::fs::remove_file(&mrpack_path);
-    emit_log(on_log, "[SUCCESS] Сборка успешно скачана!");
-    Ok("Success".to_string())
+    let archive = temp.path().join("pack.mrpack");
+    download_file(&client, url, &archive, on_log).await?;
+    import_mrpack(data_dir, instance_id, &archive.to_string_lossy(), on_log, on_progress).await
 }
 
 #[cfg(test)]
@@ -1169,6 +1001,42 @@ mod tests {
     use super::*;
     use std::io::Cursor;
     use zip::write::SimpleFileOptions;
+
+    #[tokio::test]
+    async fn local_archive_uses_manifest_and_client_overrides() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("local.mrpack");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&file).unwrap());
+        let manifest = serde_json::json!({
+            "name": "Local",
+            "dependencies": {"minecraft":"1.20.1","quilt-loader":"0.20"},
+            "files": [{"env": {"client": "unsupported"}, "path":"server.jar"}]
+        });
+        zip.start_file("modrinth.index.json", SimpleFileOptions::default()).unwrap();
+        zip.write_all(manifest.to_string().as_bytes()).unwrap();
+        for folder in ["overrides", "client-overrides"] {
+            zip.start_file(format!("{folder}/config/test.txt"), SimpleFileOptions::default()).unwrap();
+            zip.write_all(folder.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+        let summary = import_archive(dir.path(), "local", file.to_str().unwrap(), None, None).await.unwrap();
+        assert_eq!(summary.loader, "Quilt");
+        assert_eq!(summary.mc_version, "1.20.1");
+        let root = crate::validate::instance_minecraft_dir(dir.path(), "local").unwrap();
+        assert_eq!(std::fs::read_to_string(root.join("config/test.txt")).unwrap(), "client-overrides");
+    }
+
+    #[tokio::test]
+    async fn curseforge_requires_valid_file_ids_before_installing() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("local.zip");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&file).unwrap());
+        zip.start_file("manifest.json", SimpleFileOptions::default()).unwrap();
+        zip.write_all(br#"{"files":[{"required":false},{"projectID":12}]}"#).unwrap();
+        zip.finish().unwrap();
+        let result = import_archive(dir.path(), "local", file.to_str().unwrap(), None, None).await;
+        assert!(result.unwrap_err().contains("fileID"));
+    }
 
     #[test]
     fn test_inspect_mrpack() {
