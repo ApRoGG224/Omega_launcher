@@ -41,6 +41,8 @@ export global Theme {
     in-out property <color> control-border: #26292d;
     out property <color> frame: topbar-custom-enabled ? topbar-bg : #10151e;
     out property <length> rim: 8px;
+    // Extend the scroll track into the margin while keeping cards aligned with the filters.
+    out property <length> scroll-gutter: 24px - rim;
     out property <color> settings-selected-bg: accent-focus.with-alpha(0.2);
     out property <color> settings-selected-text: accent-focus;
     out property <color> hover-bg: accent-focus.with-alpha(0.12);

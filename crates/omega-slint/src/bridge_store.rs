@@ -27,9 +27,9 @@ pub fn sync_cos_timer(ui: &MainWindow) {
     }
     if ui.get_active_screen() != "store" || st.get_active_tab() != "skins" {
         st.set_inside_skins(ModelRc::default());
-        st.set_skins_last_page(0);
+        st.set_skins_page(1);
+        st.set_skins_page_count(1);
         st.set_skins_loading(false);
-        st.set_skins_loading_more(false);
     }
     STORE_COS_TIMER.with(|cell| {
         if let Some(timer) = cell.borrow().as_ref() {
@@ -239,146 +239,105 @@ fn record_and_equip_skin(
     }
 }
 
-fn load_inside_skins_page(
-    ui: &MainWindow,
-    data_dir: PathBuf,
-    page: i32,
-    request_sequence: Arc<AtomicU64>,
+async fn skin_preview(url: &str) -> Option<image::RgbaImage> {
+    let bytes = omega_core::skins::fetch_skin_bytes(url).await.ok()?;
+    tokio::task::spawn_blocking(move || {
+        let image = image::load_from_memory(&bytes).ok()?;
+        Some(image.thumbnail(160, 160).to_rgba8())
+    })
+    .await
+    .ok()?
+}
+
+async fn load_skin_previews(
+    ui: slint::Weak<MainWindow>,
+    urls: Vec<String>,
+    sequence: Arc<AtomicU64>,
+    request: u64,
 ) {
-    const SKIN_ROW_PITCH: f32 = 234.0;
+    let mut previews = stream::iter(urls.into_iter().enumerate())
+        .map(|(index, url)| async move { (index, skin_preview(&url).await) })
+        .buffer_unordered(6);
+    while let Some((index, image)) = previews.next().await {
+        if sequence.load(Ordering::Relaxed) != request {
+            return;
+        }
+        let Some(image) = image else { continue };
+        let sequence = sequence.clone();
+        let _ = ui.upgrade_in_event_loop(move |ui| {
+            // A newer page can reuse the same row index before this callback runs.
+            if sequence.load(Ordering::Relaxed) != request {
+                return;
+            }
+            let skins = ui.global::<StoreState>().get_inside_skins();
+            if let Some(mut skin) = skins.row_data(index) {
+                skin.render_image = rgba_to_slint_image(&image);
+                skins.set_row_data(index, skin);
+            }
+        });
+    }
+    crate::memory::trim_later();
+}
+
+fn load_inside_skins_page(ui: &MainWindow, data_dir: PathBuf, page: i32, sequence: Arc<AtomicU64>) {
     let st = ui.global::<StoreState>();
-    let search = page == 1 && st.get_skins_loading();
+    if !(1..=st.get_skins_page_count()).contains(&page) {
+        return;
+    }
     let query = st.get_skins_applied_query().trim().to_owned();
+    st.set_skins_page(page);
+    st.set_skins_loading(true);
+    st.set_skins_error("".into());
+    st.set_inside_skins(ModelRc::default());
     let ui_weak = ui.as_weak();
-    let request = request_sequence.fetch_add(1, Ordering::Relaxed) + 1;
+    let request = sequence.fetch_add(1, Ordering::Relaxed) + 1;
 
     tokio::spawn(async move {
         let query = (!query.is_empty()).then_some(query);
         let result =
             omega_core::skins::fetch_minecraft_inside_skins(query, Some(page as u32)).await;
-        let (has_next, fetched) = match result {
-            Ok(page_data) => {
-                if request_sequence.load(Ordering::Relaxed) != request {
-                    return;
-                }
-                let fetched: Vec<_> =
-                    stream::iter(page_data.skins.into_iter().map(|item| async move {
-                        let preview_url = if item.render_url.is_empty() {
-                            &item.skin_url
-                        } else {
-                            &item.render_url
-                        };
-                        let preview = match omega_core::skins::fetch_skin_bytes(preview_url).await {
-                            Ok(bytes) => tokio::task::spawn_blocking(move || {
-                                let image = image::load_from_memory(&bytes).ok()?;
-                                Some(image.thumbnail(160, 160).to_rgba8())
-                            })
-                            .await
-                            .ok()
-                            .flatten(),
-                            Err(_) => None,
-                        };
-                        (item, preview)
-                    }))
-                    .buffered(6)
-                    .collect()
-                    .await;
-                (page_data.has_next, Ok(fetched))
-            }
-            Err(error) => (false, Err(error)),
-        };
-
         let active_skin = load_or_init_settings(&data_dir).active_skin_name;
-        let _ = slint::invoke_from_event_loop(move || {
-            if request_sequence.load(Ordering::Relaxed) != request {
+        let _ = ui_weak.upgrade_in_event_loop(move |ui| {
+            let st = ui.global::<StoreState>();
+            if sequence.load(Ordering::Relaxed) != request
+                || ui.get_active_screen() != "store"
+                || st.get_active_tab() != "skins"
+            {
                 return;
             }
-            let Some(ui) = ui_weak.upgrade() else { return };
-            let st = ui.global::<StoreState>();
-            if ui.get_active_screen() != "store" || st.get_active_tab() != "skins" { return; }
-            let incoming = match fetched {
-                Ok(items) => items,
+            st.set_skins_loading(false);
+            let data = match result {
+                Ok(data) => data,
                 Err(error) => {
-                    st.set_skins_loading(false);
-                    st.set_skins_loading_more(false);
-                    if search {
-                        st.set_skins_error(error.into());
-                    } else {
-                        show_toast(&ui, error, true);
-                    }
+                    st.set_skins_error(error.into());
                     return;
                 }
             };
 
+            // Publish one page immediately, then fill in previews as they arrive.
+            st.set_skins_page_count(data.total_pages as i32);
             let model = st.get_skin_model();
-            let mut rows: Vec<InsideSkinEntry> = incoming
+            let mut urls = Vec::with_capacity(data.skins.len());
+            let rows: Vec<_> = data
+                .skins
                 .into_iter()
-                .map(|(item, image)| {
-                    let equipped = active_skin.eq_ignore_ascii_case(&item.nickname);
+                .map(|item| {
+                    urls.push(if item.render_url.is_empty() {
+                        item.skin_url.clone()
+                    } else {
+                        item.render_url
+                    });
                     InsideSkinEntry {
+                        equipped: active_skin.eq_ignore_ascii_case(&item.nickname),
                         nickname: item.nickname.into(),
                         skin_url: item.skin_url.into(),
-                        render_image: image.as_ref().map(rgba_to_slint_image).unwrap_or_default(),
                         model: model.clone(),
-                        equipped,
-                        applying: false,
+                        ..Default::default()
                     }
                 })
                 .collect();
-            let added_count = rows.len();
-            let mut scroll_y = st.get_skins_scroll_y();
-            let first_page = st.get_skins_first_page();
-            let last_page = st.get_skins_last_page();
-            if search {
-                st.set_skins_first_page(page);
-                st.set_skins_last_page(page);
-                st.set_skins_first_page_size(added_count as i32);
-                st.set_skins_has_more(has_next);
-                scroll_y = 0.0;
-            } else if added_count == 0 {
-                if page > last_page {
-                    st.set_skins_has_more(false);
-                }
-                st.set_skins_loading_more(false);
-                return;
-            } else if page > last_page {
-                let mut previous: Vec<_> = st.get_inside_skins().iter().collect();
-                if first_page < last_page {
-                    let dropped_count = st.get_skins_first_page_size() as usize;
-                    previous.drain(..dropped_count);
-                    st.set_skins_first_page(last_page);
-                    st.set_skins_first_page_size(previous.len() as i32);
-                    scroll_y =
-                        (scroll_y + dropped_count.div_ceil(4) as f32 * SKIN_ROW_PITCH).min(0.0);
-                }
-                previous.append(&mut rows);
-                rows = previous;
-                st.set_skins_last_page(page);
-                st.set_skins_has_more(has_next);
-            } else {
-                rows.extend(
-                    st.get_inside_skins()
-                        .iter()
-                        .take(st.get_skins_first_page_size() as usize),
-                );
-                st.set_skins_has_more(true);
-                st.set_skins_last_page(first_page);
-                st.set_skins_first_page(page);
-                st.set_skins_first_page_size(added_count as i32);
-                scroll_y -= added_count.div_ceil(4) as f32 * SKIN_ROW_PITCH;
-            }
             st.set_inside_skins(ModelRc::new(VecModel::from(rows)));
-            crate::memory::trim_later();
-            st.set_skins_scroll_y(scroll_y);
-            st.set_skins_loading(false);
-            st.set_skins_loading_more(false);
-            #[cfg(all(target_os = "linux", target_env = "gnu"))]
-            {
-                unsafe extern "C" {
-                    fn malloc_trim(pad: usize) -> std::ffi::c_int;
-                }
-                unsafe { malloc_trim(0) };
-            }
+            tokio::spawn(load_skin_previews(ui.as_weak(), urls, sequence, request));
         });
     });
 }
@@ -477,8 +436,6 @@ pub fn wire_store(
         st.set_crown_equipped(settings.crown_equipped);
         st.set_skin_model(settings.active_skin_model.clone().into());
     }
-    let skins_request_sequence = Arc::new(AtomicU64::new(0));
-
     // Crown live 24 FPS preview timer + single persistent worker thread (zero cross-thread buffer allocs)
     struct CosTick {
         elapsed: f32,
@@ -644,7 +601,10 @@ pub fn wire_store(
                 if tab == "recent" || st.get_recent_count() < 0 {
                     refresh_recent_ui(&w, &dir_c);
                 }
-                if tab == "skins" && st.get_skins_last_page() == 0 && !st.get_skins_loading() {
+                if tab == "skins"
+                    && st.get_inside_skins().row_count() == 0
+                    && !st.get_skins_loading()
+                {
                     w.global::<StoreActions>()
                         .invoke_search_skins(st.get_skin_query());
                 } else if tab == "capes"
@@ -659,49 +619,25 @@ pub fn wire_store(
 
     {
         let ui_w = ui.as_weak();
-        let dir_c = data_dir.clone();
-        let sequence = skins_request_sequence.clone();
         actions.on_search_skins(move |query| {
             if let Some(w) = ui_w.upgrade() {
                 let st = w.global::<StoreState>();
                 st.set_skins_applied_query(query);
-                st.set_skins_loading(true);
-                st.set_skins_loading_more(false);
-                st.set_skins_error("".into());
-                st.set_skins_first_page(0);
-                st.set_skins_last_page(0);
-                st.set_skins_scroll_y(0.0);
-                st.set_inside_skins(ModelRc::default());
-                load_inside_skins_page(&w, dir_c.clone(), 1, sequence.clone());
+                st.set_skins_page_count(1);
+                w.global::<StoreActions>().invoke_request_skins_page(1);
             }
         });
     }
 
-    for forward in [true, false] {
+    {
         let ui_w = ui.as_weak();
         let dir_c = data_dir.clone();
-        let sequence = skins_request_sequence.clone();
-        let load_page = move || {
-            let Some(w) = ui_w.upgrade() else { return };
-            let st = w.global::<StoreState>();
-            if st.get_skins_loading() || st.get_skins_loading_more() {
-                return;
+        let sequence = Arc::new(AtomicU64::new(0));
+        actions.on_request_skins_page(move |page| {
+            if let Some(w) = ui_w.upgrade() {
+                load_inside_skins_page(&w, dir_c.clone(), page, sequence.clone());
             }
-            let page = if forward && st.get_skins_has_more() && st.get_skins_last_page() > 0 {
-                st.get_skins_last_page() + 1
-            } else if !forward && st.get_skins_first_page() > 1 {
-                st.get_skins_first_page() - 1
-            } else {
-                return;
-            };
-            st.set_skins_loading_more(true);
-            load_inside_skins_page(&w, dir_c.clone(), page, sequence.clone());
-        };
-        if forward {
-            actions.on_load_more_skins(load_page);
-        } else {
-            actions.on_load_previous_skins(load_page);
-        }
+        });
     }
 
     {

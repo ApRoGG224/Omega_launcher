@@ -382,6 +382,62 @@ mod tests {
     }
 
     #[test]
+    fn store_pager_requests_only_available_pages() {
+        use slint::platform::{
+            software_renderer::MinimalSoftwareWindow, Platform, PlatformError, PointerEventButton,
+            WindowAdapter, WindowEvent,
+        };
+        use std::{cell::Cell, rc::Rc};
+
+        struct Headless;
+        impl Platform for Headless {
+            fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+                Ok(MinimalSoftwareWindow::new(Default::default()))
+            }
+        }
+
+        slint::platform::set_platform(Box::new(Headless)).unwrap();
+        let ui = MainWindow::new().unwrap();
+        ui.window().set_size(slint::LogicalSize::new(820., 520.));
+        ui.set_active_screen("store".into());
+        let store = ui.global::<StoreState>();
+        store.set_skins_page_count(12);
+        let requested = Rc::new(Cell::new(None));
+        let result = requested.clone();
+        ui.global::<StoreActions>()
+            .on_request_skins_page(move |page| result.set(Some(page)));
+        ui.show().unwrap();
+
+        // Five numbered buttons centered between the previous and next arrows.
+        let click = |slot: i32| {
+            ui.window().take_snapshot().unwrap();
+            let size = ui.window().size().to_logical(ui.window().scale_factor());
+            let position =
+                slint::LogicalPosition::new(size.width / 2. + slot as f32 * 40., size.height - 38.);
+            let button = PointerEventButton::Left;
+            ui.window()
+                .dispatch_event(WindowEvent::PointerMoved { position });
+            ui.window()
+                .dispatch_event(WindowEvent::PointerPressed { position, button });
+            ui.window()
+                .dispatch_event(WindowEvent::PointerReleased { position, button });
+            requested.take()
+        };
+        assert_eq!(click(-3), None);
+        assert_eq!(click(-1), Some(2));
+        assert_eq!(click(3), Some(2));
+        store.set_skins_page(8);
+        assert_eq!(click(0), None);
+        assert_eq!(click(1), Some(9));
+        store.set_skins_page(12);
+        assert_eq!(click(-3), Some(11));
+        assert_eq!(click(3), None);
+        store.set_skins_loading(true);
+        assert_eq!(click(-3), None);
+        assert_eq!(click(-1), None);
+    }
+
+    #[test]
     #[ignore]
     fn visual_snapshot_verify_ui_states() {
         std::env::set_var("SLINT_BACKEND", "winit-software");

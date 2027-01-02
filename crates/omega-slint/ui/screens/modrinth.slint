@@ -2,6 +2,7 @@
 import { ListView, ScrollView } from "std-widgets.slint";
 import { Theme, I18n, HudState, HudActions } from "../globals.slint";
 import { ObsidianButton, InstanceIconBadge } from "../components.slint";
+import { BrowseHeader, PageNavigation } from "../browse.slint";
 import { LoaderBadge } from "../loaders.slint";
 import { CatalogPicker } from "catalog-picker.slint";
 import { InstancesActions } from "instances.slint";
@@ -123,11 +124,6 @@ export global CatalogActions {
     callback toggle-cart-item(int);
     callback remove-cart-item(int);
     callback install-cart-all();
-}
-
-component CatalogTabButton inherits ObsidianButton {
-    keyboard: true;
-    min-width: 0px;
 }
 
 component CatalogInstancePicker inherits Rectangle {
@@ -323,60 +319,33 @@ component CatalogInstancePicker inherits Rectangle {
     }
 }
 
-export component CatalogHeader inherits Rectangle {
-    in property <length> navigation-width;
-    property <length> side-space: (self.width - navigation-width) / 2 - 28px;
-    property <bool> beside-navigation: categories.width <= side-space && sources.width <= side-space;
-    property <bool> stacked: !beside-navigation && categories.width + sources.width + 52px > self.width;
-    out property <length> extra-height: beside-navigation ? 0px : stacked ? 84px : 44px;
-    height: 36px + extra-height;
-
-    categories := HorizontalLayout {
-        x: 20px;
-        y: root.beside-navigation ? 0px : 48px;
-        width: self.preferred-width;
-        height: 36px;
-        spacing: 6px;
-
-        for category in [
-            { id: "mods", label: I18n.tab-mods },
-            { id: "shaders", label: I18n.tab-shaders },
-            { id: "tex", label: I18n.tab-textures },
-            { id: "modpacks", label: I18n.tab-modpacks },
-        ] : CatalogTabButton {
-            text: category.label;
-            active: CatalogState.tab == category.id;
-            clicked => {
-                if (CatalogState.tab != category.id) {
-                    CatalogState.tab = category.id;
-                    CatalogActions.request-page(1);
-                }
-            }
-        }
+export component CatalogHeader inherits BrowseHeader {
+    tabs: [
+        { id: "mods", label: I18n.tab-mods },
+        { id: "shaders", label: I18n.tab-shaders },
+        { id: "tex", label: I18n.tab-textures },
+        { id: "modpacks", label: I18n.tab-modpacks },
+    ];
+    active-tab: CatalogState.tab;
+    selected(id) => {
+        CatalogState.tab = id;
+        CatalogActions.request-page(1);
     }
 
-    sources := HorizontalLayout {
-        x: root.width - self.width - 20px;
-        y: root.beside-navigation ? 0px : root.stacked ? 88px : 48px;
-        width: self.preferred-width;
-        height: 36px;
-        spacing: 6px;
+    CatalogInstancePicker {}
 
-        CatalogInstancePicker {}
-
-        CatalogPicker {
-            width: 153px;
-            kind: "provider";
-            description: I18n.localize("Джерело", "Источник", "Source");
-            choices: CatalogState.providers;
-            selected-index: CatalogState.provider-index;
-            chosen(value) => {
-                CatalogState.provider-index = value;
-                if (CatalogState.sort-index == 2) {
-                    CatalogState.sort-index = 0;
-                }
-                CatalogActions.request-page(1);
+    CatalogPicker {
+        width: 153px;
+        kind: "provider";
+        description: I18n.localize("Джерело", "Источник", "Source");
+        choices: CatalogState.providers;
+        selected-index: CatalogState.provider-index;
+        chosen(value) => {
+            CatalogState.provider-index = value;
+            if (CatalogState.sort-index == 2) {
+                CatalogState.sort-index = 0;
             }
+            CatalogActions.request-page(1);
         }
     }
 }
@@ -487,7 +456,7 @@ export component ModrinthScreenView inherits Rectangle {
         catalog-grid := Rectangle {
             vertical-stretch: 1;
             background: transparent;
-            clip: true;
+            clip: CatalogState.loading;
             if CatalogState.loading : VerticalLayout {
                 width: parent.width;
                 alignment: start;
@@ -543,6 +512,8 @@ export component ModrinthScreenView inherits Rectangle {
             }
 
             if !CatalogState.loading && CatalogState.rows.length > 0 : ListView {
+                x: 0px;
+                width: parent.width + Theme.scroll-gutter;
                 horizontal-scrollbar-policy: always-off;
 
                 // Instantiate only the visible rows, including on 100-project pages.
@@ -550,6 +521,7 @@ export component ModrinthScreenView inherits Rectangle {
                     height: root.card-height + (root.height < 410px ? 8px : 12px);
                     HorizontalLayout {
                         height: root.card-height;
+                        padding-right: Theme.scroll-gutter;
                         y: 0px;
                         spacing: 12px;
 
@@ -748,36 +720,11 @@ export component ModrinthScreenView inherits Rectangle {
                 text: I18n.queue-btn + " · " + CatalogState.cart.length;
                 clicked => { CatalogActions.open-cart(); }
             }
-            HorizontalLayout {
-                alignment: center;
-                spacing: 4px;
-                ObsidianButton {
-                    width: 36px;
-                    keyboard: true;
-                    has-icon: true;
-                    icon-source: @image-url("../../assets/svg/arrow_left.svg");
-                    accessible-label: I18n.localize("Назад", "Назад", "Previous");
-                    enabled: !CatalogState.loading && CatalogState.page > 1;
-                    clicked => { CatalogActions.request-page(CatalogState.page - 1); }
-                }
-                for i in min(5, CatalogState.page-count) : ObsidianButton {
-                    property <int> number: i + max(1, min(CatalogState.page - 2, CatalogState.page-count - 4));
-                    width: max(36px, self.preferred-width);
-                    keyboard: true;
-                    text: self.number;
-                    active: self.number == CatalogState.page;
-                    enabled: !CatalogState.loading;
-                    clicked => { if (!self.active) { CatalogActions.request-page(self.number); } }
-                }
-                ObsidianButton {
-                    width: 36px;
-                    keyboard: true;
-                    has-icon: true;
-                    icon-source: @image-url("../../assets/svg/arrow_right.svg");
-                    accessible-label: I18n.localize("Далі", "Далее", "Next");
-                    enabled: !CatalogState.loading && CatalogState.page < CatalogState.page-count;
-                    clicked => { CatalogActions.request-page(CatalogState.page + 1); }
-                }
+            PageNavigation {
+                page: CatalogState.page;
+                page-count: CatalogState.page-count;
+                loading: CatalogState.loading;
+                request-page(page) => { CatalogActions.request-page(page); }
             }
             Text {
                 x: parent.width - self.width - 4px;

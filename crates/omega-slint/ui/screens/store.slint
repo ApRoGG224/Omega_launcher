@@ -1,5 +1,6 @@
 // Store Screen: Minecraft-Inside 54k+ Skins, Recent Skins (30), Mojang Official Capes 3D, Monarch Crown & 3D Wardrobe.
-import { ScrollView } from "std-widgets.slint";
+import { ListView, ScrollView } from "std-widgets.slint";
+import { BrowseHeader, PageNavigation } from "../browse.slint";
 import { Theme, I18n, HudState } from "../globals.slint";
 import { ObsidianButton, ObsidianIconButton, PixelSpinner } from "../components.slint";
 
@@ -37,12 +38,8 @@ export global StoreState {
     in-out property <string> skins-applied-query: "";
     in-out property <string> skin-model: "default"; // "default" | "slim"
     in-out property <bool> skins-loading: false;
-    in-out property <bool> skins-loading-more: false;
-    in-out property <bool> skins-has-more: true;
-    in-out property <int> skins-first-page: 0;
-    in-out property <int> skins-last-page: 0;
-    in-out property <int> skins-first-page-size: 0;
-    in-out property <length> skins-scroll-y: 0px;
+    in-out property <int> skins-page: 1;
+    in-out property <int> skins-page-count: 1;
     in-out property <string> skins-error: "";
     in-out property <[InsideSkinEntry]> inside-skins: [];
     in-out property <[RecentSkinEntry]> recent-skins: [];
@@ -66,7 +63,6 @@ export global StoreState {
     in-out property <string> search-placeholder: "Какой скин ты ищешь?";
     in-out property <string> upload-png-label: "Загрузить PNG";
     in-out property <string> login-ely-label: "Войти в Ely.by";
-    in-out property <string> load-more-label: "Загрузить ещё";
     in-out property <string> try-on-label: "Примерить";
     in-out property <string> equipped-label: "✓ Надет";
     in-out property <string> ms-guard-title: "Не зарегистрирован аккаунт Microsoft";
@@ -82,8 +78,7 @@ export global StoreState {
 export global StoreActions {
     callback switch-tab(string);
     callback search-skins(string);
-    callback load-more-skins();
-    callback load-previous-skins();
+    callback request-skins-page(int);
     callback toggle-skin-model(string);
     callback equip-inside-skin(int);
     callback upload-custom-skin();
@@ -99,30 +94,25 @@ export global StoreActions {
     callback set-wardrobe-focus(string);
 }
 
-component StoreTabPill inherits Rectangle {
-    in property <string> label: "";
-    in property <bool> active: false;
-    callback clicked;
+export component StoreHeader inherits BrowseHeader {
+    tabs-on-right: true;
+    tabs: [
+        { id: "skins", label: I18n.tab-skins },
+        { id: "recent", label: I18n.tab-recent + " (" + max(0, StoreState.recent-count) + ")" },
+        { id: "capes", label: I18n.tab-capes },
+        { id: "cos", label: I18n.tab-cosmetics },
+    ];
+    active-tab: StoreState.active-tab;
+    selected(id) => { StoreActions.switch-tab(id); }
+}
 
-    height: 36px;
-    width: txt.preferred-width + 22px;
-    border-radius: Theme.button-radius;
-    background: active ? Theme.settings-selected-bg : (t.has-hover ? Theme.hover-bg : transparent);
-    animate background { duration: 120ms; }
-
-    txt := Text {
-        text: root.label;
-        color: root.active || t.has-hover ? Theme.accent-focus : #aeb9c9;
-        font-family: Theme.font-ui;
-        font-size: 13px;
-        font-weight: 700;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
-
-    t := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
+component StoreScroll inherits Rectangle {
+    vertical-stretch: 1;
+    ScrollView {
+        x: 0px;
+        width: parent.width + Theme.scroll-gutter;
+        horizontal-scrollbar-policy: always-off;
+        @children
     }
 }
 
@@ -130,39 +120,8 @@ export component StoreScreenView inherits Rectangle {
     background: transparent;
 
     VerticalLayout {
-        spacing: 14px;
+        spacing: root.height < 410px ? 8px : 12px;
         padding: 4px;
-
-        // Store tabs
-        HorizontalLayout {
-            spacing: 10px;
-            alignment: space-between;
-
-            HorizontalLayout {
-                spacing: 8px;
-
-                StoreTabPill {
-                    label: I18n.tab-skins;
-                    active: StoreState.active-tab == "skins";
-                    clicked => { StoreActions.switch-tab("skins"); }
-                }
-                StoreTabPill {
-                    label: I18n.tab-recent + " (" + Math.max(0, StoreState.recent-count) + ")";
-                    active: StoreState.active-tab == "recent";
-                    clicked => { StoreActions.switch-tab("recent"); }
-                }
-                StoreTabPill {
-                    label: I18n.tab-capes;
-                    active: StoreState.active-tab == "capes";
-                    clicked => { StoreActions.switch-tab("capes"); }
-                }
-                StoreTabPill {
-                    label: I18n.tab-cosmetics;
-                    active: StoreState.active-tab == "cos";
-                    clicked => { StoreActions.switch-tab("cos"); }
-                }
-            }
-        }
 
         if StoreState.active-tab == "skins" : HorizontalLayout {
             spacing: 8px;
@@ -276,101 +235,104 @@ export component StoreScreenView inherits Rectangle {
                 }
             }
 
-            if !StoreState.skins-loading && StoreState.skins-error != "" && StoreState.inside-skins.length == 0 : Text {
-                text: StoreState.skins-error;
-                color: #f87171;
-                font-family: Theme.font-ui;
-                font-size: 13px;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
-
-            if !StoreState.skins-loading : skins-scroll := ScrollView {
-                content-y <=> StoreState.skins-scroll-y;
-
-                scrolled => {
-                    if (!StoreState.skins-loading-more && StoreState.inside-skins.length > 0) {
-                        if (StoreState.skins-has-more && self.content-height + self.content-y - self.visible-height < 160px) {
-                            StoreActions.load-more-skins();
-                        } else if (StoreState.skins-first-page > 1 && self.content-y > -100px) {
-                            StoreActions.load-previous-skins();
-                        }
+            if !StoreState.skins-loading && StoreState.inside-skins.length == 0 : VerticalLayout {
+                alignment: center;
+                spacing: 12px;
+                Text {
+                    text: StoreState.skins-error != "" ? StoreState.skins-error
+                        : I18n.localize("Нічого не знайдено", "Ничего не найдено", "No results");
+                    color: StoreState.skins-error != "" ? Theme.danger-text : Theme.text-muted;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+                if StoreState.skins-error != "" : HorizontalLayout {
+                    alignment: center;
+                    ObsidianButton {
+                        text: I18n.localize("Повторити", "Повторить", "Retry");
+                        keyboard: true;
+                        active: true;
+                        clicked => { StoreActions.request-skins-page(StoreState.skins-page); }
                     }
                 }
+            }
 
-                VerticalLayout {
+            if !StoreState.skins-loading && StoreState.inside-skins.length > 0 : ListView {
+                x: 0px;
+                width: parent.width + Theme.scroll-gutter;
+                horizontal-scrollbar-policy: always-off;
+
+                for row-idx in ceil(StoreState.inside-skins.length / 4) : HorizontalLayout {
+                    height: 234px;
                     spacing: 12px;
+                    padding-right: Theme.scroll-gutter;
                     padding-bottom: 12px;
 
-                    // 4-column responsive rows rendered cleanly
-                    for row-idx in Math.ceil(StoreState.inside-skins.length / 4) : HorizontalLayout {
-                        spacing: 12px;
+                    for col-idx in 4 : Rectangle {
+                        property <int> item-idx: row-idx * 4 + col-idx;
+                        horizontal-stretch: 1;
+                        height: 222px;
+                        background: item-idx >= StoreState.inside-skins.length ? transparent
+                            : StoreState.inside-skins[item-idx].equipped ? Theme.settings-selected-bg : Theme.panel-bg;
+                        border-radius: 12px;
 
-                        for col-idx in 4 : Rectangle {
-                            property <int> item-idx: row-idx * 4 + col-idx;
-                            horizontal-stretch: 1;
-                            height: 222px;
-                            background: item-idx >= StoreState.inside-skins.length ? transparent
-                                : StoreState.inside-skins[item-idx].equipped ? Theme.settings-selected-bg : Theme.panel-bg;
-                            border-radius: 12px;
+                        if item-idx < StoreState.inside-skins.length : VerticalLayout {
+                            padding: 10px;
+                            spacing: 8px;
 
-                            if item-idx < StoreState.inside-skins.length : VerticalLayout {
-                                padding: 10px;
-                                spacing: 8px;
+                            Rectangle {
+                                vertical-stretch: 1;
+                                border-radius: 9px;
+                                background: #080b11;
+                                clip: true;
 
-                                Rectangle {
-                                    vertical-stretch: 1;
-                                    border-radius: 9px;
-                                    background: #080b11;
-                                    clip: true;
-
-                                    Image {
-                                        width: 100%;
-                                        height: 100%;
-                                        source: StoreState.inside-skins[item-idx].render-image;
-                                        image-fit: contain;
-                                    }
+                                Image {
+                                    width: 100%;
+                                    height: 100%;
+                                    source: StoreState.inside-skins[item-idx].render-image;
+                                    image-fit: contain;
                                 }
+                            }
 
-                                Text {
-                                    text: StoreState.inside-skins[item-idx].nickname;
-                                    color: #f2f4f8;
-                                    font-family: Theme.font-ui;
-                                    font-size: 13px;
-                                    font-weight: 700;
-                                    horizontal-alignment: center;
-                                    overflow: elide;
-                                }
+                            Text {
+                                text: StoreState.inside-skins[item-idx].nickname;
+                                color: #f2f4f8;
+                                font-family: Theme.font-ui;
+                                font-size: 13px;
+                                font-weight: 700;
+                                horizontal-alignment: center;
+                                overflow: elide;
+                            }
 
-                                ObsidianButton {
-                                    height: 32px;
-                                    text: StoreState.inside-skins[item-idx].applying ? "..."
-                                        : (StoreState.inside-skins[item-idx].equipped ? I18n.equipped-badge : I18n.try-on);
-                                    primary: !StoreState.inside-skins[item-idx].equipped;
-                                    active: StoreState.inside-skins[item-idx].equipped;
-                                    enabled: !StoreState.inside-skins[item-idx].applying;
-                                    clicked => { StoreActions.equip-inside-skin(item-idx); }
-                                }
+                            ObsidianButton {
+                                height: 32px;
+                                text: StoreState.inside-skins[item-idx].applying ? "..."
+                                    : (StoreState.inside-skins[item-idx].equipped ? I18n.equipped-badge : I18n.try-on);
+                                primary: !StoreState.inside-skins[item-idx].equipped;
+                                active: StoreState.inside-skins[item-idx].equipped;
+                                enabled: !StoreState.inside-skins[item-idx].applying;
+                                clicked => { StoreActions.equip-inside-skin(item-idx); }
                             }
                         }
                     }
-
                 }
             }
+        }
 
-            if StoreState.skins-loading-more : Rectangle {
-                width: 42px;
-                height: 30px;
-                x: (parent.width - self.width) / 2;
-                y: StoreState.skins-first-page > 1 && StoreState.skins-scroll-y > -100px
-                    ? 8px : parent.height - self.height - 8px;
-                border-radius: 9px;
-                background: #0d1117;
-                PixelSpinner {
-                    size: 18px;
-                    x: (parent.width - self.width) / 2;
-                    y: (parent.height - self.height) / 2;
-                }
+        if StoreState.active-tab == "skins" : Rectangle {
+            height: 36px;
+            PageNavigation {
+                page: StoreState.skins-page;
+                page-count: StoreState.skins-page-count;
+                loading: StoreState.skins-loading;
+                request-page(page) => { StoreActions.request-skins-page(page); }
+            }
+            Text {
+                x: parent.width - self.width - 4px;
+                width: self.preferred-width;
+                text: StoreState.skins-page-count > 1 ? StoreState.skins-page + " / " + StoreState.skins-page-count : "";
+                color: Theme.text-muted;
+                font-size: 12px;
+                vertical-alignment: center;
             }
         }
 
@@ -410,9 +372,9 @@ export component StoreScreenView inherits Rectangle {
                 }
             }
 
-            if StoreState.recent-skins.length > 0 : ScrollView {
-                vertical-stretch: 1;
+            if StoreState.recent-skins.length > 0 : StoreScroll {
                 VerticalLayout {
+                    padding-right: Theme.scroll-gutter;
                     spacing: 10px;
                     for r-idx in Math.ceil(StoreState.recent-skins.length / 4) : HorizontalLayout {
                         spacing: 12px;
@@ -555,8 +517,9 @@ export component StoreScreenView inherits Rectangle {
                 }
             }
 
-            if HudState.active-account-type == "microsoft" : ScrollView {
+            if HudState.active-account-type == "microsoft" : StoreScroll {
                 VerticalLayout {
+                    padding-right: Theme.scroll-gutter;
                     spacing: 12px;
                     for crow-idx in Math.ceil(StoreState.capes.length / 3) : HorizontalLayout {
                         spacing: 12px;

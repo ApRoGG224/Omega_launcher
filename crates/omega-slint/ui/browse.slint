@@ -1,0 +1,84 @@
+import { ObsidianButton } from "components.slint";
+import { I18n } from "globals.slint";
+
+export component BrowseHeader inherits Rectangle {
+    in property <length> navigation-width;
+    in property <[{ id: string, label: string }]> tabs;
+    in property <string> active-tab;
+    in property <bool> tabs-on-right;
+    callback selected(string);
+
+    private property <length> side-space: (self.width - navigation-width) / 2 - 28px;
+    private property <bool> beside-navigation: categories.width <= side-space && tools.width <= side-space;
+    private property <bool> stacked: !beside-navigation && categories.width + tools.width + 52px > self.width;
+    out property <length> extra-height: beside-navigation ? 0px : stacked ? 84px : 44px;
+
+    x: 0px;
+    y: 16px;
+    width: 100%;
+    height: 36px + tools.y;
+    cache-rendering-hint: true;
+
+    categories := HorizontalLayout {
+        x: root.tabs-on-right ? root.width - self.width - 20px : 20px;
+        y: root.beside-navigation ? 0px : 48px;
+        width: self.preferred-width;
+        height: 36px;
+        spacing: 6px;
+
+        for tab in root.tabs : ObsidianButton {
+            min-width: 0px;
+            keyboard: true;
+            text: tab.label;
+            active: root.active-tab == tab.id;
+            clicked => { if (!self.active) { root.selected(tab.id); } }
+        }
+    }
+
+    tools := HorizontalLayout {
+        x: root.width - self.width - 20px;
+        y: root.stacked ? 88px : categories.y;
+        width: self.preferred-width;
+        height: 36px;
+        spacing: 6px;
+        @children
+    }
+}
+
+export component PageNavigation inherits HorizontalLayout {
+    in property <int> page;
+    in property <int> page-count;
+    in property <bool> loading;
+    callback request-page(int);
+
+    height: 36px;
+    alignment: center;
+    spacing: 4px;
+    ObsidianButton {
+        width: 36px;
+        keyboard: true;
+        has-icon: true;
+        icon-source: @image-url("../assets/svg/arrow_left.svg");
+        accessible-label: I18n.localize("Назад", "Назад", "Previous");
+        enabled: !root.loading && root.page > 1;
+        clicked => { root.request-page(root.page - 1); }
+    }
+    for i in min(5, root.page-count) : ObsidianButton {
+        property <int> number: i + max(1, min(root.page - 2, root.page-count - 4));
+        width: max(36px, self.preferred-width);
+        keyboard: true;
+        text: self.number;
+        active: self.number == root.page;
+        enabled: !root.loading;
+        clicked => { if (!self.active) { root.request-page(self.number); } }
+    }
+    ObsidianButton {
+        width: 36px;
+        keyboard: true;
+        has-icon: true;
+        icon-source: @image-url("../assets/svg/arrow_right.svg");
+        accessible-label: I18n.localize("Далі", "Далее", "Next");
+        enabled: !root.loading && root.page < root.page-count;
+        clicked => { root.request-page(root.page + 1); }
+    }
+}

@@ -11,7 +11,7 @@ import { AddAccountModal, CreateChooser } from "screens/choosers.slint";
 import { TransferReview } from "screens/transfer.slint";
 import { PlayDock } from "dock.slint";
 import {
-    StoreScreenView, StoreState, StoreActions,
+    StoreScreenView, StoreHeader, StoreState, StoreActions,
     InsideSkinEntry, RecentSkinEntry, MicrosoftCapeEntry
 } from "screens/store.slint";
 import {
@@ -222,7 +222,8 @@ export component MainWindow inherits Window {
 
         // Top Navigation Bar Spacer (reserves 48px in layout)
         Rectangle {
-            height: 48px + (root.active-screen == "modrinth" ? catalog-header.extra-height : 0px);
+            height: 48px + (root.active-screen == "modrinth" ? catalog-header.extra-height
+                : root.active-screen == "store" ? store-header.extra-height : 0px);
         }
 
         // Center Content (Layer 4: Screens)
@@ -274,12 +275,13 @@ export component MainWindow inherits Window {
     }
 
     catalog-header := CatalogHeader {
-        cache-rendering-hint: true;
-        x: 0px;
-        y: 14px;
-        width: root.width;
         navigation-width: top_bar.width;
         visible: !root.any-modal-open && root.active-screen == "modrinth";
+    }
+
+    store-header := StoreHeader {
+        navigation-width: top_bar.width;
+        visible: !root.any-modal-open && root.active-screen == "store";
     }
 
     // Left Flank: GitHub Button (aligned with TopBar center, home screen only like origin/master)
